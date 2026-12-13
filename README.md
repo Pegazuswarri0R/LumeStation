@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Versão atual:</strong> <code>v2.7.02</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+  <strong>Versão atual:</strong> <code>v3.0.0</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
 </p>
 
 ---
@@ -19,8 +19,8 @@
 
 Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub e escolha a opção ideal:
 
-1. **💿 Instalador Windows (`LumeStation-v2.7.02-Setup.exe`):** instala no PC com atalho na Área de Trabalho, Menu Iniciar e desinstalador padrão do Windows (salva dados em `%APPDATA%\LumeConsole`).
-2. **📦 Versão Portable (`LumeStation-v2.7.02-Portable.zip`):** não precisa instalar — extraia em qualquer pasta (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`** (salva todos os dados dentro da própria pasta `Data\`).
+1. **💿 Instalador Windows (`LumeStation-v3.0.0-Setup.exe`):** instala no PC com atalho na Área de Trabalho, Menu Iniciar e desinstalador padrão do Windows (salva dados em `%APPDATA%\LumeConsole`).
+2. **📦 Versão Portable (`LumeStation-v3.0.0-Portable.zip`):** não precisa instalar — extraia em qualquer pasta (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`** (salva todos os dados dentro da própria pasta `Data\`).
    - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).
 
 > 💬 **Encontrou algum bug ou tem sugestão de layout?**  
@@ -30,13 +30,13 @@ Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub e escolha a op
 
 ## ✨ Principais Recursos
 
-- **8 Skins de Console (`F8` para alternar):** `PS5` (padrão), `Orbit`, `LUME Hub`, `Big Picture`, `Shelf 3D`, `Xbox Series`, `Switch` e `Sidebar` — com efeito cristal/vidro nas capas e fundo desfocado dinâmico.
+- **🎮 Modo Big Picture Global (`Alt+Enter`) + 8 Skins de Console:** alterne instantaneamente entre **Modo Desktop** e **Modo Big Picture TV** (tela cheia sem bordas, escala TV, cursor auto-oculto, navegação espacial 2D 100% via controle, seletor rápido de skins preservando o jogo em foco e efeitos sonoros exclusivos por skin) em **PS5, Orbit, Xbox Series, Switch, LUME Hub, Shelf 3D, Sidebar e Cinema**.
 - **Integração de Lojas & Biblioteca Unificada:** Steam, Xbox PC / Game Pass, Epic Games, GOG Galaxy, Prime Gaming / Luna, EA App, **RecompLauncher** (Novos & Mais Bem Avaliados), Emuladores/ROMs e varredura de jogos locais no PC, com renomeação livre para jogos fora das lojas e capas automáticas via **SteamGridDB**.
 - **Lojas Integradas & Promoções em R$ (BRL):** compre direto dentro do app (estilo Heroic/Orbit) e compare ofertas na aba **Melhores Promoções (GG.deals BR)**.
 - **Desempenho Extremo para Jogar:** hibernação automática real do WebView2 (~60–110 MB de RAM e ~0% de CPU em `BelowNormal` enquanto você joga) + **🚀 Modo Jogo 100% reversível** que pausa tarefas desnecessárias do Windows e restaura tudo ao sair.
 - **Overlay de FPS & Benchmarks (`F9` / `Shift+F9`):** gauges estilo RTSS (GPU, CPU, RAM, VRAM, temperatura, potência, 1%/0.1% Low e gráfico de Frametime).
-- **Multimídia, Streamings Oficiais & PIP Sem Bordas:** Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Pluto TV e suporte a listas IPTV (Xtream Codes / M3U8) com janela **PIP Borda Infinita** e volume independente do Windows.
-- **Player de Música Integrado (`F5`/`F6`/`F7`/`F10`):** detecta Spotify, YouTube Music e navegadores via Windows SMTC com controle de volume independente.
+- **Multimídia, Streamings Oficiais & PIP Sempre no Topo:** Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Pluto TV e suporte a listas IPTV (Xtream Codes / M3U8) com janela **PIP Borda Infinita sempre por cima dos jogos**, **Modo Fantasma (`Ctrl+Shift+P`)** e volume independente do Windows.
+- **🎵 Central de Áudio & Player Flutuante Transparente (`F5`/`F6`/`F7`/`Ctrl+Shift+F10`):** nova aba **Áudio** em Multimídia com **Spotify, YouTube Music, Bandcamp, Qobuz** (em segundo plano) + **Player Local de MP3/FLAC/WAV do PC** e **Player Flutuante Sempre Sobreposto com Transparência** sobre os jogos (sem roubar foco!).
 - **📡 Central de Transmissão (`Transmitir`):**
   - **Jogo Remoto:** instalação sob consentimento e auto-calibração GPU/rede de **Apollo (Moonlight + Monitor Virtual)** e **Parsec (Oficial)** para jogar na Smart TV, Xbox, Nintendo Switch desbloqueado, Tablet ou Celular.
   - **Live / Broadcast (2 Modos) & Gravação Local + HandBrake:** **Modo Console Integrado** (FFmpeg acelerado por GPU NVENC/AMF/QSV com detecção da resolução nativa do monitor, seletor de resolução/qualidade/FPS 30-60 padrão e **Mixer de Áudio nativo WASAPI Sistema + Microfone com volumes independentes**), **Modo Estúdio** (OBS Studio + OBS WebSocket v5), **Gravação Local em Qualidade Máxima** em pasta personalizada e **Compressor HandBrakeCLI** (sob consentimento) para reduzir até 75% do tamanho do vídeo.

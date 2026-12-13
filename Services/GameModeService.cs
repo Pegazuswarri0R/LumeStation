@@ -82,37 +82,70 @@ public sealed class GameModeService : IDisposable
         PropertyNameCaseInsensitive = true
     };
 
-    // Safe non-essential background user apps (NEVER kills Steam, Xbox, Epic, GOG, Discord, Spotify, browsers, RTSS, GPU/audio drivers)
-    private static readonly HashSet<string> SafeSuspendApps = new(StringComparer.OrdinalIgnoreCase)
+    // Critical Gaming + Streaming + OS processes that are NEVER killed or lowered
+    private static readonly HashSet<string> NeverTouchProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
-        "OneDrive", "Widgets", "WidgetService", "PhoneExperienceHost", "YourPhone",
-        "ms-teams", "Teams", "Skype", "Cortana", "Copilot",
-        "AdobeIPCBroker", "CCXProcess", "CCLibrary", "CoreSync", "AdobeUpdateService",
-        "GameBarPresenceWriter", "MicrosoftEdgeUpdate", "GoogleUpdate", "CrossDeviceService"
+        "LumeStation", "ffmpeg", "ffprobe", "obs64", "obs32", "apollo", "sunshine", "parsecd", "pservice", "HandBrakeCLI",
+        "steam", "steamwebhelper", "EpicGamesLauncher", "GalaxyClient", "XboxApp", "XboxPcApp", "EADesktop",
+        "Discord", "Spotify", "RTSS", "MSIAfterburner", "nvcontainer", "NVDisplay.Container", "audiodg",
+        "explorer", "dwm", "csrss", "lsass", "winlogon", "services", "svchost", "msedgewebview2",
+        "GamingServices", "GamingServicesNet"
     };
 
-    // Heavy background Windows indexers/updaters whose CPU priority is safely lowered while gaming
+    // Active streaming/recording engines boosted to AboveNormal so live encoding never drops frames while gaming
+    private static readonly HashSet<string> StreamingBoostProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ffmpeg", "obs64", "obs32", "apollo", "sunshine", "parsecd"
+    };
+
+    // Safe non-essential background user/Windows apps closed during Game+Stream Mode (100% relaunched on exit/disable)
+    private static readonly HashSet<string> SafeSuspendApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OneDrive", "OneDrive.Sync.Service", "FileCoAuth", "Widgets", "WidgetService", "WidgetBoard",
+        "PhoneExperienceHost", "YourPhone", "YourPhoneServer", "PhoneLink", "CrossDeviceService", "CrossDeviceResume",
+        "ms-teams", "Teams", "Skype", "Cortana", "Copilot", "NewsAndInterests", "Recall",
+        "AdobeIPCBroker", "CCXProcess", "CCLibrary", "CoreSync", "AdobeUpdateService", "AdobeNotificationClient", "AdobeCollabSync",
+        "Dropbox", "DropboxUpdate", "GoogleDriveFS", "iCloudServices", "iCloudDrive", "iCloudPhotos", "iTunesHelper",
+        "GameBar", "GameBarFTServer", "GameBarPresenceWriter", "XboxGameBar", "XboxGameBarWidgets",
+        "MicrosoftEdgeUpdate", "GoogleUpdate", "Microsoft.Photos", "Microsoft.Notes", "Video.UI",
+        "TabTip", "SettingSyncHost", "RemindersServer", "HxTsr", "HxOutlook"
+    };
+
+    // Heavy background Windows indexers/updaters/telemetry whose CPU priority is safely lowered while gaming & streaming
     private static readonly HashSet<string> BackgroundThrottleProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "SearchIndexer", "SearchProtocolHost", "SearchFilterHost",
-        "CompatTelRunner", "MoUsoCoreWorker", "TiWorker", "OneDriveSetup"
+        "CompatTelRunner", "DeviceCensus", "DiagTrackRunner",
+        "MoUsoCoreWorker", "TiWorker", "TrustedInstaller", "OneDriveSetup",
+        "wuauclt", "UsoClient", "MusNotification", "WaaSMedicAgent", "sedlauncher",
+        "cleanmgr", "defrag", "dfrgui", "DiskSnapshot", "mighost"
     };
 
-    // Optional Windows services paused if running elevated (restored 1:1 on disable)
+    // Optional Windows services paused if running elevated (NEVER touches audio, network, GPU or streaming; restored 1:1 on disable/exit)
     private static readonly string[] SafeOptionalServices =
     [
-        "SysMain",      // Superfetch
-        "WSearch",      // Windows Search Indexer
-        "DiagTrack",    // Connected User Experiences and Telemetry
-        "Spooler",      // Print Spooler
-        "MapsBroker",   // Downloaded Maps Manager
-        "WerSvc",       // Windows Error Reporting
+        "SysMain",          // Superfetch (prevents disk/RAM stutters during gameplay + recording)
+        "WSearch",          // Windows Search Indexer (eliminates background disk I/O spikes)
+        "DiagTrack",        // Connected User Experiences and Telemetry
+        "dmwappushservice", // Telemetry WAP Push Routing
+        "PcaSvc",           // Program Compatibility Assistant
+        "DPS",              // Diagnostic Policy Service
+        "Spooler",          // Print Spooler
+        "MapsBroker",       // Downloaded Maps Manager
+        "WerSvc",           // Windows Error Reporting
+        "TrkWks",           // Distributed Link Tracking Client
+        "WMPNetworkSvc",    // Windows Media Player Network Sharing
+        "TabletInputService", // Touch Keyboard & Handwriting
+        "RetailDemo",       // Retail Demo
+        "wisvc",            // Windows Insider Service
         "Fax"
     ];
 
     private readonly string _snapshotPath;
     private GameModeSnapshot _state;
     private bool _timerPeriodOwned;
+    private bool _suppressAutoRestoreOnExit;
+    private readonly object _lifecycleLock = new();
 
     public bool IsActive => _state.Active;
     public bool IsElevated => IsRunningAsAdmin();
@@ -182,13 +215,54 @@ public sealed class GameModeService : IDisposable
         snap.PrevAppCapture = SetRegDword(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0);
         snap.PrevGameDvr = SetRegDword(@"System\GameConfigStore", "GameDVR_Enabled", 0);
 
-        // 4. Stop safe non-essential background user apps (record exact exe path to relaunch later)
+        // 4. Stop safe non-essential background user/Windows apps, throttle indexers/updaters, and boost Game + Stream encoders
         var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var proc in Process.GetProcesses())
         {
             try
             {
                 var pName = proc.ProcessName;
+                if (runningGamePid.HasValue && proc.Id == runningGamePid.Value)
+                {
+                    try
+                    {
+                        var prevPrio = proc.PriorityClass;
+                        proc.PriorityClass = ProcessPriorityClass.High;
+                        snap.BoostedGameName = pName;
+                        snap.LoweredProcesses.Add(new LoweredProcessRecord
+                        {
+                            Pid = proc.Id,
+                            Name = pName,
+                            PreviousPriority = prevPrio.ToString()
+                        });
+                    }
+                    catch { }
+                    continue;
+                }
+
+                if (StreamingBoostProcesses.Contains(pName))
+                {
+                    try
+                    {
+                        var prevPrio = proc.PriorityClass;
+                        if (prevPrio == ProcessPriorityClass.Normal || prevPrio == ProcessPriorityClass.BelowNormal)
+                        {
+                            proc.PriorityClass = ProcessPriorityClass.AboveNormal;
+                            snap.LoweredProcesses.Add(new LoweredProcessRecord
+                            {
+                                Pid = proc.Id,
+                                Name = pName,
+                                PreviousPriority = prevPrio.ToString()
+                            });
+                        }
+                    }
+                    catch { }
+                    continue;
+                }
+
+                if (NeverTouchProcesses.Contains(pName))
+                    continue;
+
                 if (SafeSuspendApps.Contains(pName))
                 {
                     string exePath = "";
@@ -220,15 +294,6 @@ public sealed class GameModeService : IDisposable
                         });
                     }
                 }
-                else if (runningGamePid.HasValue && proc.Id == runningGamePid.Value)
-                {
-                    try
-                    {
-                        proc.PriorityClass = ProcessPriorityClass.High;
-                        snap.BoostedGameName = pName;
-                    }
-                    catch { }
-                }
             }
             catch { }
             finally
@@ -258,14 +323,22 @@ public sealed class GameModeService : IDisposable
         _state = snap;
         SaveSnapshot();
 
-        var summary = $"Modo Jogo ATIVADO! Energia: {snap.ActivePowerPlanName} · {snap.StoppedApps.Count} app(s) pausados · {snap.StoppedServices.Count} serviço(s) · ~{snap.RamFreedMb} MB RAM liberados · Timer 1ms.";
+        var summary = $"Modo Jogo + Live ATIVADO! Energia: {snap.ActivePowerPlanName} · {snap.StoppedApps.Count} app(s) pausados · {snap.StoppedServices.Count} serviço(s) · {snap.LoweredProcesses.Count} processo(s) otimizados · ~{snap.RamFreedMb} MB RAM liberados · Restaura tudo automaticamente ao sair.";
         return (true, summary, GetStatusPayload());
     }
 
     public (bool Ok, string Message, object Status) Disable()
     {
-        if (!_state.Active)
-            return (true, "O PC já está no Modo Normal.", GetStatusPayload());
+        lock (_lifecycleLock)
+        {
+            if (!_state.Active)
+                return (true, "O PC já está no Modo Normal.", GetStatusPayload());
+            return DisableLocked();
+        }
+    }
+
+    private (bool Ok, string Message, object Status) DisableLocked()
+    {
 
         var snap = _state;
         int restoredApps = 0;
@@ -310,9 +383,11 @@ public sealed class GameModeService : IDisposable
         foreach (var app in snap.StoppedApps)
         {
             if (string.IsNullOrWhiteSpace(app.ExePath) || !File.Exists(app.ExePath)) continue;
-            // Skip transient updaters that relaunch themselves automatically
+            // Skip transient updaters & GameBar helper stubs that Windows relaunches on demand
             if (app.Name.Contains("Update", StringComparison.OrdinalIgnoreCase) ||
-                app.Name.Equals("GameBarPresenceWriter", StringComparison.OrdinalIgnoreCase))
+                app.Name.Contains("GameBar", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("TabTip", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("SettingSyncHost", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             try
@@ -350,12 +425,28 @@ public sealed class GameModeService : IDisposable
                 UseShellExecute = true,
                 Verb = "runas"
             });
+            _suppressAutoRestoreOnExit = true;
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Automatically restores every stopped Windows process, service, priority, registry flag and power plan
+    /// whenever the user exits LumeStation.
+    /// </summary>
+    public void RestoreOnExit()
+    {
+        if (_suppressAutoRestoreOnExit) return;
+        try
+        {
+            if (_state.Active)
+                Disable();
+        }
+        catch { }
     }
 
     private static (string Guid, string Name) GetActivePowerPlan()
@@ -535,6 +626,7 @@ public sealed class GameModeService : IDisposable
 
     public void Dispose()
     {
+        RestoreOnExit();
         if (_timerPeriodOwned)
         {
             try { timeEndPeriod(1); } catch { }

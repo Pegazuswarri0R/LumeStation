@@ -5,6 +5,57 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.0.0] — 2026-12-13 — BIG PICTURE EDITION
+
+### Novidades Principais
+- **🎮 Modo Big Picture Global Universal para TODAS as Skins (`Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - **Alternância instantânea Modo Desktop ↔ Modo Big Picture:** botão dedicado **`🎮 Big Picture`** no cabeçalho, atalho **`Alt + Enter`** e acesso na Central Rápida — entra e sai de **tela cheia sem bordas (Borderless Fullscreen)** com escala de TV 10-foot, **barras de rolagem ocultas** e **ocultação automática do cursor do mouse** após 2,4s de inatividade ou ao usar o controle.
+  - **Motor Real de Navegação Espacial 2D (D-Pad / Analógico / Setas):** navegação geométrica inteligente (Cima / Baixo / Esquerda / Direita) entre cards, menus, filtros e modais em todas as telas, com **destaque visual adaptado à skin ativa** (brilho azul/branco PS5, aura verde Xbox, moldura pulsante ciano Switch, neon verde Orbit).
+  - **Mapeamento Padrão de Console + Barra de Atalhos Dinâmica:** Confirmar (`A/✕`), Voltar (`B/○`), Detalhes + Sinopse (`X/□`), Trocar Abas (`LB/RB` ou `L1/R1`), Menu Rápido (`Start/Options`), Seletor de Skins (`Select/View` ou `Y` no Big Picture) — com barra inferior que adapta automaticamente os ícones dos botões para PS5, Xbox ou Switch!
+  - **Seletor Rápido de Skins em Tempo Real com Preservação de Foco (`#bp-skin-switcher`):** navegue com `◀ ▶` entre **PS5, Orbit, Xbox Series, Nintendo Switch, LUME Hub, Shelf 3D, Sidebar e Cinema** com pré-visualização ao vivo e **mantendo o foco exatamente no jogo selecionado**!
+  - **Motor de Efeitos Sonoros por Skin + Sistema de Hooks (`SFX` / `window.LumeSfxHooks`):** perfis sonoros Web Audio dedicados para **PS5** (cristalino), **Xbox** (grave tátil), **Switch** (clique ágil estilo marimba) e **Orbit** (synth futurista), com ganchos extensíveis para `move`, `confirm`, `back`, `tab`, `drawer`, `skinSwitch`, `bigPictureEnter` e `bigPictureExit`.
+- **📺 Novo IPTV Cinema com Categorias na Vertical, Auto-Carregamento & Favoritos (`Services/IptvService.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - **Carregamento automático da última lista escolhida:** ao iniciar o LumeStation, a última lista IPTV selecionada é carregada automaticamente em segundo plano; com múltiplas listas cadastradas, o seletor no topo permite trocar quando quiser e memoriza a última escolhida.
+  - **Tela inicial **`📺 IPTV`** (estilo Cinema):** banners em destaque, **Continuar assistindo** para filmes e episódios de séries retomando exatamente de onde parou (salvando também ao fechar o player), **Top 10 Filmes**, **Top 10 Séries** e **Ao vivo em destaque**.
+  - **Categorias na vertical com TODAS as divisões da lista:** barra lateral esquerda com busca de categorias, atalhos (**`★ Favoritos`**, **`🕒 Recentes`**, **`⊞ Todos`**) e **100% das divisões presentes na lista** com contagem exata de itens (sem limite artificial), exibindo lista de canais estilizada em **Ao vivo** e grade de pôsteres em **Filmes** e **Séries**.
+  - **Favoritos (`★`) & `🔖 Minha lista` ordenada:** estrela de favorito em todos os canais, filmes e séries; a aba **Minha lista** agrupa todos os favoritos na ordem **`📡 Ao vivo` → `🎬 Filmes` → `📺 Séries`**.
+  - **Agrupamento automático de Séries em listas M3U/M3U8:** episódios como `Doctor Who S01E01..S04E06` e `Os Simpsons S01 E01..S38` são agrupados em **1 único card por série** (`X temp · Y ep`); ao clicar, abre o modal estilo Cinema com botão **`▶ Assistir` / `▶ Continuar`**, **`★ Favorito`**, seletor horizontal de temporadas (**`T1` `T2` `T3`...**) e lista limpa de episódios com miniatura e **`🪟 PIP`**!
+- **🪟 PiP Sempre por Cima dos Jogos (`PipPlayerForm.cs`):**
+  - Reforço nativo Win32 (`WS_EX_TOPMOST` + `WS_EX_TOOLWINDOW` + pulso periódico `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` sem roubar o foco do jogo) mantendo o PiP sempre visível por cima de jogos em tela sem bordas / janela.
+  - Novo botão **`📌 Sempre no Topo`** (ativo por padrão) e **`👻 Modo Fantasma (Click-Through)`** na barra flutuante do PiP (e atalho global **`Ctrl+Shift+P`**) para os cliques passarem direto para o jogo enquanto o vídeo continua flutuando — basta encostar o mouse na borda superior do PiP para voltar a controlar!
+- **🎵 Nova Aba `Áudio` em Multimídia (`AudioServiceForm.cs`, `Services/LocalAudioPlayerService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Integração dedicada para **Spotify**, **YouTube Music**, **Bandcamp** e **Qobuz** com sessão salva no perfil e botão **`🎮 Tocar em Segundo Plano`** (oculta a janela mantendo a música tocando enquanto você joga!).
+  - **📂 Player Local de MP3 / FLAC / WAV / M4A / OGG do PC** nativo em C# (`Windows.Media.Playback.MediaPlayer`): adicione pastas ou arquivos avulsos, filtre faixas, use **Aleatório (🔀)** e **Repetir (🔁 Tudo / 1 Faixa)** — continua tocando perfeitamente mesmo quando o LumeStation hiberna o WebView2 durante o jogo!
+- **✨ Player Flutuante Quadrado com Arte do Álbum & Transparência nos Jogos (`Overlay/AudioOverlayForm.cs`):**
+  - Novo design quadrado (`236×236`) exibindo a **arte do álbum em tela cheia com transparência ajustável (30%–95%)**, **texto rolante suave (marquee)** para o nome da música e artista, **halo de luz ambiente na cor dominante da capa** quando dentro do LumeStation, botões de voltar/play-pause/avançar, barra de progresso, volume independente, **4 posições rápidas de canto** (além de arraste livre), **Modo Compacto**, **Modo Fantasma (Click-Through)** e atalho global **`Ctrl+Shift+F10`**.
+  - **Voltar em 1 clique para a tela em 2º plano:** clique no botão **`↗`**, no nome do serviço (`SPOTIFY`/`YT MUSIC`/`BANDCAMP`/`QOBUZ`) ou dê duplo clique no player (ou use **`↩ Voltar p/ Áudio`** em Multimídia → Áudio) para restaurar instantaneamente a janela sem recarregar nem pausar a música!
+  - **Reativação inteligente:** se esconder o player sobreposto (`✕`), basta clicar no mini player dentro do LumeStation para reativar a sobreposição transparente automaticamente.
+- **🧹 Player Limpo ao Iniciar:**
+  - Removidos os nomes e botões fixos de serviços que apareciam no player flutuante ao iniciar o LumeStation; quando tocando, o badge exibe sempre em 1 linha o nome exato do serviço ativo (`SPOTIFY`, `YT MUSIC`, `BANDCAMP`, `QOBUZ`, `MP3 PC`, etc.) com a cor do serviço.
+- **🎨 Multimídia Instantânea, Logos Oficiais & Correção DRM do Spotify Web (`Services/MemoryOptimizer.cs`, `AudioServiceForm.cs`, `PipPlayerForm.cs`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - **Abertura instantânea em 1 clique:** ao clicar em **Multimídia**, os cards de **Streamings** carregam na hora (0 ms), sem esperar o download da lista IPTV em segundo plano.
+  - **Logos SVG oficiais & botões lado a lado:** todos os cards de Streamings (Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Pluto TV) e Áudio (Spotify, YouTube Music, Bandcamp, Qobuz) exibem ícones vetoriais oficiais em 54×54 e botões alinhados lado a lado (`🪟 PIP` + `📺 Janela`).
+  - **Detecção automática de login em todos os streamings:** varredura automática das sessões salvas ao abrir Multimídia + detecção em tempo real (cookies e rotas SPA para Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Spotify, YT Music, Bandcamp e Qobuz), trocando **`🔑 Login`** para **`📺 Janela`** automaticamente em todos os serviços já conectados!
+  - **Correção definitiva do Spotify Web pulando faixas em `00:01`:** criado ambiente WebView2 dedicado de mídia (`CreateMediaWebViewOptions`) com Widevine CDM DRM semeado automaticamente do Edge/Chrome, permissões de mídia protegida liberadas e sem throttling em segundo plano!
+- **🔥 Promoções da Instant Gaming em Reais (R$) & Destaque Aleatório Bem Avaliado na Tela Inicial (`Services/StoreDealsService.cs`, `StoreBrowserForm.cs`, `Services/GameSynopsisService.cs`):**
+  - Integração direta das melhores ofertas PC da **Instant Gaming** em **Real Brasileiro (`R$`)** nas abas `Lojas → Ofertas & Comprar`, `Melhores Promoções` e no navegador integrado de lojas (com moeda `BRL` automática, requisições em paralelo e fallback automático para Instant Gaming + Steam Brasil caso alguma API externa oscile).
+  - O card **Destaque na sua biblioteca** da tela inicial agora sorteia automaticamente um jogo aleatório com **alta reputação/avaliações positivas** na respectiva plataforma (ex.: `⭐ 95% Extremamente positivas · Steam`) e capa HD — ao clicar, abre direto a ficha do jogo!
+- **📺 Conversão Ultrawide → Padrão 16:9 (YouTube/Twitch sem achatar) & Recomendação Inteligente por PC (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Novo botão dedicado **`📺 Padrão YouTube / Twitch (16:9 com bordas pretas — sem achatar)`** na aba de Transmissão ao Vivo: converte automaticamente monitores Ultrawide (`3440×1440` / `2560×1080` 21:9) para uma saída 16:9 padrão (`1920×1080` / `2560×1440`, `setsar=1`) com barras pretas proporcionais em cima e embaixo — eliminando imagem esticada/achatada no YouTube, Twitch, Kick e Facebook!
+  - Novo banner fixo **`✨ Melhor Configuração para este PC`** sempre visível na tela de Live, indicando automaticamente a combinação ideal de **GPU/Encoder, Resolução, FPS, Bitrate, Qualidade e Conversão 16:9** conforme o hardware, monitor e plataforma escolhida, com botão **`⚡ Aplicar Melhor Config`** em 1 clique.
+- **🚀 Modo Jogo + Transmissão Turbinado com Restauração Automática ao Sair (`Services/GameModeService.cs`, `Program.cs`):**
+  - Expandida a lista de processos e serviços extras do Windows pausados com segurança (Widgets, Game Bar/DVR, nuvens em segundo plano, telemetria, indexadores `SearchIndexer`/`SysMain`/`WSearch`/`PcaSvc`/`DPS` etc.), mantendo lista de proteção para jogos, lojas, áudio, rede e motores de live (`FFmpeg`, `OBS`, `Apollo`, `Sunshine`, `Parsec`).
+  - Prioriza automaticamente tanto o jogo em execução (`High`) quanto o motor de transmissão/gravação ativo (`AboveNormal`) para zero engasgos na live.
+  - **Restauração 100% automática ao fechar o LumeStation (`FormClosing` + `ProcessExit`):** todos os processos, serviços, prioridades, chaves de registro e plano de energia voltam ao estado original sem precisar lembrar de desativar manualmente!
+
+### Correções
+- **📡 Correção Definitiva de Transmissão ao Vivo & Gravação Local no FFmpeg 9.1+ (`Services/LiveBroadcastService.cs`, `Services/WasapiLoopbackCapture.cs`):**
+  - Removida a flag `-thread_queue_size` dos inputs (`gdigrab`, pipe de áudio WASAPI e microfone DirectShow), que passou a ser rejeitada no **FFmpeg 9.1+** (`Option thread_queue_size cannot be applied to input`), impedindo tanto o início de lives quanto de gravações locais.
+  - Adicionado `-probesize 42M` para captura ultrawide/4K sem alertas, `-flvflags no_duration_filesize` para RTMP mais limpo, encerramento gracioso do pipe WASAPI ao parar gravação (finalização rápida do MP4), fallback automático para `x264` se o encoder de GPU falhar, e leitura completa de `stderr` até EOF para exibir o motivo exato caso ocorra qualquer erro de chave/conexão.
+  - Substituído `ManualResetEventSlim` por `TaskCompletionSource<bool>` no `WasapiLoopbackCapture` eliminando risco de `ObjectDisposedException` em timeouts.
+
+---
+
 ## [v2.7.02] — 2026-12-13
 
 ### Novidades

@@ -74,6 +74,7 @@ public sealed class WasapiLoopbackCapture : IDisposable
     public string PipePath => $@"\\.\pipe\{PipeName}";
     public int SampleRate { get; private set; } = 48000;
     public int Channels { get; } = 2; // Always outputs clean 32-bit float stereo (f32le)
+    public string? LastError { get; private set; }
 
     private CancellationTokenSource? _cts;
     private Thread? _worker;
@@ -91,14 +92,13 @@ public sealed class WasapiLoopbackCapture : IDisposable
     {
         try
         {
-            var ready = new ManualResetEventSlim(false);
-            bool initOk = false;
+            var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
 
             _worker = new Thread(() =>
             {
-                RunLoop(ready, ref initOk, token);
+                RunLoop(ready, token);
             })
             {
                 IsBackground = true,
@@ -108,17 +108,16 @@ public sealed class WasapiLoopbackCapture : IDisposable
             _worker.SetApartmentState(ApartmentState.MTA);
             _worker.Start();
 
-            ready.Wait(2500);
-            ready.Dispose();
-            return initOk;
+            return ready.Task.Wait(2500) && ready.Task.Result;
         }
-        catch
+        catch (Exception ex)
         {
+            LastError = ex.Message;
             return false;
         }
     }
 
-    private void RunLoop(ManualResetEventSlim ready, ref bool initOk, CancellationToken ct)
+    private void RunLoop(TaskCompletionSource<bool> ready, CancellationToken ct)
     {
         IMMDeviceEnumerator? enumerator = null;
         IMMDevice? device = null;
@@ -130,27 +129,27 @@ public sealed class WasapiLoopbackCapture : IDisposable
         try
         {
             var enumType = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
-            if (enumType == null) { ready.Set(); return; }
+            if (enumType == null) { ready.TrySetResult(false); return; }
             enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(enumType)!;
 
             // eRender (0), eConsole (0) -> default speaker/headset playback device
             if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
 
             Guid iidClient = IID_IAudioClient;
             if (device.Activate(ref iidClient, CLSCTX_ALL, IntPtr.Zero, out var clientObj) != 0)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
             client = (IAudioClient)clientObj;
 
             if (client.GetMixFormat(out mixFormatPtr) != 0 || mixFormatPtr == IntPtr.Zero)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
 
@@ -164,14 +163,14 @@ public sealed class WasapiLoopbackCapture : IDisposable
             long bufferDuration = 1_000_000;
             if (client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, bufferDuration, 0, mixFormatPtr, IntPtr.Zero) != 0)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
 
             Guid iidCap = IID_IAudioCaptureClient;
             if (client.GetService(ref iidCap, out var capObj) != 0)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
             capture = (IAudioCaptureClient)capObj;
@@ -187,12 +186,11 @@ public sealed class WasapiLoopbackCapture : IDisposable
 
             if (client.Start() != 0)
             {
-                ready.Set();
+                ready.TrySetResult(false);
                 return;
             }
 
-            initOk = true;
-            ready.Set();
+            ready.TrySetResult(true);
 
             // Wait for FFmpeg to connect to the named pipe (up to 8s)
             var waitTask = pipe.WaitForConnectionAsync(ct);
@@ -256,10 +254,10 @@ public sealed class WasapiLoopbackCapture : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { LastError = ex.Message; }
         finally
         {
-            if (!ready.IsSet) ready.Set();
+            ready.TrySetResult(false);
             try { client?.Stop(); } catch { }
             try { pipe?.Dispose(); } catch { }
             if (mixFormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixFormatPtr);

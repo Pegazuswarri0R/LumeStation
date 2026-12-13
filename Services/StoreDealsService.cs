@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace LumeConsole.Services;
 
@@ -67,8 +69,11 @@ public sealed class StoreDealsService
         ["35"] = ("DreamGame", "steam")
     };
 
+    private const string InstantGamingRefParam = "igr=gamer-83831c";
+
     private readonly ConcurrentDictionary<string, (long CachedAt, List<StoreDealItem> Items)> _dealsCache = new();
     private (long CachedAt, List<StoreDealItem> Items) _brFeaturedCache;
+    private (long CachedAt, List<StoreDealItem> Items) _instantGamingCache;
     private double _usdToBrl = 5.70;
     private long _fxCachedAt;
 
@@ -77,8 +82,8 @@ public sealed class StoreDealsService
 
     private static HttpClient CreateHttp()
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(14) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("LumeStation/2.5");
+        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("LumeStation/3.0");
         return c;
     }
 
@@ -194,6 +199,16 @@ public sealed class StoreDealsService
             CollectFrom("top_sellers", onlyDiscounted: true);
             CollectFrom("new_releases", onlyDiscounted: true);
 
+            // Enrich Brazil Featured Deals with top live Instant Gaming deals in R$
+            var igTop = await GetInstantGamingDealsAsync(null, "savings");
+            if (igTop.Count > 0)
+            {
+                var merged = new List<StoreDealItem>();
+                merged.AddRange(igTop.Take(12));
+                merged.AddRange(items);
+                items = merged;
+            }
+
             // Also enrich with top discounted Steam deals in R$ so the page feels rich
             if (items.Count < 18)
             {
@@ -218,6 +233,152 @@ public sealed class StoreDealsService
         }
     }
 
+    public static string AppendInstantGamingRef(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return $"https://www.instant-gaming.com/pt/?{InstantGamingRefParam}";
+        if (url.Contains("igr=", StringComparison.OrdinalIgnoreCase))
+            return url;
+        return url.Contains('?') ? $"{url}&{InstantGamingRefParam}" : $"{url}?{InstantGamingRefParam}";
+    }
+
+    /// <summary>
+    /// Fetches live top PC game deals directly from Instant Gaming in Brazilian Reais (R$).
+    /// </summary>
+    public async Task<List<StoreDealItem>> GetInstantGamingDealsAsync(string? search = null, string? sort = null)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        List<StoreDealItem> pool;
+
+        if (_instantGamingCache.Items != null && _instantGamingCache.Items.Count > 0 && (now - _instantGamingCache.CachedAt) < CacheTtlMs)
+        {
+            pool = _instantGamingCache.Items;
+        }
+        else
+        {
+            pool = new List<StoreDealItem>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var urls = new[]
+            {
+                "https://www.instant-gaming.com/pt/",
+                "https://www.instant-gaming.com/pt/jogos/pc/"
+            };
+
+            var htmlTasks = urls.Select(async pageUrl =>
+            {
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, pageUrl);
+                    req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                    req.Headers.TryAddWithoutValidation("Accept-Language", "pt-BR,pt;q=0.9");
+                    req.Headers.TryAddWithoutValidation("Cookie", "currency=BRL");
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+                    using var resp = await Http.SendAsync(req, cts.Token);
+                    if (!resp.IsSuccessStatusCode) return "";
+                    return await resp.Content.ReadAsStringAsync(cts.Token);
+                }
+                catch { return ""; }
+            }).ToArray();
+
+            var pages = await Task.WhenAll(htmlTasks);
+            foreach (var html in pages)
+            {
+                if (string.IsNullOrWhiteSpace(html)) continue;
+                try
+                {
+                    var matches = Regex.Matches(html, @"<article[^>]*class=""item[\s\S]{0,3000}?</article>", RegexOptions.IgnoreCase);
+                    foreach (Match m in matches)
+                    {
+                        var block = m.Value;
+                        var href = Regex.Match(block, @"href=""(https://www\.instant-gaming\.com/pt/[^""]+)""").Groups[1].Value;
+                        if (string.IsNullOrWhiteSpace(href)) continue;
+
+                        // Keep only PC platform deals
+                        var lowHref = href.ToLowerInvariant();
+                        if (!Regex.IsMatch(lowHref, @"(pc|steam|epic|gog|rockstar|ea-app|ubisoft|battle-net|microsoft-store)"))
+                            continue;
+
+                        var rawTitle = Regex.Match(block, @"class=""title""[^>]*>\s*([^<]+)").Groups[1].Value;
+                        if (string.IsNullOrWhiteSpace(rawTitle))
+                            rawTitle = Regex.Match(block, @"alt=""([^""]+)""").Groups[1].Value;
+                        var title = WebUtility.HtmlDecode(rawTitle).Trim();
+                        if (string.IsNullOrWhiteSpace(title)) continue;
+
+                        // Exclude gift cards, Robux, FC Points, V-Bucks, subscriptions
+                        if (Regex.IsMatch(title, @"\b(Robux|V-Bucks|FC Points|Madden Points|moedas|Cart[aã]o|Gift Card|Wallet|Points)\b", RegexOptions.IgnoreCase))
+                            continue;
+
+                        var rawPrice = WebUtility.HtmlDecode(Regex.Match(block, @"class=""\s*price[^""]*"">\s*([^<]+)").Groups[1].Value).Replace('\u00A0', ' ').Trim();
+                        if (string.IsNullOrWhiteSpace(rawPrice) || !rawPrice.Contains("R$", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        var discStr = Regex.Match(block, @"class=""discount"">\s*-?(\d+)%").Groups[1].Value;
+                        int.TryParse(discStr, out int discPct);
+
+                        var thumb = Regex.Match(block, @"data-src=""(https://gaming-cdn\.com/[^""]+)""").Groups[1].Value;
+                        if (string.IsNullOrWhiteSpace(thumb))
+                            thumb = Regex.Match(block, @"src=""(https://gaming-cdn\.com/[^""]+)""").Groups[1].Value;
+
+                        // Clean tracking query params before attaching partner ref
+                        var cleanHref = href.Split('?')[0];
+                        if (!seen.Add(cleanHref)) continue;
+
+                        // Compute normal price in BRL from discount percent
+                        string normalBrl = "";
+                        var numStr = Regex.Match(rawPrice, @"[\d.,]+").Value.Replace(".", "").Replace(",", ".");
+                        if (discPct > 0 && discPct < 99 && double.TryParse(numStr, NumberStyles.Any, CultureInfo.InvariantCulture, out double saleVal) && saleVal > 0)
+                        {
+                            double origVal = saleVal / (1.0 - discPct / 100.0);
+                            normalBrl = FormatBrlValue(origVal);
+                        }
+
+                        var prodId = Regex.Match(cleanHref, @"/pt/(\d+)-").Groups[1].Value;
+                        pool.Add(new StoreDealItem
+                        {
+                            DealId = $"ig_{prodId}",
+                            GameId = "",
+                            Title = title,
+                            StoreId = "ig",
+                            StoreName = "Instant Gaming",
+                            StoreTab = "instantgaming",
+                            SalePrice = rawPrice,
+                            NormalPrice = normalBrl,
+                            SavingsPct = discPct,
+                            ThumbUrl = thumb,
+                            BuyUrl = AppendInstantGamingRef(cleanHref),
+                            ExactBrl = true
+                        });
+                    }
+                }
+                catch { }
+            }
+
+            if (pool.Count > 0)
+                _instantGamingCache = (now, pool);
+        }
+
+        IEnumerable<StoreDealItem> filtered = pool;
+        var q = (search ?? "").Trim();
+        if (!string.IsNullOrWhiteSpace(q))
+            filtered = filtered.Where(x => x.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+        var s = (sort ?? "dealrating").Trim().ToLowerInvariant();
+        filtered = s switch
+        {
+            "savings" => filtered.OrderByDescending(x => x.SavingsPct),
+            "price" => filtered.OrderBy(x => ParseBrlNumeric(x.SalePrice)),
+            _ => filtered.OrderByDescending(x => x.SavingsPct >= 30 ? 1 : 0).ThenByDescending(x => x.SavingsPct)
+        };
+
+        return filtered.Take(32).ToList();
+    }
+
+    private static double ParseBrlNumeric(string price)
+    {
+        var num = Regex.Match(price ?? "", @"[\d.,]+").Value.Replace(".", "").Replace(",", ".");
+        return double.TryParse(num, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : 99999;
+    }
+
     public async Task<(bool Ok, List<StoreDealItem> Items, string? Error)> GetDealsAsync(
         string? search = null, string? storeFilter = null, string? sort = null, int page = 0)
     {
@@ -230,9 +391,18 @@ public sealed class StoreDealsService
         if (_dealsCache.TryGetValue(cacheKey, out var cached) && (now - cached.CachedAt) < CacheTtlMs)
             return (true, cached.Items, null);
 
+        if (sf == "instantgaming")
+        {
+            var igOnly = await GetInstantGamingDealsAsync(q, s);
+            if (igOnly.Count > 0)
+                _dealsCache[cacheKey] = (now, igOnly);
+            return (igOnly.Count > 0, igOnly, igOnly.Count > 0 ? null : "Nenhuma oferta da Instant Gaming encontrada para essa busca.");
+        }
+
         try
         {
             var rateTask = GetUsdToBrlRateAsync();
+            var igTask = sf == "all" ? GetInstantGamingDealsAsync(q, s) : Task.FromResult(new List<StoreDealItem>());
 
             var sb = new List<string>
             {
@@ -269,56 +439,65 @@ public sealed class StoreDealsService
                 sb.Add("AAA=0");
 
             var url = "https://www.cheapshark.com/api/1.0/deals?" + string.Join('&', sb);
-            var json = await Http.GetStringAsync(url);
+            var list = new List<StoreDealItem>();
             var rate = await rateTask;
 
-            using var doc = JsonDocument.Parse(json);
-
-            var list = new List<StoreDealItem>();
-            var seenGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var el in doc.RootElement.EnumerateArray())
+            // Isolate CheapShark with an 8s timeout so slow responses NEVER hide Instant Gaming or Steam BR deals!
+            try
             {
-                var gameId = GetStr(el, "gameID");
-                var title = GetStr(el, "title");
-                if (string.IsNullOrWhiteSpace(title)) continue;
-                if (!string.IsNullOrWhiteSpace(gameId) && !seenGames.Add(gameId)) continue;
-
-                var storeId = GetStr(el, "storeID");
-                var (storeName, storeTab) = KnownStores.TryGetValue(storeId, out var info)
-                    ? info
-                    : ($"Loja #{storeId}", "steam");
-
-                var dealId = GetStr(el, "dealID");
-                var steamAppId = GetStr(el, "steamAppID");
-                if (string.IsNullOrWhiteSpace(steamAppId) || steamAppId == "null") steamAppId = null;
-
-                var rawThumb = GetStr(el, "thumb");
-                var thumb = !string.IsNullOrWhiteSpace(steamAppId)
-                    ? $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{steamAppId}/header.jpg"
-                    : rawThumb;
-
-                var buyUrl = BuildBuyUrl(storeId, dealId, steamAppId, title);
-                double.TryParse(GetStr(el, "savings"), NumberStyles.Any, CultureInfo.InvariantCulture, out var sav);
-
-                list.Add(new StoreDealItem
+                using var csCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                using var csResp = await Http.GetAsync(url, csCts.Token);
+                if (csResp.IsSuccessStatusCode)
                 {
-                    DealId = dealId,
-                    GameId = gameId,
-                    Title = title,
-                    StoreId = storeId,
-                    StoreName = storeName,
-                    StoreTab = storeTab,
-                    SalePrice = ConvertUsdToBrl(GetStr(el, "salePrice"), rate),
-                    NormalPrice = ConvertUsdToBrl(GetStr(el, "normalPrice"), rate),
-                    SavingsPct = (int)Math.Round(sav),
-                    Metacritic = GetStr(el, "metacriticScore"),
-                    SteamAppId = steamAppId,
-                    ThumbUrl = thumb,
-                    BuyUrl = buyUrl,
-                    ExactBrl = false
-                });
+                    var json = await csResp.Content.ReadAsStringAsync(csCts.Token);
+                    using var doc = JsonDocument.Parse(json);
+                    var seenGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        var gameId = GetStr(el, "gameID");
+                        var title = GetStr(el, "title");
+                        if (string.IsNullOrWhiteSpace(title)) continue;
+                        if (!string.IsNullOrWhiteSpace(gameId) && !seenGames.Add(gameId)) continue;
+
+                        var storeId = GetStr(el, "storeID");
+                        var (storeName, storeTab) = KnownStores.TryGetValue(storeId, out var info)
+                            ? info
+                            : ($"Loja #{storeId}", "steam");
+
+                        var dealId = GetStr(el, "dealID");
+                        var steamAppId = GetStr(el, "steamAppID");
+                        if (string.IsNullOrWhiteSpace(steamAppId) || steamAppId == "null") steamAppId = null;
+
+                        var rawThumb = GetStr(el, "thumb");
+                        var thumb = !string.IsNullOrWhiteSpace(steamAppId)
+                            ? $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{steamAppId}/header.jpg"
+                            : rawThumb;
+
+                        var buyUrl = BuildBuyUrl(storeId, dealId, steamAppId, title);
+                        double.TryParse(GetStr(el, "savings"), NumberStyles.Any, CultureInfo.InvariantCulture, out var sav);
+
+                        list.Add(new StoreDealItem
+                        {
+                            DealId = dealId,
+                            GameId = gameId,
+                            Title = title,
+                            StoreId = storeId,
+                            StoreName = storeName,
+                            StoreTab = storeTab,
+                            SalePrice = ConvertUsdToBrl(GetStr(el, "salePrice"), rate),
+                            NormalPrice = ConvertUsdToBrl(GetStr(el, "normalPrice"), rate),
+                            SavingsPct = (int)Math.Round(sav),
+                            Metacritic = GetStr(el, "metacriticScore"),
+                            SteamAppId = steamAppId,
+                            ThumbUrl = thumb,
+                            BuyUrl = buyUrl,
+                            ExactBrl = false
+                        });
+                    }
+                }
             }
+            catch { }
 
             // Enrich Steam deals with exact official Steam Brazil regional prices (R$)
             var steamIdsToEnrich = list
@@ -342,8 +521,44 @@ public sealed class StoreDealsService
                 }
             }
 
-            _dealsCache[cacheKey] = (now, list);
-            return (true, list, null);
+            // Fallback to official Steam Brazil specials if CheapShark timed out on "all" or "steam"
+            if (list.Count == 0 && (sf == "all" || sf == "steam"))
+            {
+                try
+                {
+                    var (okBr, brItems, _, _) = await GetBrazilFeaturedDealsAsync();
+                    if (okBr && brItems.Count > 0)
+                    {
+                        var filteredBr = string.IsNullOrWhiteSpace(q)
+                            ? brItems
+                            : brItems.Where(x => x.Title.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+                        list.AddRange(filteredBr.Where(x => x.StoreId != "ig").Take(24));
+                    }
+                }
+                catch { }
+            }
+
+            // Merge top live Instant Gaming BRL deals right at the top when viewing "Todas"
+            var igDeals = await igTask;
+            if (igDeals.Count > 0)
+            {
+                var merged = new List<StoreDealItem>(igDeals.Count + list.Count);
+                merged.AddRange(igDeals.Take(16));
+                var igTitles = new HashSet<string>(igDeals.Select(x => x.Title), StringComparer.OrdinalIgnoreCase);
+                foreach (var item in list)
+                {
+                    if (igTitles.Contains(item.Title)) continue;
+                    merged.Add(item);
+                }
+                list = merged;
+            }
+
+            if (list.Count > 0)
+            {
+                _dealsCache[cacheKey] = (now, list);
+                return (true, list, null);
+            }
+            return (false, list, "Nenhuma oferta encontrada no momento. Tente novamente em alguns segundos.");
         }
         catch (Exception ex)
         {
@@ -436,9 +651,19 @@ public sealed class StoreDealsService
                 }
             }
 
-            // Always include a direct GG.deals Brazil comparison link as an extra option
+            // Always include Instant Gaming (R$) and GG.deals Brazil comparison links
             if (!string.IsNullOrWhiteSpace(title))
             {
+                offers.Insert(0, new StoreDealOffer
+                {
+                    StoreId = "ig",
+                    StoreName = "Instant Gaming (R$)",
+                    StoreTab = "instantgaming",
+                    Price = "Ver oferta em R$",
+                    RetailPrice = "",
+                    SavingsPct = 0,
+                    BuyUrl = AppendInstantGamingRef($"https://www.instant-gaming.com/pt/pesquisar/?query={Uri.EscapeDataString(title)}")
+                });
                 offers.Add(new StoreDealOffer
                 {
                     StoreId = "ggdeals",

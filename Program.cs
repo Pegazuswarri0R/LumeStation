@@ -53,15 +53,19 @@ internal sealed class MainForm : Form
     private readonly HandheldOptimizerService _handheld;
     private readonly AutoUpdateService _updater;
     private readonly MediaControlService _media = new();
+    private readonly LocalAudioPlayerService _localAudio;
+    private readonly AudioOverlayForm _audioOverlay = new();
     private int _batteryTickCounter;
     private readonly ToastOverlayForm _toastOverlay = new();
     private PipPlayerForm? _pipPlayer;
+    private AudioServiceForm? _audioServiceForm;
     private StoreBrowserForm? _storeBrowser;
     private readonly XInputBridge _xinput = new();
     private readonly WebView2 _web = new();
     private readonly System.Windows.Forms.Timer _runningTimer = new() { Interval = 3000 };
 
     private readonly Dictionary<string, CoreWebView2Environment> _profileWebEnvs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CoreWebView2Environment> _mediaWebEnvs = new(StringComparer.OrdinalIgnoreCase);
 
     private LumePrefs _prefs;
     private CancellationTokenSource? _autoCoversCts;
@@ -79,6 +83,16 @@ internal sealed class MainForm : Form
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private const int WM_HOTKEY = 0x0312;
+    private const uint MOD_CONTROL = 0x0002;
+    private const uint MOD_SHIFT = 0x0004;
+    private const int HOTKEY_AUDIO_OVERLAY = 9101;
+    private const int HOTKEY_PIP_GHOST = 9102;
     private Rectangle _savedBounds = new(100, 60, 1440, 860);
     private string _lastRunningJson = "";
     private List<GameItem>? _startupGamesCache;
@@ -96,14 +110,64 @@ internal sealed class MainForm : Form
         _emulators = new EmulatorService(_store);
         _fpsOverlay = new FpsOverlayService(_store);
         _gameMode = new GameModeService(_store);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => _gameMode.RestoreOnExit();
         _iptv = new IptvService(_store);
         _remotePlay = new RemotePlayService(_store, _sysInfo);
         _broadcast = new LiveBroadcastService(_store, _remotePlay);
         _synopsis = new GameSynopsisService(_store);
         _handheld = new HandheldOptimizerService(_sysInfo);
         _updater = new AutoUpdateService(_profiles);
+        _localAudio = new LocalAudioPlayerService(_store);
         _prefs = _store.LoadPrefs();
         _handheld.ApplyPreference(_prefs.HandheldMode, _prefs.HandheldPowerProfile);
+
+        _audioOverlay.OnMediaCommand += act =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(async () => { await HandleUnifiedMediaCommandAsync(act); PublishUnifiedMediaUpdate(); });
+        };
+        _audioOverlay.OnSeekRequested += pos =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(async () => { await HandleUnifiedSeekAsync(pos); PublishUnifiedMediaUpdate(); });
+        };
+        _audioOverlay.OnVolumeRequested += pct =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => { HandleUnifiedVolume(pct); PublishUnifiedMediaUpdate(); });
+        };
+        _audioOverlay.OnCycleSessionRequested += () =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(async () => { await _media.CycleSessionAsync(); PublishUnifiedMediaUpdate(); });
+        };
+        _audioOverlay.OnRestoreAudioServiceRequested += () =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(RestoreAudioServiceWindow);
+        };
+        _audioOverlay.OnPositionChanged += (x, y) =>
+        {
+            _prefs.AudioOverlayX = x;
+            _prefs.AudioOverlayY = y;
+            _store.SavePrefs(_prefs);
+        };
+        _audioOverlay.OnOverlayStyleChanged += (opac, compact, ghost) =>
+        {
+            _prefs.AudioOverlayOpacity = opac;
+            _prefs.AudioOverlayCompact = compact;
+            _prefs.AudioOverlayGhost = ghost;
+            _store.SavePrefs(_prefs);
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("audio-overlay:state", BuildAudioOverlayState()));
+        };
+        _audioOverlay.OnOverlayHiddenByUser += () =>
+        {
+            _prefs.AudioOverlayEnabled = false;
+            _store.SavePrefs(_prefs);
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("audio-overlay:state", BuildAudioOverlayState()));
+        };
 
         _updater.OnDownloadProgress += (pct, msg) =>
         {
@@ -176,14 +240,20 @@ internal sealed class MainForm : Form
         };
         FormClosing += (_, _) =>
         {
+            try { UnregisterHotKey(Handle, HOTKEY_AUDIO_OVERLAY); } catch { }
+            try { UnregisterHotKey(Handle, HOTKEY_PIP_GHOST); } catch { }
             _runningTimer.Stop();
             _fpsOverlay.Dispose();
+            _audioOverlay.Dispose();
+            _localAudio.Dispose();
+            _gameMode.RestoreOnExit();
             _gameMode.Dispose();
             _broadcast.Dispose();
             if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
                 _ = _virtualDisplay.RestorePcMonitorAsync();
             _media.Dispose();
             _pipPlayer?.ForceDispose();
+            _audioServiceForm?.ForceDispose();
             _storeBrowser?.ForceDispose();
             IptvStreamProxy.Stop();
             _toastOverlay.Dispose();
@@ -191,23 +261,53 @@ internal sealed class MainForm : Form
         };
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            RegisterHotKey(Handle, HOTKEY_AUDIO_OVERLAY, MOD_CONTROL | MOD_SHIFT, (uint)Keys.F10);
+            RegisterHotKey(Handle, HOTKEY_PIP_GHOST, MOD_CONTROL | MOD_SHIFT, (uint)Keys.P);
+        }
+        catch { }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY)
+        {
+            int id = m.WParam.ToInt32();
+            if (id == HOTKEY_AUDIO_OVERLAY)
+            {
+                SetAudioOverlayEnabled(!_audioOverlay.Visible);
+                return;
+            }
+            if (id == HOTKEY_PIP_GHOST)
+            {
+                _pipPlayer?.ToggleGhostMode();
+                return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.F5)
         {
-            _ = _media.ControlAsync("prev");
+            _ = HandleUnifiedMediaCommandAsync("prev");
             SendEvent("hotkey:media", new { action = "prev" });
             return true;
         }
         if (keyData == Keys.F6)
         {
-            _ = _media.ControlAsync("playpause");
+            _ = HandleUnifiedMediaCommandAsync("playpause");
             SendEvent("hotkey:media", new { action = "playpause" });
             return true;
         }
         if (keyData == Keys.F7)
         {
-            _ = _media.ControlAsync("next");
+            _ = HandleUnifiedMediaCommandAsync("next");
             SendEvent("hotkey:media", new { action = "next" });
             return true;
         }
@@ -228,12 +328,24 @@ internal sealed class MainForm : Form
         }
         if (keyData == Keys.F10)
         {
-            SendEvent("hotkey:player", new { });
+            if (_prefs.AudioOverlayEnabled || _audioOverlay.Visible)
+            {
+                SetAudioOverlayEnabled(!_audioOverlay.Visible);
+            }
+            else
+            {
+                SendEvent("hotkey:player", new { });
+            }
             return true;
         }
         if (keyData == Keys.F11)
         {
             ApplyFullscreen(!_isFullscreen, persist: true);
+            return true;
+        }
+        if (keyData == (Keys.Enter | Keys.Alt))
+        {
+            SendEvent("hotkey:bigpicture", new { });
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -346,12 +458,32 @@ internal sealed class MainForm : Form
         };
 
         _xinput.Start();
-        _media.OnMediaChanged += snap =>
+        _media.OnMediaChanged += _ =>
         {
             if (IsDisposed || !IsHandleCreated) return;
-            BeginInvoke(() => SendEvent("media:update", snap));
+            BeginInvoke(PublishUnifiedMediaUpdate);
+        };
+        _localAudio.OnStateChanged += localSnap =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => SendEvent("local-audio:update", localSnap));
+        };
+        _localAudio.OnMediaSnapshotChanged += _ =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(PublishUnifiedMediaUpdate);
         };
         _ = _media.StartAsync();
+
+        // Configure & show Always-On-Top Transparent Audio Overlay if enabled
+        _audioOverlay.Configure(
+            _prefs.AudioOverlayOpacity,
+            _prefs.AudioOverlayCompact,
+            _prefs.AudioOverlayGhost,
+            _prefs.AudioOverlayX,
+            _prefs.AudioOverlayY);
+        if (_prefs.AudioOverlayEnabled)
+            _audioOverlay.ShowOverlay();
 
         // Apply saved FPS overlay state
         _fpsOverlay.ApplySettings(_prefs.FpsOverlayEnabled, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner);
@@ -374,6 +506,7 @@ internal sealed class MainForm : Form
             bool isMinimized = WindowState == FormWindowState.Minimized;
             bool isAppForeground = !isMinimized && IsAppWindowForeground();
             bool inBackground = !isAppForeground || isMinimized;
+            _audioOverlay.SetContextState(isAppForeground, _audioServiceForm?.IsRunningInBackground ?? false);
 
             if (_prefs.AutoPerformanceMode && running.Running && inBackground)
             {
@@ -471,7 +604,9 @@ internal sealed class MainForm : Form
                         artColors = _artColors.GetCachedSnapshot(),
                         running = _scanner.GetRunningGame(),
                         gamepad = new { connected = _xinput.IsConnected, slot = _xinput.ConnectedSlot, battery = _xinput.BatteryStatus },
-                        media = _media.CurrentSnapshot,
+                        media = GetEffectiveMediaSnapshot(),
+                        localAudio = _localAudio.GetSnapshot(),
+                        audioOverlay = BuildAudioOverlayState(),
                         gameMode = _gameMode.GetStatusPayload(),
                         portable = _profiles.IsPortableMode,
                         handheld = _handheld.GetStatus(),
@@ -480,6 +615,21 @@ internal sealed class MainForm : Form
                         fullscreen = _isFullscreen,
                         version = AutoUpdateService.CurrentVersion
                     };
+                    // Auto-load the last chosen IPTV playlist silently in background so IPTV / Ao vivo / Filmes / Séries open instantaneously!
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1600);
+                        var (okIptv, _) = await _iptv.LoadActiveSourceAsync();
+                        if (okIptv && !IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("iptv:ready", _iptv.GetOverviewPayload()));
+                    });
+                    // Pick a random high-reputation featured game for the Home screen in background
+                    _ = Task.Run(async () =>
+                    {
+                        var feat = await _synopsis.PickRandomHighReputationGameAsync(games, _prefs.Recent.FirstOrDefault());
+                        if (feat != null && !IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("home:featured-ready", feat));
+                    });
                     // Silent background check for newer GitHub releases (~5s after boot)
                     _ = Task.Run(async () =>
                     {
@@ -1006,26 +1156,30 @@ internal sealed class MainForm : Form
                     break;
                 }
 
-                // ── Media Controls (Live SMTC + Spotify / YouTube Music / Browser / Apps) ──
+                // ── Media Controls (Unified SMTC + Local PC MP3 + Always-On-Top Transparent Overlay) ──
                 case "media:cmd":
                 {
                     var action = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
-                    bool ok = await _media.ControlAsync(action);
-                    result = new { ok, media = _media.CurrentSnapshot };
+                    bool ok = await HandleUnifiedMediaCommandAsync(action);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok, media = GetEffectiveMediaSnapshot() };
                     break;
                 }
 
                 case "media:state":
                 {
-                    var snap = await _media.RefreshAsync();
-                    result = new { ok = true, media = snap };
+                    await _media.RefreshAsync();
+                    var snap = GetEffectiveMediaSnapshot();
+                    _audioOverlay.UpdateSnapshot(snap);
+                    result = new { ok = true, media = snap, audioOverlay = BuildAudioOverlayState() };
                     break;
                 }
 
                 case "media:cycle-session":
                 {
-                    var snap = await _media.CycleSessionAsync();
-                    result = new { ok = true, media = snap };
+                    await _media.CycleSessionAsync();
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, media = GetEffectiveMediaSnapshot() };
                     break;
                 }
 
@@ -1039,16 +1193,173 @@ internal sealed class MainForm : Form
                 case "media:seek":
                 {
                     double pos = payload.TryGetProperty("position", out var ps) && ps.TryGetDouble(out var p) ? p : 0;
-                    bool ok = await _media.SeekAsync(pos);
-                    result = new { ok, media = _media.CurrentSnapshot };
+                    bool ok = await HandleUnifiedSeekAsync(pos);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok, media = GetEffectiveMediaSnapshot() };
                     break;
                 }
 
                 case "media:volume":
                 {
                     int pct = payload.TryGetProperty("percent", out var pc) && pc.TryGetInt32(out var v) ? v : 100;
-                    var snap = _media.SetVolume(pct);
-                    result = new { ok = true, media = snap };
+                    HandleUnifiedVolume(pct);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, media = GetEffectiveMediaSnapshot() };
+                    break;
+                }
+
+                case "audio:open-service":
+                {
+                    var svc = payload.TryGetProperty("service", out var sEl) ? sEl.GetString() ?? "spotify" : "spotify";
+                    var url = payload.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                    OpenAudioServiceNonModal(svc, url);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "audio:stop-service":
+                {
+                    BeginInvoke(() => _audioServiceForm?.StopAndHide());
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "audio:restore-service":
+                {
+                    BeginInvoke(RestoreAudioServiceWindow);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "audio:overlay-config":
+                {
+                    if (payload.TryGetProperty("enabled", out var enEl))
+                        _prefs.AudioOverlayEnabled = enEl.GetBoolean();
+                    if (payload.TryGetProperty("opacity", out var opEl) && opEl.TryGetDouble(out var op))
+                        _prefs.AudioOverlayOpacity = Math.Clamp(op, 0.25, 0.96);
+                    if (payload.TryGetProperty("compact", out var cmEl))
+                        _prefs.AudioOverlayCompact = cmEl.GetBoolean();
+                    if (payload.TryGetProperty("ghost", out var ghEl))
+                        _prefs.AudioOverlayGhost = ghEl.GetBoolean();
+                    string? snapCorner = payload.TryGetProperty("corner", out var cEl) ? cEl.GetString() : null;
+                    if (payload.TryGetProperty("resetPos", out var rpEl) && rpEl.GetBoolean())
+                        snapCorner = "br";
+                    if (!string.IsNullOrWhiteSpace(snapCorner))
+                    {
+                        _prefs.AudioOverlayX = -1;
+                        _prefs.AudioOverlayY = -1;
+                    }
+                    _store.SavePrefs(_prefs);
+                    BeginInvoke(() =>
+                    {
+                        _audioOverlay.Configure(
+                            _prefs.AudioOverlayOpacity,
+                            _prefs.AudioOverlayCompact,
+                            _prefs.AudioOverlayGhost,
+                            _prefs.AudioOverlayX,
+                            _prefs.AudioOverlayY);
+                        if (!string.IsNullOrWhiteSpace(snapCorner))
+                        {
+                            _audioOverlay.SnapToCorner(snapCorner);
+                            _prefs.AudioOverlayX = _audioOverlay.Location.X;
+                            _prefs.AudioOverlayY = _audioOverlay.Location.Y;
+                            _store.SavePrefs(_prefs);
+                        }
+                        if (_prefs.AudioOverlayEnabled)
+                        {
+                            _audioOverlay.UpdateSnapshot(GetEffectiveMediaSnapshot());
+                            _audioOverlay.SetContextState(WindowState != FormWindowState.Minimized && IsAppWindowForeground(), _audioServiceForm?.IsRunningInBackground ?? false);
+                            _audioOverlay.ShowOverlay();
+                        }
+                        else
+                        {
+                            _audioOverlay.HideOverlay();
+                        }
+                        SendEvent("audio-overlay:state", BuildAudioOverlayState());
+                    });
+                    result = new { ok = true, audioOverlay = BuildAudioOverlayState() };
+                    break;
+                }
+
+                case "local-audio:state":
+                {
+                    result = new { ok = true, localAudio = _localAudio.GetSnapshot() };
+                    break;
+                }
+
+                case "local-audio:add-folder":
+                {
+                    string? chosen = null;
+                    using (var fbd = new FolderBrowserDialog { Description = "Selecione uma pasta com músicas (MP3, FLAC, WAV, M4A, OGG...)", UseDescriptionForTitle = true })
+                    {
+                        if (fbd.ShowDialog(this) == DialogResult.OK)
+                            chosen = fbd.SelectedPath;
+                    }
+                    var snap = string.IsNullOrWhiteSpace(chosen) ? _localAudio.GetSnapshot() : _localAudio.AddFolder(chosen);
+                    result = new { ok = !string.IsNullOrWhiteSpace(chosen), localAudio = snap };
+                    break;
+                }
+
+                case "local-audio:remove-folder":
+                {
+                    var folder = payload.TryGetProperty("folder", out var fEl) ? fEl.GetString() ?? "" : "";
+                    result = new { ok = true, localAudio = _localAudio.RemoveFolder(folder) };
+                    break;
+                }
+
+                case "local-audio:add-files":
+                {
+                    string[]? chosen = null;
+                    using (var ofd = new OpenFileDialog
+                    {
+                        Title = "Selecionar músicas do PC",
+                        Filter = "Arquivos de Áudio|*.mp3;*.flac;*.wav;*.m4a;*.aac;*.ogg;*.wma;*.opus|Todos os arquivos|*.*",
+                        Multiselect = true
+                    })
+                    {
+                        if (ofd.ShowDialog(this) == DialogResult.OK)
+                            chosen = ofd.FileNames;
+                    }
+                    var snap = (chosen == null || chosen.Length == 0) ? _localAudio.GetSnapshot() : _localAudio.AddFiles(chosen);
+                    result = new { ok = chosen != null && chosen.Length > 0, localAudio = snap };
+                    break;
+                }
+
+                case "local-audio:play":
+                {
+                    var trackId = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var snap = string.IsNullOrWhiteSpace(trackId) ? _localAudio.TogglePlayPause() : _localAudio.PlayById(trackId);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, localAudio = snap, media = GetEffectiveMediaSnapshot() };
+                    break;
+                }
+
+                case "local-audio:cmd":
+                {
+                    var act = payload.TryGetProperty("action", out var aEl) ? aEl.GetString() ?? "" : "";
+                    var snap = act switch
+                    {
+                        "playpause" => _localAudio.TogglePlayPause(),
+                        "next" => _localAudio.Next(),
+                        "prev" => _localAudio.Prev(),
+                        "stop" => _localAudio.Stop(),
+                        "shuffle" => _localAudio.ToggleShuffle(),
+                        "repeat" => _localAudio.CycleRepeat(),
+                        "mute" => _localAudio.ToggleMute(),
+                        "clear" => _localAudio.ClearAll(),
+                        _ => _localAudio.GetSnapshot()
+                    };
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, localAudio = snap, media = GetEffectiveMediaSnapshot() };
+                    break;
+                }
+
+                case "local-audio:volume":
+                {
+                    int pct = payload.TryGetProperty("percent", out var pc) && pc.TryGetInt32(out var v) ? v : 85;
+                    var snap = _localAudio.SetVolume(pct);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, localAudio = snap };
                     break;
                 }
 
@@ -1080,6 +1391,13 @@ internal sealed class MainForm : Form
                     if (string.IsNullOrWhiteSpace(url)) { result = new { ok = false }; break; }
                     OpenServicePipNonModal(name, url);
                     result = new { ok = true };
+                    break;
+                }
+
+                case "streaming:scan-logins":
+                {
+                    var found = await ScanSavedStreamingLoginsAsync();
+                    result = new { ok = true, logins = found };
                     break;
                 }
 
@@ -1282,7 +1600,7 @@ internal sealed class MainForm : Form
                     var runningPid = _scanner.GetRunningGame().Pid;
                     var (ok, msg, st) = await Task.Run(() => _gameMode.Enable(runningPid));
                     if (ok && _prefs.NativeToastsEnabled)
-                        _toastOverlay.Enqueue("🚀 MODO JOGO ATIVADO", "Energia máxima + processos otimizados para FPS", "🚀", Color.FromArgb(74, 222, 128));
+                        _toastOverlay.Enqueue("🚀 MODO JOGO + LIVE ATIVADO", "Energia máxima + processos otimizados (restaura ao sair)", "🚀", Color.FromArgb(74, 222, 128));
                     result = new { ok, message = msg, gameMode = st };
                     break;
                 }
@@ -1559,7 +1877,8 @@ internal sealed class MainForm : Form
                 {
                     var cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(payload.GetRawText(), JsonOpts);
                     var saved = _broadcast.SaveConfig(cfg ?? new BroadcastConfigDto());
-                    result = new { ok = true, config = saved };
+                    var rec = _broadcast.BuildBestRecommendation(saved.Platform);
+                    result = new { ok = true, config = saved, recommendation = rec };
                     break;
                 }
 
@@ -1567,7 +1886,8 @@ internal sealed class MainForm : Form
                 {
                     var cfg = await _broadcast.AutoOptimizeConfigAsync();
                     var diag = _remotePlay.BuildQuickDiag();
-                    result = new { ok = true, config = cfg, diag };
+                    var rec = _broadcast.BuildBestRecommendation(cfg.Platform, diag);
+                    result = new { ok = true, config = cfg, diag, recommendation = rec };
                     break;
                 }
 
@@ -1765,6 +2085,14 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                case "library:featured":
+                {
+                    var excl = payload.TryGetProperty("excludeId", out var exEl) ? exEl.GetString() : null;
+                    var feat = await _synopsis.PickRandomHighReputationGameAsync(_scanner.LastCatalog, excl);
+                    result = new { ok = feat != null, featured = feat };
+                    break;
+                }
+
                 // ── Virtual Display & Multi-Screen Auto-Duplicate / PC Monitor Power Off ──
                 case "display:status":
                 {
@@ -1856,6 +2184,16 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                case "window:bigpicture":
+                {
+                    bool enabled = payload.TryGetProperty("enabled", out var en) && en.GetBoolean();
+                    _prefs.BigPicture = enabled;
+                    _store.SavePrefs(_prefs);
+                    ApplyFullscreen(enabled, persist: true);
+                    result = new { ok = true, bigPicture = enabled, fullscreen = _isFullscreen };
+                    break;
+                }
+
                 case "window:fullscreen":
                 {
                     bool next = payload.TryGetProperty("enabled", out var en)
@@ -1915,6 +2253,20 @@ internal sealed class MainForm : Form
         });
     }
 
+    private async Task<CoreWebView2Environment> GetOrCreateMediaWebViewEnvAsync()
+    {
+        var pid = _profiles.ActiveProfile.Id;
+        if (_mediaWebEnvs.TryGetValue(pid, out var cached))
+            return cached;
+
+        var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
+        Directory.CreateDirectory(pipDir);
+        MemoryOptimizer.EnsureWidevineSeeded(pipDir);
+        var env = await CoreWebView2Environment.CreateAsync(null, pipDir, MemoryOptimizer.CreateMediaWebViewOptions());
+        _mediaWebEnvs[pid] = env;
+        return env;
+    }
+
     private PipPlayerForm EnsurePipForm()
     {
         if (_pipPlayer == null || _pipPlayer.IsDisposed)
@@ -1922,7 +2274,12 @@ internal sealed class MainForm : Form
             var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
             var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
             if (!Directory.Exists(wwwroot)) wwwroot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
-            _pipPlayer = new PipPlayerForm(pipDir, wwwroot, Icon);
+            _pipPlayer = new PipPlayerForm(pipDir, wwwroot, Icon, GetOrCreateMediaWebViewEnvAsync);
+            _pipPlayer.OnServiceLoginChanged += (sid, logged) =>
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(() => SendEvent("streaming:login-status", new { serviceId = sid, loggedIn = logged }));
+            };
             _pipPlayer.OnWatchProgress += (id, title, kind, poster, url, pos, dur) =>
             {
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(url)) return;
@@ -1966,6 +2323,177 @@ internal sealed class MainForm : Form
             try { await EnsurePipForm().OpenServicePipAsync(serviceName, url); }
             catch { }
         });
+    }
+
+    private MediaSessionSnapshot GetEffectiveMediaSnapshot()
+    {
+        if (_localAudio.IsPlaying)
+            return _localAudio.ToMediaSessionSnapshot();
+
+        var smtc = _media.CurrentSnapshot;
+        if (smtc.HasSession && smtc.IsPlaying)
+            return smtc;
+
+        if (_localAudio.IsActivePlayback)
+            return _localAudio.ToMediaSessionSnapshot();
+
+        return smtc;
+    }
+
+    private void PublishUnifiedMediaUpdate()
+    {
+        var snap = GetEffectiveMediaSnapshot();
+        _audioOverlay.UpdateSnapshot(snap);
+        SendEvent("media:update", snap);
+    }
+
+    private async Task<bool> HandleUnifiedMediaCommandAsync(string action)
+    {
+        var act = (action ?? "").ToLowerInvariant();
+        bool useLocal = _localAudio.IsPlaying ||
+            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+
+        if (useLocal)
+        {
+            switch (act)
+            {
+                case "playpause": _localAudio.TogglePlayPause(); return true;
+                case "next": _localAudio.Next(); return true;
+                case "prev": _localAudio.Prev(); return true;
+                case "mute": _localAudio.ToggleMute(); return true;
+                case "stop": _localAudio.Stop(); return true;
+            }
+        }
+        return await _media.ControlAsync(act);
+    }
+
+    private async Task<bool> HandleUnifiedSeekAsync(double posSec)
+    {
+        bool useLocal = _localAudio.IsPlaying ||
+            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+
+        if (useLocal)
+        {
+            _localAudio.Seek(posSec);
+            return true;
+        }
+        return await _media.SeekAsync(posSec);
+    }
+
+    private void HandleUnifiedVolume(int pct)
+    {
+        bool useLocal = _localAudio.IsPlaying ||
+            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+
+        if (useLocal)
+            _localAudio.SetVolume(pct);
+        else
+            _media.SetVolume(pct);
+    }
+
+    private object BuildAudioOverlayState() => new
+    {
+        enabled = _prefs.AudioOverlayEnabled,
+        visible = _audioOverlay.Visible,
+        opacity = Math.Round(_prefs.AudioOverlayOpacity, 2),
+        compact = _prefs.AudioOverlayCompact,
+        ghost = _prefs.AudioOverlayGhost,
+        bgServiceActive = _audioServiceForm?.IsRunningInBackground ?? false,
+        bgServiceName = _audioServiceForm?.ActiveServiceLabel ?? ""
+    };
+
+    private void RestoreAudioServiceWindow()
+    {
+        if (_audioServiceForm != null && !_audioServiceForm.IsDisposed && _audioServiceForm.IsRunningInBackground)
+        {
+            _audioServiceForm.RestoreFromBackground();
+            return;
+        }
+        // If no embedded audio window is open in background, bring LumeStation forward
+        ResumeFromPerformanceMode();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        BringToFront();
+        Activate();
+    }
+
+    private void SetAudioOverlayEnabled(bool enabled)
+    {
+        _prefs.AudioOverlayEnabled = enabled;
+        _store.SavePrefs(_prefs);
+        if (enabled)
+        {
+            _audioOverlay.UpdateSnapshot(GetEffectiveMediaSnapshot());
+            _audioOverlay.ShowOverlay();
+        }
+        else
+        {
+            _audioOverlay.HideOverlay();
+        }
+        SendEvent("audio-overlay:state", BuildAudioOverlayState());
+    }
+
+    private void OpenAudioServiceNonModal(string serviceId, string? customUrl = null)
+    {
+        BeginInvoke(async () =>
+        {
+            try
+            {
+                if (_audioServiceForm == null || _audioServiceForm.IsDisposed)
+                {
+                    var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
+                    _audioServiceForm = new AudioServiceForm(pipDir, Icon, GetOrCreateMediaWebViewEnvAsync);
+                    _audioServiceForm.OnServiceLoginChanged += (sid, logged) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("streaming:login-status", new { serviceId = sid, loggedIn = logged }));
+                    };
+                    _audioServiceForm.OnActiveServiceChanged += svc => _media.SetEmbeddedAudioService(svc);
+                    _audioServiceForm.OnBackgroundStateChanged += (inBg, label) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(() =>
+                            {
+                                _audioOverlay.SetContextState(WindowState != FormWindowState.Minimized && IsAppWindowForeground(), inBg);
+                                SendEvent("audio-overlay:state", BuildAudioOverlayState());
+                            });
+                        }
+                    };
+                }
+                await _audioServiceForm.OpenServiceAsync(serviceId, customUrl);
+            }
+            catch { }
+        });
+    }
+
+    private async Task<Dictionary<string, bool>> ScanSavedStreamingLoginsAsync()
+    {
+        var tcs = new TaskCompletionSource<Dictionary<string, bool>>();
+        BeginInvoke(async () =>
+        {
+            var found = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
+                if (!Directory.Exists(pipDir))
+                {
+                    tcs.TrySetResult(found);
+                    return;
+                }
+                using var hiddenForm = new Form { ShowInTaskbar = false, Opacity = 0, Size = new Size(1, 1), StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
+                using var wv = new WebView2 { Dock = DockStyle.Fill };
+                hiddenForm.Controls.Add(wv);
+                hiddenForm.Show();
+                var env = await GetOrCreateMediaWebViewEnvAsync();
+                await wv.EnsureCoreWebView2Async(env);
+                if (wv.CoreWebView2 != null)
+                    found = await PipPlayerForm.ScanAllSavedLoginsAsync(wv.CoreWebView2);
+                hiddenForm.Hide();
+            }
+            catch { }
+            tcs.TrySetResult(found);
+        });
+        return await tcs.Task;
     }
 
     private void OpenStreamingWindowNonModal(string serviceName, string url)
@@ -2028,10 +2556,31 @@ internal sealed class MainForm : Form
                 form.Show(this);
                 form.BringToFront();
 
-                Directory.CreateDirectory(pipDir);
-                var env = await CoreWebView2Environment.CreateAsync(null, pipDir);
+                var env = await GetOrCreateMediaWebViewEnvAsync();
                 await wv.EnsureCoreWebView2Async(env);
                 wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                wv.CoreWebView2.PermissionRequested += (_, e) => { e.State = CoreWebView2PermissionState.Allow; };
+                async Task CheckWindowLoginAsync()
+                {
+                    try
+                    {
+                        if (wv.IsDisposed || wv.CoreWebView2 == null) return;
+                        var curUrl = wv.CoreWebView2.Source ?? url;
+                        var sid = PipPlayerForm.DetectServiceIdFromUrl(curUrl) ?? PipPlayerForm.DetectServiceIdFromUrl(url);
+                        if (sid != null && await PipPlayerForm.HasActiveLoginCookieAsync(wv.CoreWebView2, sid, curUrl))
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                                BeginInvoke(() => SendEvent("streaming:login-status", new { serviceId = sid, loggedIn = true }));
+                        }
+                        var all = await PipPlayerForm.ScanAllSavedLoginsAsync(wv.CoreWebView2);
+                        if (all.Count > 0 && !IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("streaming:logins-batch", new { logins = all }));
+                    }
+                    catch { }
+                }
+                wv.CoreWebView2.SourceChanged += async (_, _) => await CheckWindowLoginAsync();
+                wv.CoreWebView2.NavigationCompleted += async (_, _) => await CheckWindowLoginAsync();
+                form.FormClosing += (_, _) => _ = CheckWindowLoginAsync();
                 wv.CoreWebView2.NewWindowRequested += (_, e) =>
                 {
                     if (!string.IsNullOrWhiteSpace(e.Uri))
@@ -2117,7 +2666,10 @@ internal sealed class MainForm : Form
             _perfSuspended = true;
             _lightBgMode = false;
             SendEvent("perf:hibernate", new { reason });
-            _media.SetSuspended(true);
+            // Keep lightweight media polling alive when Always-On-Top Audio Overlay is enabled over games!
+            if (!_prefs.AudioOverlayEnabled)
+                _media.SetSuspended(true);
+            _pipPlayer?.EnforceAlwaysOnTop(force: true);
             _xinput.SetLowPowerMode(true);
             MemoryOptimizer.SetProcessLowPriority(true);
 

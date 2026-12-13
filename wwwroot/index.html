@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span class="bios-tag">FIRMWARE v2.5 · LUMESTATION FINAL EDITION</span>
+        <span class="bios-tag">FIRMWARE v3.0 · BIG PICTURE EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -65,7 +65,7 @@
             <span class="live-dot"></span>
             <span id="live-pill-txt">AO VIVO</span>
           </button>
-          <button id="btn-game-mode-hdr" class="gamemode-hdr-btn" title="Ativar Modo Jogo (pausa funções desnecessárias do Windows para máximo FPS — 100% reversível)">
+          <button id="btn-game-mode-hdr" class="gamemode-hdr-btn" title="Ativar Modo Jogo + Live (desabilita processos extras do Windows para máximo FPS e transmissão — restaura tudo automaticamente ao sair)">
             <span class="gm-dot"></span>
             <span id="btn-game-mode-hdr-txt">🚀 Modo Jogo</span>
           </button>
@@ -86,6 +86,10 @@
           <button id="btn-quick-search" class="util-icon-btn" title="Pesquisar jogos (/)">🔍</button>
           <button id="btn-open-help" class="util-icon-btn" title="Central de Ajuda & Guias desta Aba (F1)">❓</button>
           <button id="btn-open-settings" class="util-icon-btn" title="Configurações e Sistema">⚙</button>
+          <button id="btn-bigpicture-mode" class="bp-hdr-btn" title="Alternar Modo Big Picture TV / Modo Desktop (Alt+Enter)">
+            <span class="bp-hdr-ico">🎮</span>
+            <span id="btn-bp-hdr-txt">Big Picture</span>
+          </button>
           <button id="btn-fullscreen" class="util-icon-btn" title="Tela cheia (F11)">⛶</button>
           <button id="btn-profile-avatar" class="profile-chip" title="Trocar ou gerenciar perfil">
             <span id="hdr-avatar" class="avatar-circle">⚡</span>
@@ -318,6 +322,8 @@
       <div class="mm-topbar">
         <div class="mm-subtabs" id="mm-subtabs">
           <button class="mm-tab active" data-mm-tab="streamings">🍿 Streamings</button>
+          <button class="mm-tab" data-mm-tab="audio">🎵 Áudio</button>
+          <button class="mm-tab" data-mm-tab="iptv">📺 IPTV</button>
           <button class="mm-tab" data-mm-tab="live">📡 Ao vivo</button>
           <button class="mm-tab" data-mm-tab="movie">🎬 Filmes</button>
           <button class="mm-tab" data-mm-tab="series">📺 Séries</button>
@@ -329,6 +335,12 @@
           <button id="btn-mm-sources" class="btn-primary compact">⚙ Listas IPTV</button>
           <button id="btn-mm-yt-pip" class="btn-ghost compact">🪟 YouTube PIP</button>
         </div>
+      </div>
+
+      <!-- Loading state while auto-loading active IPTV list -->
+      <div id="mm-loading" class="mm-empty hidden">
+        <h2>⏳ Carregando sua lista IPTV...</h2>
+        <p id="mm-loading-sub">Sincronizando canais ao vivo, filmes, séries e todas as divisões da sua lista.</p>
       </div>
 
       <!-- Empty Welcome CTA when no IPTV list is connected yet -->
@@ -361,6 +373,76 @@
           <button id="btn-stream-cancel" class="btn-ghost compact">Cancelar</button>
         </div>
         <div id="mm-streamings-grid" class="mm-streamings-grid"></div>
+      </div>
+
+      <!-- Sub-view: Central de Áudio (Spotify, YouTube Music, Bandcamp, Qobuz + MP3 do PC + Overlay Transparente) -->
+      <div id="mm-audio-view" class="mm-audio-view hidden">
+        <div class="recomp-banner" style="margin-top:4px;">
+          <div>
+            <h2>🎵 Central de Áudio &amp; Player Sobreposto</h2>
+            <p>Ouça <strong>Spotify, YouTube Music, Bandcamp, Qobuz</strong> ou suas <strong>músicas MP3/FLAC do PC</strong> enquanto joga, com player flutuante sempre sobreposto e transparente!</p>
+          </div>
+          <div class="recomp-banner-actions">
+            <button id="btn-ao-restore-bg" class="btn-primary hidden" title="Trazer de volta a janela de música que está tocando em segundo plano">↩ Voltar p/ Áudio</button>
+            <button id="btn-ao-toggle" class="btn-primary">✨ Overlay Sobre Jogos: ON</button>
+            <button id="btn-ao-reset-pos" class="btn-ghost compact" title="Voltar o player flutuante para o canto inferior direito">↺ Posição Padrão</button>
+          </div>
+        </div>
+
+        <!-- Controles do Player Flutuante Transparente Sobre Jogos -->
+        <div class="audio-overlay-bar">
+          <div class="ao-ctrl-group">
+            <span class="ao-lbl">🌫 Transparência</span>
+            <input id="ao-opacity-slider" class="mp-range" type="range" min="30" max="95" value="68" step="1" style="width:130px;" />
+            <strong id="ao-opacity-val">68%</strong>
+          </div>
+          <div class="ao-ctrl-group">
+            <span class="ao-lbl">📍 Posição</span>
+            <button class="btn-ghost compact" data-ao-corner="tl" title="Canto Superior Esquerdo">↖</button>
+            <button class="btn-ghost compact" data-ao-corner="tr" title="Canto Superior Direito">↗</button>
+            <button class="btn-ghost compact" data-ao-corner="bl" title="Canto Inferior Esquerdo">↙</button>
+            <button class="btn-ghost compact" data-ao-corner="br" title="Canto Inferior Direito">↘</button>
+          </div>
+          <div class="ao-ctrl-group">
+            <button id="btn-ao-compact" class="btn-ghost compact" title="Alternar entre barra compacta de 1 linha e card quadrado com capa">📏 Compacto: OFF</button>
+            <button id="btn-ao-ghost" class="btn-ghost compact" title="Cliques passam direto para o jogo (passe o mouse no topo do player para destravar)">👻 Fantasma: OFF</button>
+          </div>
+          <span class="ao-hint">Clique em <code>↗</code> ou no nome do serviço no player para voltar à tela · <code>Ctrl+Shift+F10</code></span>
+        </div>
+
+        <!-- Serviços de Streaming de Áudio Integrados -->
+        <div class="audio-sec-head">
+          <h3>🎧 Serviços de Áudio Integrados</h3>
+          <span class="meta-chip">Login salvo no perfil · Continua tocando em 2º plano</span>
+        </div>
+        <div id="mm-audio-services-grid" class="mm-streamings-grid audio-svc-grid"></div>
+
+        <!-- Player Local de MP3 / FLAC / WAV do PC -->
+        <div class="local-audio-panel">
+          <div class="la-head">
+            <div>
+              <h3>📂 Músicas do PC (MP3 / FLAC / WAV / M4A / OGG)</h3>
+              <p id="la-sub">Reprodutor nativo em segundo plano — continua tocando mesmo com o LumeStation hibernado no jogo!</p>
+            </div>
+            <div class="la-head-actions">
+              <button id="btn-la-add-folder" class="btn-primary compact">📁 + Pasta de Músicas</button>
+              <button id="btn-la-add-files" class="btn-ghost compact">🎵 + Arquivos</button>
+              <button id="btn-la-shuffle" class="btn-ghost compact" title="Alternar reprodução aleatória">🔀 Aleatório</button>
+              <button id="btn-la-repeat" class="btn-ghost compact" title="Alternar modo de repetição">🔁 Repetir: Tudo</button>
+              <button id="btn-la-stop" class="btn-ghost compact" title="Parar reprodução local">⏹ Parar</button>
+              <button id="btn-la-clear" class="btn-ghost danger compact" title="Limpar pastas e faixas locais">🗑</button>
+            </div>
+          </div>
+
+          <div id="la-folders" class="la-folder-chips"></div>
+
+          <div class="la-toolbar">
+            <input id="la-search" class="search-input compact" type="search" placeholder="Filtrar músicas, artistas ou álbuns do PC..." style="flex:1; max-width:440px;" />
+            <span id="la-count" class="meta-chip">0 músicas</span>
+          </div>
+
+          <div id="la-tracks" class="la-track-list"></div>
+        </div>
       </div>
 
       <!-- Sub-view: Início (Hero Banners + Continuar Assistindo + Top 10 Filmes + Top 10 Séries + Ao Vivo) -->
@@ -397,11 +479,35 @@
         </section>
       </div>
 
-      <!-- Sub-view: Browse Grid (Ao vivo / Filmes / Séries / Minha lista / Busca) -->
+      <!-- Sub-view: Browse Layout estilo Media 1 (Categorias na Vertical + Lista/Grade à direita) -->
       <div id="mm-browse-view" class="mm-browse-view hidden">
-        <div id="mm-cat-pills" class="filter-pills" style="margin-bottom:14px;"></div>
-        <div id="mm-browse-grid" class="mm-browse-grid"></div>
+        <div class="iptv-split-layout">
+          <aside class="iptv-cat-sidebar" aria-label="Categorias IPTV">
+            <div class="iptv-cat-head">
+              <strong>Categorias</strong>
+              <span id="mm-cat-total-badge" class="meta-chip">0</span>
+            </div>
+            <input id="mm-cat-search" class="search-input compact iptv-cat-search" type="search" placeholder="🔍 Pesquisar categorias..." />
+            <div class="iptv-cat-section-lbl">ATALHOS</div>
+            <div id="mm-cat-shortcuts" class="iptv-cat-list"></div>
+            <div class="iptv-cat-section-lbl">DIVISÕES DA LISTA</div>
+            <div id="mm-cat-vertical" class="iptv-cat-list iptv-cat-scroll"></div>
+          </aside>
+          <section class="iptv-main-area">
+            <div class="iptv-main-head">
+              <div>
+                <h3 id="mm-browse-title">Todos os canais</h3>
+                <small id="mm-browse-sub">Clique em ★ para favoritar ou 🪟 PIP para assistir por cima dos jogos</small>
+              </div>
+              <span id="mm-browse-count" class="meta-chip">0 itens</span>
+            </div>
+            <div id="mm-browse-grid" class="mm-browse-grid"></div>
+          </section>
+        </div>
       </div>
+
+      <!-- Sub-view: Minha Lista (Favoritos na ordem Ao vivo -> Filmes -> Séries) -->
+      <div id="mm-mylist-view" class="mm-mylist-view hidden"></div>
     </main>
 
     <!-- View: Consoles Clássicos & Emuladores (Orbit Systems Style) -->
@@ -496,6 +602,7 @@
           <input id="deals-search" class="search-input compact" type="search" placeholder="Buscar jogo em promoção (ex: Cyberpunk, Elden Ring, Call of Duty)..." style="max-width:380px;" />
           <div class="filter-pills" id="deals-store-pills">
             <button class="pill active" data-dstore="all">Todas</button>
+            <button class="pill" data-dstore="instantgaming">🔥 Instant Gaming</button>
             <button class="pill" data-dstore="steam">Steam</button>
             <button class="pill" data-dstore="epic">Epic Games</button>
             <button class="pill" data-dstore="gog">GOG</button>
@@ -515,8 +622,8 @@
       <section id="stores-ggdeals-panel" class="hidden">
         <div class="recomp-banner" style="margin-top:0;">
           <div>
-            <h3>🏆 Melhores Promoções PC no Brasil (R$) &amp; GG.deals</h3>
-            <p id="ggdeals-br-sub">Destaques oficiais da Steam Brasil em Reais (R$) + acesso direto ao comparador completo <strong>GG.deals Brasil</strong> dentro do LumeStation.</p>
+            <h3>🏆 Melhores Promoções PC no Brasil (R$)</h3>
+            <p id="ggdeals-br-sub">Melhores ofertas em <strong>Reais (R$)</strong> da <strong>Instant Gaming</strong> e <strong>Steam Brasil</strong> + comparador completo <strong>GG.deals</strong> dentro do LumeStation.</p>
           </div>
           <div class="recomp-banner-actions">
             <button id="btn-open-ggdeals-app" class="btn-primary">🏆 Abrir GG.deals Brasil no App (R$)</button>
@@ -729,6 +836,30 @@
           <div id="bc-ffmpeg-install-box" class="tx-consent-inline hidden">
             <p>O <strong>Modo Console</strong> usa o motor open-source <strong>FFmpeg</strong> (em <code>Data\tools\ffmpeg</code>) com aceleração da sua GPU para transmitir com impacto mínimo de CPU.</p>
             <button id="btn-bc-install-ffmpeg" class="btn-primary">⬇ Instalar Motor FFmpeg (Oficial)</button>
+          </div>
+
+          <!-- Always-visible Best PC Recommendation Banner -->
+          <div id="bc-rec-banner" class="bc-rec-banner">
+            <div class="bc-rec-banner-main">
+              <div class="bc-rec-badge">✨ MELHOR CONFIGURAÇÃO PARA ESTE PC</div>
+              <div id="bc-rec-chips" class="bc-rec-chips">
+                <span class="meta-chip">Analisando GPU e monitor...</span>
+              </div>
+              <small id="bc-rec-reason" class="bc-rec-reason">Detectando melhor resolução, FPS, bitrate e proporção para sua máquina...</small>
+            </div>
+            <button id="btn-bc-apply-best" class="btn-primary compact">⚡ Aplicar Melhor Config</button>
+          </div>
+
+          <!-- Ultrawide -> YouTube/Twitch 16:9 Letterbox Toggle Button -->
+          <div id="bc-ultrawide-box" class="bc-ultrawide-box">
+            <div class="bc-uw-info">
+              <strong>📺 Padrão YouTube / Twitch (16:9 com bordas pretas — sem achatar)</strong>
+              <small id="bc-uw-desc">Ideal para monitores Ultrawide (21:9): converte a saída para 16:9 padrão com barras pretas em cima/baixo mantendo a imagem 100% proporcional.</small>
+            </div>
+            <button id="btn-bc-ultrawide-169" type="button" class="bc-uw-toggle-btn">
+              <span class="bc-uw-dot"></span>
+              <span id="bc-uw-btn-txt">Ativar Conversão 16:9</span>
+            </button>
           </div>
 
           <div class="bc-form-grid">
@@ -1220,8 +1351,8 @@
 
           <div class="setting-row gamemode-setting-box">
             <div style="min-width:0;">
-              <strong>🚀 Modo Jogo (Boost de FPS &amp; Latência — 100% Reversível)</strong>
-              <small id="sys-gamemode-desc">Pausa apps de fundo, GameDVR, ajusta plano de energia para Desempenho Máximo, ativa timer 1ms e libera RAM. Restaura tudo ao voltar ao Modo Normal.</small>
+              <strong>🚀 Modo Jogo + Transmissão (Máximo FPS &amp; Live Fluida — 100% Reversível)</strong>
+              <small id="sys-gamemode-desc">Desabilita processos e serviços extras do Windows desnecessários para jogar e transmitir, prioriza o jogo + encoder da live (FFmpeg/OBS/Apollo), ativa timer 1ms e energia máxima. Restaura TODOS os processos automaticamente ao sair do LumeStation.</small>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex-shrink:0;">
               <button id="btn-sys-gamemode" class="btn-primary compact">🚀 Ativar Modo Jogo</button>
@@ -1683,18 +1814,27 @@
     </div>
   </div>
 
-  <!-- Modal: Episódios de Série (IPTV Xtream) -->
+  <!-- Modal: Episódios de Série (IPTV Xtream & M3U Agrupado — estilo Cinema Media 1) -->
   <div id="iptv-series-modal" class="modal-backdrop hidden">
-    <div class="modal-card wide" role="dialog" aria-label="Episódios da Série">
+    <div class="modal-card wide ser-cinema-modal" role="dialog" aria-label="Episódios da Série">
       <div class="modal-head">
         <div>
-          <h3 id="ser-modal-title">Série</h3>
-          <p id="ser-modal-plot" style="max-width:680px;"></p>
+          <h3 id="ser-modal-title" style="font-size:1.55rem; margin-bottom:4px;">Série</h3>
+          <div id="ser-modal-meta" class="ser-modal-meta"></div>
+          <div class="ser-hero-actions">
+            <button id="btn-ser-play-first" class="btn-primary ser-play-green">▶ Assistir</button>
+            <button id="btn-ser-fav" class="btn-ghost compact">☆ Favorito</button>
+          </div>
+          <p id="ser-modal-plot" style="max-width:720px; margin-top:10px;"></p>
         </div>
         <button id="btn-ser-close" class="icon-btn">✕</button>
       </div>
-      <div id="ser-seasons-bar" class="filter-pills" style="margin-bottom:14px;"></div>
-      <div id="ser-episodes-list" class="ser-episodes-list"></div>
+      <div class="ser-ep-header">
+        <strong>Episódios</strong>
+        <span id="ser-ep-total-badge" class="meta-chip">0 episódios</span>
+      </div>
+      <div id="ser-seasons-bar" class="ser-seasons-bar"></div>
+      <div id="ser-episodes-list" class="ser-episodes-rows"></div>
     </div>
   </div>
 
@@ -1735,14 +1875,10 @@
       <div class="mp-info">
         <div class="mp-source-row">
           <span class="mp-grip" title="Arrastar player">⠿</span>
-          <button id="mp-source-pill" class="mp-source-pill" title="Clique para alternar entre apps de áudio ativos">ÁUDIO PC</button>
-          <div id="mp-quick-apps" class="mp-quick-apps">
-            <button id="mp-open-spotify" class="mp-app-chip" title="Abrir Spotify">Spotify</button>
-            <button id="mp-open-ytm" class="mp-app-chip" title="Abrir YouTube Music">YT Music</button>
-          </div>
+          <button id="mp-source-pill" class="mp-source-pill hidden" title="Clique para alternar entre apps de áudio ativos">ÁUDIO</button>
         </div>
-        <div id="mp-title" class="mp-title">Nenhuma música tocando</div>
-        <div id="mp-artist" class="mp-artist">Toque no Spotify, YouTube Music ou navegador · F5/F6/F7</div>
+        <div id="mp-title" class="mp-title">Sem reprodução</div>
+        <div id="mp-artist" class="mp-artist">F5 · F6 · F7</div>
       </div>
       <div class="mp-controls">
         <button id="mp-prev" class="mp-btn" title="Faixa Anterior (F5)">⏮</button>
@@ -1911,10 +2047,33 @@
     </div>
   </aside>
 
+  <!-- Real-Time Gamepad Skin Switcher Overlay (Preserves Focused Game across PS5, Orbit, Xbox, Switch...) -->
+  <div id="bp-skin-switcher" class="bp-skin-switcher hidden" role="dialog" aria-label="Seletor Rápido de Skins">
+    <div class="bps-card">
+      <div class="bps-head">
+        <div>
+          <span class="bps-kicker">🎨 SELETOR RÁPIDO DE SKINS · TEMPO REAL</span>
+          <h3>Alternar Interface Preservando o Foco</h3>
+        </div>
+        <span class="bps-hint">◀ ▶ Pré-visualizar · Ⓐ Confirmar · Ⓑ Cancelar</span>
+      </div>
+      <div id="bps-grid" class="bps-grid"></div>
+    </div>
+  </div>
+
+  <!-- Big Picture Bottom Controller Hints Bar (Auto-adapts glyphs to PS5 / Xbox / Switch) -->
+  <footer id="bp-hints-bar" class="bp-hints-bar hidden" aria-label="Atalhos do Controle">
+    <div class="bph-items" id="bp-hints-items"></div>
+    <div class="bph-right">
+      <button id="btn-bph-skin" class="bph-btn" title="Abrir Seletor Rápido de Skins (Select / F8)">🎨 Trocar Skin</button>
+      <button id="btn-bph-exit" class="bph-btn" title="Voltar para o Modo Desktop com mouse (Alt+Enter)">🖥 Modo Desktop</button>
+    </div>
+  </footer>
+
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v2.7.02</span>
+    <span id="app-credit-ver" class="acb-ver">v3.0.0</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

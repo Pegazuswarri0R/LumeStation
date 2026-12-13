@@ -45,7 +45,14 @@ public sealed class MediaControlService : IDisposable
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _activeSession;
     private string? _preferredSessionId;
+    private string? _embeddedAudioService; // spotify | ytmusic | bandcamp | qobuz | youtube | ...
     private string _lastThumbKey = "";
+
+    public void SetEmbeddedAudioService(string? serviceId)
+    {
+        _embeddedAudioService = string.IsNullOrWhiteSpace(serviceId) ? null : serviceId.Trim().ToLowerInvariant();
+        _ = RefreshAsync();
+    }
     private string? _lastThumbDataUrl;
     private MediaSessionSnapshot _lastSnapshot = new();
     private readonly System.Threading.Timer _pollTimer;
@@ -449,38 +456,64 @@ public sealed class MediaControlService : IDisposable
                 Process.Start(new ProcessStartInfo { FileName = "https://music.youtube.com/", UseShellExecute = true });
                 return true;
             }
+            if (key == "bandcamp")
+            {
+                Process.Start(new ProcessStartInfo { FileName = "https://bandcamp.com/", UseShellExecute = true });
+                return true;
+            }
+            if (key == "qobuz")
+            {
+                Process.Start(new ProcessStartInfo { FileName = "https://play.qobuz.com/", UseShellExecute = true });
+                return true;
+            }
         }
         catch { }
         return false;
     }
 
-    private static (string Name, string Kind) ClassifyMediaSource(string appId, string title, string artist, string album)
+    private (string Name, string Kind) ClassifyMediaSource(string appId, string title, string artist, string album)
     {
         var id = (appId ?? "").ToLowerInvariant();
         if (id.Contains("spotify")) return ("Spotify", "spotify");
         if (id.Contains("music.youtube") || id.Contains("youtubemusic") || id.Contains("ytmusic") || id.Contains("crx_cinhimbnkkaeohfgghhklpknlkffjgod"))
-            return ("YouTube Music", "ytmusic");
+            return ("YT Music", "ytmusic");
+        if (id.Contains("bandcamp") || album.Contains("Bandcamp", StringComparison.OrdinalIgnoreCase) || title.Contains("Bandcamp", StringComparison.OrdinalIgnoreCase))
+            return ("Bandcamp", "bandcamp");
+        if (id.Contains("qobuz") || album.Contains("Qobuz", StringComparison.OrdinalIgnoreCase) || title.Contains("Qobuz", StringComparison.OrdinalIgnoreCase))
+            return ("Qobuz", "qobuz");
         if (id.Contains("applemusic") || id.Contains("apple.music")) return ("Apple Music", "app");
         if (id.Contains("deezer")) return ("Deezer", "app");
         if (id.Contains("tidal")) return ("TIDAL", "app");
         if (id.Contains("vlc")) return ("VLC", "app");
         if (id.Contains("zunemusic") || id.Contains("mediaplayer")) return ("Media Player", "app");
+        if (id.Contains("lumestation") || id.Contains("msedgewebview"))
+        {
+            if (_embeddedAudioService == "spotify") return ("Spotify", "spotify");
+            if (_embeddedAudioService == "ytmusic") return ("YT Music", "ytmusic");
+            if (_embeddedAudioService == "bandcamp") return ("Bandcamp", "bandcamp");
+            if (_embeddedAudioService == "qobuz") return ("Qobuz", "qobuz");
+            if (_embeddedAudioService == "youtube") return ("YouTube", "ytmusic");
+            if (!string.IsNullOrWhiteSpace(_embeddedAudioService)) return (_embeddedAudioService, "app");
+            if (title.Contains("YouTube", StringComparison.OrdinalIgnoreCase) || artist.Contains(" - Topic", StringComparison.OrdinalIgnoreCase))
+                return ("YT Music", "ytmusic");
+            return ("Áudio", "app");
+        }
         if (id.Contains("msedge") || id.Contains("edge"))
         {
             if (title.Contains("YouTube", StringComparison.OrdinalIgnoreCase) || artist.Contains(" - Topic", StringComparison.OrdinalIgnoreCase))
-                return ("YouTube Music", "ytmusic");
+                return ("YT Music", "ytmusic");
             return ("Edge", "browser");
         }
         if (id.Contains("chrome"))
         {
             if (title.Contains("YouTube", StringComparison.OrdinalIgnoreCase) || artist.Contains(" - Topic", StringComparison.OrdinalIgnoreCase))
-                return ("YouTube Music", "ytmusic");
+                return ("YT Music", "ytmusic");
             return ("Chrome", "browser");
         }
         if (id.Contains("firefox")) return ("Firefox", "browser");
         if (id.Contains("opera")) return ("Opera", "browser");
         if (id.Contains("brave")) return ("Brave", "browser");
-        return ("Áudio PC", "app");
+        return ("Áudio", "app");
     }
 
     private static async Task<string?> ReadThumbnailAsDataUrlAsync(IRandomAccessStreamReference thumbRef)

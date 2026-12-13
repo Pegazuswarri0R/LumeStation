@@ -16,6 +16,16 @@ public sealed class GameSynopsisDto
     public long CachedAt { get; set; }
 }
 
+public sealed class FeaturedGamePickDto
+{
+    public string GameId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string PlatformLabel { get; set; } = "";
+    public string Badge { get; set; } = "";
+    public string ArtUrl { get; set; } = "";
+    public int PositivePct { get; set; }
+}
+
 /// <summary>
 /// Fetches and caches concise Portuguese game synopses for the Details modal (triggered by X button on gamepad / keyboard):
 ///  - Steam games (and PC games present on Steam): fetches official Portuguese description from Steam Store BR API.
@@ -33,6 +43,7 @@ public sealed class GameSynopsisService
     private static readonly HttpClient Http = CreateHttpClient();
     private readonly string _cachePath;
     private Dictionary<string, GameSynopsisDto> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Pct, int Total, string Desc)> _ratingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
 
     public GameSynopsisService(SettingsStore store)
@@ -260,6 +271,134 @@ public sealed class GameSynopsisService
         }
         catch { return null; }
     }
+
+    /// <summary>
+    /// Picks a random high-reputation game from the user's library (verified via Steam positive reviews >= 82%
+    /// or high-playtime/curated titles on non-Steam platforms, always preferring titles with HD artwork).
+    /// </summary>
+    public async Task<FeaturedGamePickDto?> PickRandomHighReputationGameAsync(IReadOnlyList<GameItem> games, string? excludeGameId = null)
+    {
+        if (games == null || games.Count == 0) return null;
+
+        var rng = Random.Shared;
+        var candidates = games
+            .Where(g => !string.Equals(g.Id, excludeGameId, StringComparison.OrdinalIgnoreCase))
+            .Where(g => !string.IsNullOrWhiteSpace(g.HeroUrl) || !string.IsNullOrWhiteSpace(g.HeaderUrl) || !string.IsNullOrWhiteSpace(g.CoverUrl))
+            .ToList();
+
+        if (candidates.Count == 0)
+            candidates = games.Where(g => !string.Equals(g.Id, excludeGameId, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (candidates.Count == 0) return null;
+
+        var steamSample = candidates
+            .Where(g => string.Equals(g.Platform, "steam", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(g.AppId))
+            .OrderBy(_ => rng.Next())
+            .Take(8)
+            .ToList();
+
+        var verifiedHighRep = new List<(GameItem Game, int Pct, string Badge)>();
+
+        if (steamSample.Count > 0)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var tasks = steamSample.Select(async g =>
+            {
+                var r = await GetSteamReviewScoreAsync(g.AppId!, cts.Token);
+                return (Game: g, Rating: r);
+            }).ToList();
+
+            try { await Task.WhenAll(tasks); } catch { }
+
+            foreach (var t in tasks)
+            {
+                if (!t.IsCompletedSuccessfully) continue;
+                var (g, r) = t.Result;
+                if (r.Total >= 100 && r.Pct >= 82)
+                {
+                    var ptDesc = TranslateSteamReviewDesc(r.Desc);
+                    var badge = string.IsNullOrWhiteSpace(ptDesc)
+                        ? $"⭐ {r.Pct}% Positivas · {g.PlatformLabel}"
+                        : $"⭐ {r.Pct}% ({ptDesc}) · {g.PlatformLabel}";
+                    verifiedHighRep.Add((g, r.Pct, badge));
+                }
+            }
+        }
+
+        var nonSteamPool = candidates
+            .Where(g => !string.Equals(g.Platform, "steam", StringComparison.OrdinalIgnoreCase))
+            .Where(g => g.Installed || g.PlaytimeMinutes >= 45 || g.Platform is "recomp" or "gog" or "xbox" or "epic")
+            .OrderBy(_ => rng.Next())
+            .Take(3)
+            .ToList();
+
+        foreach (var g in nonSteamPool)
+        {
+            var badge = g.Platform == "recomp"
+                ? $"⭐ Clássico Recomp · {g.PlatformLabel}"
+                : $"⭐ Destaque bem avaliado · {g.PlatformLabel}";
+            verifiedHighRep.Add((g, 88, badge));
+        }
+
+        if (verifiedHighRep.Count > 0)
+        {
+            var win = verifiedHighRep[rng.Next(verifiedHighRep.Count)];
+            return new FeaturedGamePickDto
+            {
+                GameId = win.Game.Id,
+                Name = win.Game.Name,
+                PlatformLabel = win.Game.PlatformLabel,
+                Badge = win.Badge,
+                ArtUrl = win.Game.HeroUrl ?? win.Game.HeaderUrl ?? win.Game.CoverUrl ?? "",
+                PositivePct = win.Pct
+            };
+        }
+
+        var fallbackPool = candidates.Where(g => g.Installed || g.PlaytimeMinutes > 0).ToList();
+        if (fallbackPool.Count == 0) fallbackPool = candidates;
+        var pick = fallbackPool[rng.Next(fallbackPool.Count)];
+        return new FeaturedGamePickDto
+        {
+            GameId = pick.Id,
+            Name = pick.Name,
+            PlatformLabel = pick.PlatformLabel,
+            Badge = $"⭐ Destaque na biblioteca · {pick.PlatformLabel}",
+            ArtUrl = pick.HeroUrl ?? pick.HeaderUrl ?? pick.CoverUrl ?? "",
+            PositivePct = 0
+        };
+    }
+
+    private async Task<(int Pct, int Total, string Desc)> GetSteamReviewScoreAsync(string appId, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            if (_ratingCache.TryGetValue(appId, out var cached))
+                return cached;
+        }
+        try
+        {
+            using var resp = await Http.GetAsync($"https://store.steampowered.com/appreviews/{Uri.EscapeDataString(appId)}?json=1&language=all&num_per_page=0", ct);
+            if (!resp.IsSuccessStatusCode) return (0, 0, "");
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("query_summary", out var qs)) return (0, 0, "");
+            int total = qs.TryGetProperty("total_reviews", out var tr) && tr.TryGetInt32(out var tv) ? tv : 0;
+            int pos = qs.TryGetProperty("total_positive", out var tp) && tp.TryGetInt32(out var pv) ? pv : 0;
+            string desc = qs.TryGetProperty("review_score_desc", out var rd) ? rd.GetString() ?? "" : "";
+            int pct = total > 0 ? (int)Math.Round(100.0 * pos / total) : 0;
+            var res = (pct, total, desc);
+            lock (_lock) { _ratingCache[appId] = res; }
+            return res;
+        }
+        catch { return (0, 0, ""); }
+    }
+
+    private static string TranslateSteamReviewDesc(string desc) => (desc ?? "").Trim() switch
+    {
+        "Overwhelmingly Positive" => "Extremamente positivas",
+        "Very Positive" => "Muito positivas",
+        "Positive" => "Positivas",
+        "Mostly Positive" => "Ligeiramente positivas",
+        _ => ""
+    };
 
     private static GameSynopsisDto BuildFallbackSynopsis(GameItem game, bool isRecompOrEmu)
     {

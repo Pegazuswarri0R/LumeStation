@@ -29,6 +29,8 @@ public sealed class IptvMediaItem
     public string? Rating { get; set; }
     public string? Year { get; set; }
     public string? Plot { get; set; }
+    public int SeasonCount { get; set; }
+    public int EpisodeCount { get; set; }
 }
 
 public sealed class IptvEpisodeDto
@@ -82,6 +84,7 @@ public sealed class IptvService
     private List<IptvMediaItem> _live = new();
     private List<IptvMediaItem> _movies = new();
     private List<IptvMediaItem> _series = new();
+    private Dictionary<string, List<IptvEpisodeDto>> _m3uSeriesEpisodes = new(StringComparer.OrdinalIgnoreCase);
     private string _loadedSourceId = "";
 
     public IptvService(SettingsStore store)
@@ -107,6 +110,7 @@ public sealed class IptvService
         _live.Clear();
         _movies.Clear();
         _series.Clear();
+        _m3uSeriesEpisodes.Clear();
         _loadedSourceId = "";
         try
         {
@@ -151,10 +155,18 @@ public sealed class IptvService
 
         var liveHighlights = _live.Take(18).ToList();
 
-        var myList = _movies.Concat(_series).Concat(_live)
-            .Where(x => myListSet.Contains(x.Id))
-            .Take(60)
-            .ToList();
+        var myListLive = _live.Where(x => myListSet.Contains(x.Id)).ToList();
+        var myListMovies = _movies.Where(x => myListSet.Contains(x.Id)).ToList();
+        var myListSeries = _series.Where(x => myListSet.Contains(x.Id)).ToList();
+        var myList = myListLive.Concat(myListMovies).Concat(myListSeries).ToList();
+
+        static List<object> BuildAllCategories(List<IptvMediaItem> items) =>
+            items
+                .GroupBy(x => string.IsNullOrWhiteSpace(x.Category) ? "Geral" : x.Category.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => (object)new { name = g.First().Category, count = g.Count() })
+                .ToList();
+
+        var contList = _data.ContinueWatching.OrderByDescending(c => c.UpdatedAt).Take(20).ToList();
 
         return new
         {
@@ -162,38 +174,73 @@ public sealed class IptvService
             activeSourceId = active?.Id ?? "",
             loaded = !string.IsNullOrEmpty(_loadedSourceId) && _loadedSourceId == (active?.Id ?? ""),
             counts = new { live = _live.Count, movies = _movies.Count, series = _series.Count },
+            favCounts = new { live = myListLive.Count, movie = myListMovies.Count, series = myListSeries.Count },
+            recentCounts = new
+            {
+                live = contList.Count(c => string.Equals(c.Kind, "live", StringComparison.OrdinalIgnoreCase)),
+                movie = contList.Count(c => string.Equals(c.Kind, "movie", StringComparison.OrdinalIgnoreCase)),
+                series = contList.Count(c => string.Equals(c.Kind, "series", StringComparison.OrdinalIgnoreCase))
+            },
             featured,
-            continueWatching = _data.ContinueWatching.OrderByDescending(c => c.UpdatedAt).Take(16).ToList(),
+            continueWatching = contList,
             topMovies,
             topSeries,
             liveHighlights,
             myList,
+            myListGrouped = new { live = myListLive, movie = myListMovies, series = myListSeries },
             myListIds = _data.MyListIds,
             categories = new
             {
-                live = _live.Select(x => x.Category).Distinct(StringComparer.OrdinalIgnoreCase).Take(60).ToList(),
-                movie = _movies.Select(x => x.Category).Distinct(StringComparer.OrdinalIgnoreCase).Take(60).ToList(),
-                series = _series.Select(x => x.Category).Distinct(StringComparer.OrdinalIgnoreCase).Take(60).ToList()
+                live = BuildAllCategories(_live),
+                movie = BuildAllCategories(_movies),
+                series = BuildAllCategories(_series)
             }
         };
     }
 
-    public object QueryItems(string kind, string? category, string? search, int limit = 80)
+    public object QueryItems(string kind, string? category, string? search, int limit = 160)
     {
-        List<IptvMediaItem> pool = kind.ToLowerInvariant() switch
+        var k = (kind ?? "all").ToLowerInvariant();
+        var mySet = new HashSet<string>(_data.MyListIds, StringComparer.OrdinalIgnoreCase);
+
+        List<IptvMediaItem> pool = k switch
         {
             "live" => _live,
             "movie" => _movies,
             "series" => _series,
-            "mylist" => _movies.Concat(_series).Concat(_live)
-                .Where(x => _data.MyListIds.Contains(x.Id, StringComparer.OrdinalIgnoreCase))
+            "mylist" => _live.Where(x => mySet.Contains(x.Id))
+                .Concat(_movies.Where(x => mySet.Contains(x.Id)))
+                .Concat(_series.Where(x => mySet.Contains(x.Id)))
                 .ToList(),
-            _ => _movies.Concat(_series).Concat(_live).ToList()
+            _ => _live.Concat(_movies).Concat(_series).ToList()
         };
 
         IEnumerable<IptvMediaItem> q = pool;
-        if (!string.IsNullOrWhiteSpace(category) && !category.Equals("all", StringComparison.OrdinalIgnoreCase))
-            q = q.Where(x => x.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            if (category.Equals("__favorites__", StringComparison.OrdinalIgnoreCase))
+            {
+                q = q.Where(x => mySet.Contains(x.Id));
+            }
+            else if (category.Equals("__recent__", StringComparison.OrdinalIgnoreCase))
+            {
+                var recentIds = _data.ContinueWatching
+                    .OrderByDescending(c => c.UpdatedAt)
+                    .Select(c => c.ItemId)
+                    .ToList();
+                var byId = pool.ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
+                var matched = new List<IptvMediaItem>();
+                foreach (var rid in recentIds)
+                {
+                    if (byId.TryGetValue(rid, out var item)) matched.Add(item);
+                }
+                q = matched;
+            }
+            else if (!category.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                q = q.Where(x => x.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -202,7 +249,7 @@ public sealed class IptvService
                              x.Category.Contains(term, StringComparison.OrdinalIgnoreCase));
         }
 
-        var list = q.Take(Math.Clamp(limit, 20, 200)).ToList();
+        var list = q.Take(Math.Clamp(limit, 20, 400)).ToList();
         return new { ok = true, items = list, total = pool.Count };
     }
 
@@ -295,6 +342,16 @@ public sealed class IptvService
 
     public async Task<(bool Ok, List<IptvEpisodeDto> Episodes, string? Plot, string? Backdrop, string? Error)> GetSeriesEpisodesAsync(string seriesStreamId)
     {
+        // Fast path: M3U grouped series episodes (instant, 0ms!)
+        if (!string.IsNullOrWhiteSpace(seriesStreamId) &&
+            _m3uSeriesEpisodes.TryGetValue(seriesStreamId, out var m3uEps) && m3uEps.Count > 0)
+        {
+            var parent = _series.FirstOrDefault(s => string.Equals(s.StreamId, seriesStreamId, StringComparison.OrdinalIgnoreCase));
+            var seasons = m3uEps.Select(e => e.Season).Distinct().Count();
+            var infoTxt = $"{seasons} temporada{(seasons == 1 ? "" : "s")} · {m3uEps.Count} episódio{(m3uEps.Count == 1 ? "" : "s")} disponíveis nesta lista.";
+            return (true, m3uEps, parent?.Plot ?? infoTxt, parent?.BackdropUrl ?? parent?.PosterUrl, null);
+        }
+
         var src = _data.Sources.FirstOrDefault(s => s.Id == _data.ActiveSourceId);
         if (src == null || src.Type != "xtream")
             return (false, new(), null, null, "Episódios sob demanda disponíveis para listas Xtream Codes.");
@@ -517,6 +574,8 @@ public sealed class IptvService
             var newLive = new List<IptvMediaItem>();
             var newMovies = new List<IptvMediaItem>();
             var newSeries = new List<IptvMediaItem>();
+            var seriesByKey = new Dictionary<string, IptvMediaItem>(StringComparer.OrdinalIgnoreCase);
+            var episodesByKey = new Dictionary<string, List<IptvEpisodeDto>>(StringComparer.OrdinalIgnoreCase);
 
             var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             string? pendingExtInf = null;
@@ -540,9 +599,55 @@ public sealed class IptvService
                     pendingExtInf = null;
 
                     string kind = ClassifyM3uItem(group, title, line);
+                    ++seq;
+
+                    if (kind == "series")
+                    {
+                        var (showTitle, seasonNum, epNum) = ParseM3uEpisodeTitle(title);
+                        var showKey = $"m3useries:{NormalizeSeriesKey(showTitle)}";
+
+                        if (!seriesByKey.TryGetValue(showKey, out var showItem))
+                        {
+                            showItem = new IptvMediaItem
+                            {
+                                Id = $"{src.Id}:{showKey}",
+                                SourceId = src.Id,
+                                Kind = "series",
+                                Title = showTitle,
+                                Category = group,
+                                PosterUrl = logo,
+                                BackdropUrl = logo,
+                                StreamUrl = null, // Opens Seasons & Episodes modal!
+                                StreamId = showKey
+                            };
+                            seriesByKey[showKey] = showItem;
+                            episodesByKey[showKey] = new List<IptvEpisodeDto>();
+                            newSeries.Add(showItem);
+                        }
+                        else if (string.IsNullOrWhiteSpace(showItem.PosterUrl) && !string.IsNullOrWhiteSpace(logo))
+                        {
+                            showItem.PosterUrl = logo;
+                            showItem.BackdropUrl = logo;
+                        }
+
+                        var epList = episodesByKey[showKey];
+                        int finalEp = epNum > 0 ? epNum : (epList.Count(e => e.Season == seasonNum) + 1);
+                        epList.Add(new IptvEpisodeDto
+                        {
+                            Id = $"{src.Id}:m3uep:{seq}",
+                            Season = seasonNum,
+                            EpisodeNum = finalEp,
+                            Title = title,
+                            StreamUrl = line,
+                            ThumbUrl = logo,
+                            Duration = $"T{seasonNum}:E{finalEp:00}"
+                        });
+                        continue;
+                    }
+
                     var item = new IptvMediaItem
                     {
-                        Id = $"{src.Id}:m3u:{++seq}",
+                        Id = $"{src.Id}:m3u:{seq}",
                         SourceId = src.Id,
                         Kind = kind,
                         Title = title,
@@ -553,22 +658,71 @@ public sealed class IptvService
                     };
 
                     if (kind == "movie") newMovies.Add(item);
-                    else if (kind == "series") newSeries.Add(item);
                     else newLive.Add(item);
+                }
+            }
+
+            // Sort grouped episodes by Season -> Episode and attach Season/Episode counts to each show card
+            foreach (var kv in episodesByKey)
+            {
+                kv.Value.Sort((a, b) =>
+                {
+                    int cmp = a.Season.CompareTo(b.Season);
+                    return cmp != 0 ? cmp : a.EpisodeNum.CompareTo(b.EpisodeNum);
+                });
+                if (seriesByKey.TryGetValue(kv.Key, out var show))
+                {
+                    show.SeasonCount = kv.Value.Select(e => e.Season).Distinct().Count();
+                    show.EpisodeCount = kv.Value.Count;
                 }
             }
 
             _live = newLive;
             _movies = newMovies;
             _series = newSeries;
+            _m3uSeriesEpisodes = episodesByKey;
             _loadedSourceId = src.Id;
 
-            return (true, $"Lista M3U8 carregada! {_live.Count} canais, {_movies.Count} filmes e {_series.Count} séries.");
+            return (true, $"Lista M3U8 carregada! {_live.Count} canais, {_movies.Count} filmes e {_series.Count} séries agrupadas.");
         }
         catch (Exception ex)
         {
             return (false, $"Erro ao carregar lista M3U8: {ex.Message}");
         }
+    }
+
+    private static (string ShowTitle, int Season, int Episode) ParseM3uEpisodeTitle(string rawTitle)
+    {
+        var t = (rawTitle ?? "").Trim();
+        var m = Regex.Match(t, @"(?:^|\s|[-|:])(?:[ST]\s*(\d{1,2})\s*[-_.\s]*E[P]?\s*(\d{1,3})|(\d{1,2})x(\d{1,3})|Temporada\s*(\d{1,2})\s*(?:[-|,\s]*Ep(?:is[oó]dio)?\.?\s*(\d{1,3}))?)", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            int s = 1, e = 0;
+            if (m.Groups[1].Success) { int.TryParse(m.Groups[1].Value, out s); int.TryParse(m.Groups[2].Value, out e); }
+            else if (m.Groups[3].Success) { int.TryParse(m.Groups[3].Value, out s); int.TryParse(m.Groups[4].Value, out e); }
+            else if (m.Groups[5].Success) { int.TryParse(m.Groups[5].Value, out s); if (m.Groups[6].Success) int.TryParse(m.Groups[6].Value, out e); }
+
+            var baseName = t[..m.Index].Trim(' ', '-', '|', ':', '–', '—');
+            if (string.IsNullOrWhiteSpace(baseName)) baseName = t;
+            return (baseName, Math.Max(1, s), Math.Max(0, e));
+        }
+
+        var mEp = Regex.Match(t, @"(?:\s|[-|:])Ep(?:is[oó]dio)?\.?\s*(\d{1,4})\b", RegexOptions.IgnoreCase);
+        if (mEp.Success)
+        {
+            int.TryParse(mEp.Groups[1].Value, out int e);
+            var baseName = t[..mEp.Index].Trim(' ', '-', '|', ':', '–', '—');
+            if (!string.IsNullOrWhiteSpace(baseName))
+                return (baseName, 1, Math.Max(0, e));
+        }
+
+        return (t, 1, 0);
+    }
+
+    private static string NormalizeSeriesKey(string title)
+    {
+        var clean = Regex.Replace((title ?? "").ToLowerInvariant(), @"[^a-z0-9]+", " ").Trim();
+        return string.IsNullOrWhiteSpace(clean) ? "serie" : clean;
     }
 
     private static string? MatchAttr(string line, string attr)
@@ -582,7 +736,7 @@ public sealed class IptvService
         var g = (group ?? "").ToLowerInvariant();
         var t = (title ?? "").ToLowerInvariant();
         var u = (url ?? "").ToLowerInvariant();
-        if (u.Contains("/series/") || g.Contains("série") || g.Contains("serie") || g.Contains("novela") || g.Contains("anime") || Regex.IsMatch(t, @"s\d{2}e\d{2}|t\d+\s*e\d+"))
+        if (u.Contains("/series/") || g.Contains("série") || g.Contains("serie") || g.Contains("novela") || g.Contains("anime") || Regex.IsMatch(t, @"\b[st]\s*\d{1,2}\s*e[p]?\s*\d{1,3}\b|\b\d{1,2}x\d{2,3}\b"))
             return "series";
         if (u.Contains("/movie/") || u.EndsWith(".mp4") || u.EndsWith(".mkv") || g.Contains("filme") || g.Contains("movie") || g.Contains("vod") || g.Contains("cinema"))
             return "movie";

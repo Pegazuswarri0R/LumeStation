@@ -15,6 +15,7 @@ internal sealed class StoreBrowserForm : Form
 
     private static readonly StoreTab[] StoreTabs =
     [
+        new("instantgaming", "🔥 Instant Gaming", "https://www.instant-gaming.com/pt/?igr=gamer-83831c", Color.FromArgb(255, 84, 0)),
         new("ggdeals", "🏆 GG.deals BR", "https://gg.deals/br/deals/pc/", Color.FromArgb(101, 232, 23)),
         new("steam", "Steam Store", "https://store.steampowered.com/?l=portuguese", Color.FromArgb(56, 189, 248)),
         new("epic", "Epic Games", "https://store.epicgames.com/pt-BR/", Color.FromArgb(148, 163, 184)),
@@ -253,6 +254,14 @@ internal sealed class StoreBrowserForm : Form
                 core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDefaultContextMenusEnabled = true;
+
+                // Ensure Instant Gaming always loads prices in Brazilian Reais (R$)
+                try
+                {
+                    var brlCookie = core.CookieManager.CreateCookie("currency", "BRL", ".instant-gaming.com", "/");
+                    core.CookieManager.AddOrUpdateCookie(brlCookie);
+                }
+                catch { }
 
                 core.SourceChanged += (_, _) =>
                 {

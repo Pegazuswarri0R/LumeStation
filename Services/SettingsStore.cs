@@ -42,6 +42,12 @@ public sealed class LumePrefs
     public string FpsOverlayCorner { get; set; } = "tl"; // tl | tr | bl | br
     public bool NativeToastsEnabled { get; set; } = true;
     public bool AutoPerformanceMode { get; set; } = true;
+    public bool AudioOverlayEnabled { get; set; } = true;
+    public double AudioOverlayOpacity { get; set; } = 0.62;
+    public bool AudioOverlayCompact { get; set; } = false;
+    public bool AudioOverlayGhost { get; set; } = false;
+    public int AudioOverlayX { get; set; } = -1;
+    public int AudioOverlayY { get; set; } = -1;
     public bool? HandheldMode { get; set; } = null; // null = auto-detect Legion Go / ROG Ally / Steam Deck / Claw
     public string HandheldPowerProfile { get; set; } = "balanced"; // eco | balanced | turbo
     public string Glyphs { get; set; } = "auto";
@@ -80,6 +86,7 @@ public sealed class SettingsStore
     public string StoreAccountsPath => Path.Combine(ActiveProfileDir, "store-accounts.json");
     public string TrophiesCachePath => Path.Combine(ActiveProfileDir, "trophies-cache.json");
     public string IptvConfigPath => Path.Combine(ActiveProfileDir, "iptv-config.json");
+    public string LocalAudioConfigPath => Path.Combine(ActiveProfileDir, "local-audio.json");
     public string BroadcastConfigPath => Path.Combine(ActiveProfileDir, "broadcast-config.json");
     public string ProfileWebViewDir => Path.Combine(ActiveProfileDir, "WebView2-Session");
 

@@ -17,7 +17,25 @@ internal sealed class PipPlayerForm : Form
     private static extern bool ReleaseCapture();
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WM_NCLBUTTONDOWN = 0x00A1;
     private const int HTCAPTION = 2;
     private const int WM_NCHITTEST = 0x0084;
@@ -26,10 +44,13 @@ internal sealed class PipPlayerForm : Form
 
     private readonly string _userDataDir;
     private readonly string _wwwrootDir;
+    private readonly Func<Task<CoreWebView2Environment>>? _envProvider;
     private readonly WebView2 _web = new();
     private readonly Panel _topBar = new();
     private readonly Label _titleLbl = new();
     private readonly Button _backBtn = new();
+    private readonly Button _pinBtn = new();
+    private readonly Button _ghostBtn = new();
     private readonly Button _opacBtn = new();
     private readonly Button _muteBtn = new();
     private readonly TrackBar _volTrack = new();
@@ -38,26 +59,32 @@ internal sealed class PipPlayerForm : Form
     private bool _webReady;
     private bool _closing;
     private bool _isFullscreen;
+    private bool _alwaysOnTop = true;
+    private bool _ghostMode;
+    private bool _ghostActiveNow;
     private bool _translucent;
     private bool _pipMuted;
     private int _pipVolume = 80;
     private bool _hudVisible;
     private long _lastMouseInsideAt;
+    private long _lastTopmostPulseAt;
     private Rectangle _restoreBounds;
     private string _pendingUrl = "";
 
     public event Action<string, string, string, string, string, double, double>? OnWatchProgress;
+    public event Action<string, bool>? OnServiceLoginChanged;
 
-    public PipPlayerForm(string userDataDir, string wwwrootDir, Icon? appIcon)
+    public PipPlayerForm(string userDataDir, string wwwrootDir, Icon? appIcon, Func<Task<CoreWebView2Environment>>? envProvider = null)
     {
         _userDataDir = userDataDir;
         _wwwrootDir = wwwrootDir;
+        _envProvider = envProvider;
 
         Text = "LumeStation PIP";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        ShowInTaskbar = true;
+        ShowInTaskbar = false;
         BackColor = Color.Black;
         MinimumSize = new Size(280, 160);
         Padding = Padding.Empty;
@@ -147,6 +174,41 @@ internal sealed class PipPlayerForm : Form
             _opacBtn.BackColor = _translucent ? Color.FromArgb(16, 185, 129) : Color.FromArgb(30, 36, 54);
         };
 
+        _ghostBtn.Text = "👻";
+        _ghostBtn.Dock = DockStyle.Right;
+        _ghostBtn.Width = 28;
+        _ghostBtn.FlatStyle = FlatStyle.Flat;
+        _ghostBtn.BackColor = Color.FromArgb(30, 36, 54);
+        _ghostBtn.ForeColor = Color.White;
+        _ghostBtn.Font = new Font("Segoe UI", 8f);
+        _ghostBtn.Cursor = Cursors.Hand;
+        _ghostBtn.FlatAppearance.BorderSize = 0;
+        new ToolTip().SetToolTip(_ghostBtn, "Modo Fantasma (cliques passam direto para o jogo; passe o mouse no topo do PIP para controlar)");
+        _ghostBtn.Click += (_, _) =>
+        {
+            _ghostMode = !_ghostMode;
+            _ghostBtn.BackColor = _ghostMode ? Color.FromArgb(56, 189, 248) : Color.FromArgb(30, 36, 54);
+            if (!_ghostMode) SetClickThrough(false);
+        };
+
+        _pinBtn.Text = "📌";
+        _pinBtn.Dock = DockStyle.Right;
+        _pinBtn.Width = 28;
+        _pinBtn.FlatStyle = FlatStyle.Flat;
+        _pinBtn.BackColor = Color.FromArgb(16, 185, 129);
+        _pinBtn.ForeColor = Color.White;
+        _pinBtn.Font = new Font("Segoe UI", 8f);
+        _pinBtn.Cursor = Cursors.Hand;
+        _pinBtn.FlatAppearance.BorderSize = 0;
+        new ToolTip().SetToolTip(_pinBtn, "Sempre por cima dos jogos (ativo)");
+        _pinBtn.Click += (_, _) =>
+        {
+            _alwaysOnTop = !_alwaysOnTop;
+            TopMost = _alwaysOnTop;
+            _pinBtn.BackColor = _alwaysOnTop ? Color.FromArgb(16, 185, 129) : Color.FromArgb(30, 36, 54);
+            if (_alwaysOnTop) EnforceAlwaysOnTop(force: true);
+        };
+
         var btnPlus = MakeBtn("+", "Aumentar tamanho PIP", 24);
         btnPlus.Click += (_, _) => ResizeProportional(1.18);
 
@@ -203,6 +265,8 @@ internal sealed class PipPlayerForm : Form
         _topBar.Controls.Add(btnMinus);
         _topBar.Controls.Add(btnPlus);
         _topBar.Controls.Add(_opacBtn);
+        _topBar.Controls.Add(_ghostBtn);
+        _topBar.Controls.Add(_pinBtn);
         _topBar.Controls.Add(btnFs);
         _topBar.Controls.Add(btnClose);
 
@@ -224,15 +288,77 @@ internal sealed class PipPlayerForm : Form
         };
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_TOPMOST;
+            cp.ExStyle |= WS_EX_TOOLWINDOW;
+            return cp;
+        }
+    }
+
+    public void EnforceAlwaysOnTop(bool force = false)
+    {
+        if (!Visible || _closing || IsDisposed || !_alwaysOnTop) return;
+        try
+        {
+            var fg = GetForegroundWindow();
+            bool selfFocused = fg == Handle || (fg != IntPtr.Zero && IsChild(Handle, fg));
+            if (force || !selfFocused)
+            {
+                if (!TopMost) TopMost = true;
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        catch { }
+    }
+
+    public void ToggleGhostMode()
+    {
+        if (IsDisposed) return;
+        _ghostMode = !_ghostMode;
+        _ghostBtn.BackColor = _ghostMode ? Color.FromArgb(56, 189, 248) : Color.FromArgb(30, 36, 54);
+        if (!_ghostMode) SetClickThrough(false);
+    }
+
+    private void SetClickThrough(bool enable)
+    {
+        if (_ghostActiveNow == enable || IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            var ex = GetWindowLongPtr(Handle, GWL_EXSTYLE).ToInt64();
+            ex = enable ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+            SetWindowLongPtr(Handle, GWL_EXSTYLE, new IntPtr(ex));
+            _ghostActiveNow = enable;
+        }
+        catch { }
+    }
+
     private void UpdateHoverHud()
     {
         if (!Visible || _closing || IsDisposed) return;
 
         var pt = Cursor.Position;
         bool inside = Bounds.Contains(pt);
+        bool inTopZone = inside && (pt.Y - Top) <= 38;
         var now = Environment.TickCount64;
 
-        if (inside)
+        // Continuously keep PiP pinned above borderless / windowed games without stealing game focus
+        if (_alwaysOnTop && (now - _lastTopmostPulseAt) >= 550)
+        {
+            _lastTopmostPulseAt = now;
+            EnforceAlwaysOnTop();
+        }
+
+        // In Ghost Mode, video area lets game clicks pass right through, while hovering top 38px unlocks HUD
+        if (_ghostMode)
+        {
+            SetClickThrough(!inTopZone);
+        }
+
+        if (inside && (!_ghostMode || inTopZone))
         {
             _lastMouseInsideAt = now;
             if (!_hudVisible)
@@ -321,7 +447,8 @@ internal sealed class PipPlayerForm : Form
     {
         _pendingUrl = url;
         if (!Visible) Show();
-        TopMost = true;
+        TopMost = _alwaysOnTop;
+        EnforceAlwaysOnTop(force: true);
         BringToFront();
 
         // Always launch in pure Infinity-Border mode (controls appear ONLY on mouse hover)
@@ -335,22 +462,50 @@ internal sealed class PipPlayerForm : Form
             try
             {
                 Directory.CreateDirectory(_userDataDir);
-                var env = await CoreWebView2Environment.CreateAsync(null, _userDataDir, MemoryOptimizer.CreateLeanWebViewOptions());
+                MemoryOptimizer.EnsureWidevineSeeded(_userDataDir);
+                var env = _envProvider != null
+                    ? await _envProvider()
+                    : await CoreWebView2Environment.CreateAsync(null, _userDataDir, MemoryOptimizer.CreateMediaWebViewOptions());
                 if (_closing || IsDisposed) return;
 
                 await _web.EnsureCoreWebView2Async(env);
                 if (_closing || IsDisposed || _web.CoreWebView2 == null) return;
 
                 var core = _web.CoreWebView2;
-                core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDefaultContextMenusEnabled = true;
+                core.PermissionRequested += (_, e) =>
+                {
+                    e.State = CoreWebView2PermissionState.Allow;
+                };
 
                 if (Directory.Exists(_wwwrootDir))
                     core.SetVirtualHostNameToFolderMapping("lume.app", _wwwrootDir, CoreWebView2HostResourceAccessKind.Allow);
 
                 IptvStreamProxy.EnsureStarted();
-                core.NavigationCompleted += (_, _) => ApplyPipVolume();
+                core.SourceChanged += async (_, _) => await DetectPipServiceLoginAsync(core);
+                core.NavigationCompleted += async (_, _) =>
+                {
+                    ApplyPipVolume();
+                    await DetectPipServiceLoginAsync(core);
+                };
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(500);
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(async () =>
+                        {
+                            try
+                            {
+                                var all = await ScanAllSavedLoginsAsync(core);
+                                foreach (var kv in all)
+                                    if (kv.Value) OnServiceLoginChanged?.Invoke(kv.Key, true);
+                            }
+                            catch { }
+                        });
+                    }
+                });
                 core.NewWindowRequested += (_, e) =>
                 {
                     // Keep streaming login/player links inside the PIP window
@@ -461,6 +616,149 @@ internal sealed class PipPlayerForm : Form
             Bounds = _restoreBounds.Width > 200 ? _restoreBounds : new Rectangle(200, 120, 528, 297);
             _isFullscreen = false;
         }
+    }
+
+    public static string? DetectServiceIdFromUrl(string? url)
+    {
+        var u = (url ?? "").ToLowerInvariant();
+        if (u.Contains("netflix.com")) return "netflix";
+        if (u.Contains("disneyplus.com")) return "disney";
+        if (u.Contains("primevideo.com")) return "primevideo";
+        if (u.Contains("max.com")) return "max";
+        if (u.Contains("crunchyroll.com")) return "crunchyroll";
+        if (u.Contains("globoplay.globo.com")) return "globoplay";
+        if (u.Contains("tv.apple.com")) return "appletv";
+        if (u.Contains("twitch.tv")) return "twitch";
+        if (u.Contains("music.youtube.com")) return "ytmusic";
+        if (u.Contains("youtube.com")) return "youtube";
+        if (u.Contains("pluto.tv")) return "pluto";
+        if (u.Contains("spotify.com")) return "spotify";
+        if (u.Contains("bandcamp.com")) return "bandcamp";
+        if (u.Contains("qobuz.com")) return "qobuz";
+        return null;
+    }
+
+    public static readonly (string Id, string BaseUrl)[] AllLoginCheckServices =
+    {
+        ("netflix", "https://www.netflix.com"),
+        ("disney", "https://www.disneyplus.com"),
+        ("primevideo", "https://www.primevideo.com"),
+        ("max", "https://play.max.com"),
+        ("crunchyroll", "https://www.crunchyroll.com"),
+        ("globoplay", "https://globoplay.globo.com"),
+        ("appletv", "https://tv.apple.com"),
+        ("twitch", "https://www.twitch.tv"),
+        ("youtube", "https://www.youtube.com"),
+        ("ytmusic", "https://music.youtube.com"),
+        ("spotify", "https://open.spotify.com"),
+        ("bandcamp", "https://bandcamp.com"),
+        ("qobuz", "https://play.qobuz.com")
+    };
+
+    public static async Task<Dictionary<string, bool>> ScanAllSavedLoginsAsync(CoreWebView2 core)
+    {
+        var found = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, baseUrl) in AllLoginCheckServices)
+        {
+            try
+            {
+                if (await HasActiveLoginCookieAsync(core, id, baseUrl, ignoreUrlPathCheck: true))
+                    found[id] = true;
+            }
+            catch { }
+        }
+        return found;
+    }
+
+    public static async Task<bool> HasActiveLoginCookieAsync(CoreWebView2 core, string serviceId, string currentUrl, bool ignoreUrlPathCheck = false)
+    {
+        try
+        {
+            var u = (currentUrl ?? "").ToLowerInvariant();
+            if (!ignoreUrlPathCheck &&
+                (u.Contains("/login") || u.Contains("/signin") || u.Contains("/sign-in") || u.Contains("/ap/signin") ||
+                 u.Contains("accounts.google.") || u.Contains("login.globo.com") || u.Contains("/auth/")))
+                return false;
+
+            // SPA logged-in route detection (works even when a service stores tokens only in localStorage/IndexedDB!)
+            if (!ignoreUrlPathCheck)
+            {
+                if (serviceId == "disney" && (u.Contains("disneyplus.com/home") || u.Contains("disneyplus.com/select-profile") || u.Contains("disneyplus.com/pt-br/home") || u.Contains("disneyplus.com/video/")))
+                    return true;
+                if (serviceId == "max" && (u.Contains("max.com/home") || u.Contains("max.com/profile") || u.Contains("max.com/video") || u.Contains("hbomax.com/")))
+                    return true;
+                if (serviceId == "netflix" && (u.Contains("netflix.com/browse") || u.Contains("netflix.com/watch")))
+                    return true;
+                if (serviceId == "crunchyroll" && (u.Contains("crunchyroll.com/discover") || u.Contains("crunchyroll.com/watch") || u.Contains("crunchyroll.com/pt-br/watch")))
+                    return true;
+                if (serviceId == "globoplay" && (u.Contains("globoplay.globo.com/v/") || u.Contains("globoplay.globo.com/agora-na-tv")))
+                    return true;
+            }
+
+            var urisToCheck = serviceId switch
+            {
+                "netflix" => new[] { "https://www.netflix.com" },
+                "disney" => new[] { "https://www.disneyplus.com", "https://disneyplus.com" },
+                "primevideo" => new[] { "https://www.primevideo.com", "https://www.amazon.com.br", "https://www.amazon.com" },
+                "max" => new[] { "https://play.max.com", "https://www.max.com", "https://play.hbomax.com" },
+                "crunchyroll" => new[] { "https://www.crunchyroll.com", "https://sso.crunchyroll.com" },
+                "globoplay" => new[] { "https://globoplay.globo.com", "https://www.globo.com", "https://login.globo.com" },
+                "appletv" => new[] { "https://tv.apple.com", "https://idmsa.apple.com" },
+                "twitch" => new[] { "https://www.twitch.tv" },
+                "youtube" or "ytmusic" => new[] { "https://www.youtube.com", "https://music.youtube.com" },
+                "spotify" => new[] { "https://open.spotify.com", "https://accounts.spotify.com" },
+                "bandcamp" => new[] { "https://bandcamp.com" },
+                "qobuz" => new[] { "https://play.qobuz.com", "https://www.qobuz.com" },
+                _ => string.IsNullOrWhiteSpace(currentUrl) ? Array.Empty<string>() : new[] { currentUrl }
+            };
+
+            var cookies = new List<CoreWebView2Cookie>();
+            foreach (var uri in urisToCheck)
+            {
+                try
+                {
+                    var batch = await core.CookieManager.GetCookiesAsync(uri);
+                    if (batch != null) cookies.AddRange(batch);
+                }
+                catch { }
+            }
+            if (cookies.Count == 0) return false;
+
+            bool HasAny(params string[] exactNames) =>
+                cookies.Any(c => exactNames.Any(n => c.Name.Equals(n, StringComparison.OrdinalIgnoreCase)));
+            bool HasLike(params string[] substrings) =>
+                cookies.Any(c => substrings.Any(s => c.Name.Contains(s, StringComparison.OrdinalIgnoreCase)));
+
+            return serviceId switch
+            {
+                "netflix" => HasAny("NetflixId", "SecureNetflixId"),
+                "disney" => HasLike("token", "session", "bam", "dss", "auth", "swid", "blue"),
+                "primevideo" => HasAny("at-main", "at-acbbr", "x-main", "sess-at-main", "sess-at-acbbr", "x-acbbr", "lc-acbbr") || HasLike("at-main", "at-acb"),
+                "max" => HasAny("st", "session", "wbd_session") || HasLike("token", "auth", "session", "entitlement", "user"),
+                "crunchyroll" => HasAny("etp_rt", "c_userid", "sess_id", "session_id") || HasLike("auth", "etp", "token"),
+                "globoplay" => HasAny("GLBID", "glb_uid", "GLB_SID") || HasLike("glbid", "glb_uid", "hsid", "auth"),
+                "appletv" => HasLike("media-user-token", "myacinfo", "itctx", "ds01", "acn01"),
+                "twitch" => HasAny("auth-token", "twilight-user", "persistent", "login"),
+                "youtube" or "ytmusic" => HasAny("SAPISID", "__Secure-3PAPISID", "LOGIN_INFO", "SID"),
+                "spotify" => HasAny("sp_dc", "sp_key"),
+                "bandcamp" => HasAny("identity"),
+                "qobuz" => HasLike("token", "user", "session", "auth"),
+                "pluto" => true,
+                _ => cookies.Count >= 4
+            };
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task DetectPipServiceLoginAsync(CoreWebView2 core)
+    {
+        var sid = DetectServiceIdFromUrl(core.Source);
+        if (sid == null) return;
+        if (await HasActiveLoginCookieAsync(core, sid, core.Source))
+            OnServiceLoginChanged?.Invoke(sid, true);
     }
 
     protected override void WndProc(ref Message m)

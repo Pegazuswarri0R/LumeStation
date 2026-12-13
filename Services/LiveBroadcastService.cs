@@ -25,6 +25,7 @@ public sealed class BroadcastConfigDto
     public int BitrateKbps { get; set; } = 6000;
     public string Encoder { get; set; } = "auto"; // auto | nvenc | amf | qsv | x264
     public bool VerticalMode { get; set; } = false; // legacy compat -> synced with AspectRatio == "9:16"
+    public bool UltrawideTo16x9Letterbox { get; set; } = false; // Converts 21:9 ultrawide into 16:9 YouTube/Twitch standard with black letterbox bars (no squashing)
 
     // Live Audio Mixer
     public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
@@ -106,11 +107,29 @@ public sealed class ObsStateDto
     public string StatusText { get; set; } = "Desconectado";
 }
 
+public sealed class BroadcastRecommendationDto
+{
+    public string Platform { get; set; } = "youtube";
+    public string GpuName { get; set; } = "";
+    public string Encoder { get; set; } = "nvenc";
+    public string EncoderLabel { get; set; } = "NVIDIA NVENC";
+    public string Resolution { get; set; } = "1920x1080";
+    public string AspectRatio { get; set; } = "16:9";
+    public bool UltrawideDetected { get; set; }
+    public bool UltrawideTo16x9 { get; set; }
+    public int Fps { get; set; } = 60;
+    public int BitrateKbps { get; set; } = 6000;
+    public string Quality { get; set; } = "high";
+    public double UploadMbps { get; set; }
+    public string Reason { get; set; } = "";
+}
+
 public sealed class BroadcastOverviewDto
 {
     public BroadcastConfigDto Config { get; set; } = new();
     public BroadcastStatsDto Stats { get; set; } = new();
     public ObsStateDto Obs { get; set; } = new();
+    public BroadcastRecommendationDto Recommendation { get; set; } = new();
     public bool FfmpegInstalled { get; set; }
     public string? FfmpegPath { get; set; }
     public bool HandBrakeInstalled { get; set; }
@@ -118,6 +137,7 @@ public sealed class BroadcastOverviewDto
     public int MonitorWidth { get; set; } = 1920;
     public int MonitorHeight { get; set; } = 1080;
     public string MonitorLabel { get; set; } = "1920x1080";
+    public bool IsUltrawideMonitor { get; set; }
     public string EffectiveRecordingDir { get; set; } = "";
     public List<string> AudioDevices { get; set; } = new();
     public List<RecordedVideoDto> Recordings { get; set; } = new();
@@ -177,7 +197,7 @@ public sealed class LiveBroadcastService : IDisposable
     private static HttpClient CreateHttpClient()
     {
         var h = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "2.7.01"));
+        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "3.0.0"));
         h.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return h;
     }
@@ -234,10 +254,13 @@ public sealed class LiveBroadcastService : IDisposable
         }
         catch { }
         var defAspect = GetDefaultMonitorAspect();
+        bool isUw = defAspect == "21:9";
         _config = new BroadcastConfigDto
         {
             RecordingDir = GetDefaultVideosDir(),
-            AspectRatio = defAspect,
+            AspectRatio = "16:9",
+            UltrawideTo16x9Letterbox = isUw,
+            Resolution = isUw ? "1920x1080" : "native",
             RecAspectRatio = defAspect
         };
     }
@@ -283,6 +306,7 @@ public sealed class LiveBroadcastService : IDisposable
         var hb = FindHandBrakePath();
         var obsExe = FindObsPath();
         var (mw, mh) = GetPrimaryMonitorResolution();
+        bool isUltrawide = mh > 0 && ((double)mw / mh) >= 2.05;
         _obsState.Installed = obsExe != null;
         _obsState.ExePath = obsExe;
         _obsState.Running = IsProcessRunning("obs64") || IsProcessRunning("obs32");
@@ -292,6 +316,7 @@ public sealed class LiveBroadcastService : IDisposable
             Config = _config,
             Stats = _stats,
             Obs = _obsState,
+            Recommendation = BuildBestRecommendation(_config.Platform),
             FfmpegInstalled = ffmpeg != null,
             FfmpegPath = ffmpeg,
             HandBrakeInstalled = hb != null,
@@ -299,9 +324,104 @@ public sealed class LiveBroadcastService : IDisposable
             MonitorWidth = mw,
             MonitorHeight = mh,
             MonitorLabel = $"{mw}x{mh}",
+            IsUltrawideMonitor = isUltrawide,
             EffectiveRecordingDir = GetEffectiveRecordingDir(),
             AudioDevices = cachedAudioDevices ?? new List<string>(),
             Recordings = ListRecordings()
+        };
+    }
+
+    public BroadcastRecommendationDto BuildBestRecommendation(string? platform = null, RemoteNetworkDiagDto? diagOverride = null)
+    {
+        var diag = diagOverride ?? _remote.BuildQuickDiag();
+        var plat = (platform ?? _config.Platform ?? "youtube").Trim().ToLowerInvariant();
+        var (mw, mh) = GetPrimaryMonitorResolution();
+        bool isUw = mh > 0 && ((double)mw / mh) >= 2.05;
+        string enc = diag.GpuVendor switch
+        {
+            "nvidia" => "nvenc",
+            "amd" => "amf",
+            "intel" => "qsv",
+            _ => "x264"
+        };
+        bool hasHwEnc = enc != "x264";
+        double up = diag.UploadMbps; // 0 when not speed-tested yet
+
+        string res = "1920x1080";
+        string aspect = "16:9";
+        bool uw169 = isUw;
+        int fps = 60;
+        int kbps = 6000;
+        string qual = "high";
+
+        if (plat == "instagram")
+        {
+            res = "1280x720";
+            aspect = "9:16";
+            uw169 = false;
+            fps = 30;
+            kbps = up > 0 ? Math.Clamp((int)(up * 550), 2500, 4000) : 3500;
+            qual = "high";
+        }
+        else if (!hasHwEnc)
+        {
+            res = (up > 0 && up < 5) ? "1280x720" : "1280x720";
+            fps = (up > 0 && up < 5) ? 30 : 60;
+            kbps = (up > 0 && up < 5) ? 3000 : 4500;
+            qual = "medium";
+        }
+        else if (up > 0 && up < 5.5)
+        {
+            res = "1280x720";
+            fps = 30;
+            kbps = Math.Clamp((int)(up * 650), 2200, 3500);
+            qual = "medium";
+        }
+        else if (up > 0 && up < 9.0)
+        {
+            res = "1600x900";
+            fps = 60;
+            kbps = Math.Clamp((int)(up * 680), 4000, 5500);
+            qual = "high";
+        }
+        else if (plat == "youtube" && (up >= 18.0 || (up == 0 && diag.SupportsAv1 && mh >= 1440)))
+        {
+            // YouTube supports high-bitrate 1440p60 (VP9 transcoder unlocked!) or crisp 1080p60
+            res = mh >= 1440 && up >= 18.0 ? "2560x1440" : "1920x1080";
+            fps = 60;
+            kbps = res == "2560x1440" ? 12000 : 8500;
+            qual = "ultra";
+        }
+        else
+        {
+            // Twitch / Kick / Facebook / YouTube standard gold sweet-spot: 1080p 60fps
+            res = "1920x1080";
+            fps = 60;
+            kbps = plat == "twitch" ? 6000 : (plat == "youtube" ? 8000 : 6000);
+            qual = (up == 0 || up >= 11.0) ? (diag.SupportsAv1 ? "ultra" : "high") : "high";
+        }
+
+        string platName = PlatformDisplayName(plat);
+        string uwNote = uw169
+            ? $" · Monitor Ultrawide {mw}×{mh} convertido para 16:9 com bordas pretas (sem achatar no {platName})"
+            : (plat == "instagram" ? " · Formato Vertical 9:16 nativo do Instagram" : "");
+        string netNote = up > 0 ? $" · Upload medido: {up:0.0} Mbps" : " · Baseado na sua GPU (clique em Auto-Configurar para medir upload)";
+
+        return new BroadcastRecommendationDto
+        {
+            Platform = plat,
+            GpuName = string.IsNullOrWhiteSpace(diag.Gpu) ? "GPU Detectada" : diag.Gpu,
+            Encoder = enc,
+            EncoderLabel = string.IsNullOrWhiteSpace(diag.EncoderLabel) ? enc.ToUpperInvariant() : diag.EncoderLabel,
+            Resolution = res,
+            AspectRatio = aspect,
+            UltrawideDetected = isUw,
+            UltrawideTo16x9 = uw169,
+            Fps = fps,
+            BitrateKbps = kbps,
+            Quality = qual,
+            UploadMbps = up,
+            Reason = $"Ideal para {platName}: {res} @ {fps}fps · {kbps} kbps ({enc.ToUpperInvariant()}){uwNote}{netNote}."
         };
     }
 
@@ -336,24 +456,15 @@ public sealed class LiveBroadcastService : IDisposable
     public async Task<BroadcastConfigDto> AutoOptimizeConfigAsync(CancellationToken ct = default)
     {
         var diag = await _remote.RunDiagnosticsAsync(ct);
-        _config.Resolution = diag.RecommendedLiveRes;
-        _config.Fps = diag.RecommendedLiveFps;
-        _config.BitrateKbps = diag.RecommendedLiveKbps;
-        _config.OutputQuality = diag.UploadMbps >= 12 ? "ultra" : (diag.UploadMbps >= 7 ? "high" : "medium");
-        _config.Encoder = diag.GpuVendor switch
-        {
-            "nvidia" => "nvenc",
-            "amd" => "amf",
-            "intel" => "qsv",
-            _ => "x264"
-        };
-        if (_config.Platform.Equals("instagram", StringComparison.OrdinalIgnoreCase))
-        {
-            _config.AspectRatio = "9:16";
-            _config.VerticalMode = true;
-            _config.BitrateKbps = Math.Min(_config.BitrateKbps, 4000);
-            _config.Fps = 30;
-        }
+        var rec = BuildBestRecommendation(_config.Platform, diag);
+        _config.Resolution = rec.Resolution;
+        _config.AspectRatio = rec.AspectRatio;
+        _config.VerticalMode = rec.AspectRatio == "9:16";
+        _config.UltrawideTo16x9Letterbox = rec.UltrawideTo16x9;
+        _config.Fps = rec.Fps;
+        _config.BitrateKbps = rec.BitrateKbps;
+        _config.OutputQuality = rec.Quality;
+        _config.Encoder = rec.Encoder;
         return SaveConfig(_config);
     }
 
@@ -523,8 +634,8 @@ public sealed class LiveBroadcastService : IDisposable
         if (wantSys && wantMic && loopback != null)
         {
             string inputs =
-                $"-thread_queue_size 1024 -f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\" " +
-                $"-thread_queue_size 1024 -f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
+                $"-f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\" " +
+                $"-f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
 
             string fc =
                 $"-filter_complex \"[0:v]{videoFilterExpr}[vout];" +
@@ -538,19 +649,19 @@ public sealed class LiveBroadcastService : IDisposable
 
         if (wantSys && loopback != null)
         {
-            string inputs = $"-thread_queue_size 1024 -f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\"";
+            string inputs = $"-f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\"";
             string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={sysVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
             return (inputs, fc, loopback);
         }
 
         if (wantMic)
         {
-            string inputs = $"-thread_queue_size 1024 -f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
+            string inputs = $"-f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
             string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={micVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
             return (inputs, fc, null);
         }
 
-        string silentIn = "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100";
+        string silentIn = "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000";
         string silentMap = $"-vf \"{videoFilterExpr}\" -map 0:v -map 1:a";
         return (silentIn, silentMap, null);
     }
@@ -562,7 +673,8 @@ public sealed class LiveBroadcastService : IDisposable
     private static (string VideoFilter, int OutW, int OutH) BuildVideoFilterForAspect(
         string? resolution,
         string? aspectRatio,
-        bool isHighQualityRecord)
+        bool isHighQualityRecord,
+        bool ultrawideLetterbox16x9 = false)
     {
         var aspect = (aspectRatio ?? "16:9").Trim();
         var scaleAlgo = isHighQualityRecord ? "lanczos" : "fast_bilinear";
@@ -571,10 +683,27 @@ public sealed class LiveBroadcastService : IDisposable
         {
             int vw = isHighQualityRecord ? 1080 : 720;
             int vh = isHighQualityRecord ? 1920 : 1280;
-            return ($"crop=ih*9/16:ih,scale={vw}:{vh}:flags=lanczos", vw, vh);
+            return ($"crop=ih*9/16:ih,scale={vw}:{vh}:flags=lanczos,setsar=1", vw, vh);
         }
 
         var (w, h) = ResolveOutputResolution(resolution);
+        var (mw, mh) = GetPrimaryMonitorResolution();
+
+        // Explicit Ultrawide -> Standard 16:9 YouTube/Twitch/Kick conversion with black letterbox bars (ZERO squashing/stretching!)
+        if (ultrawideLetterbox16x9)
+        {
+            double curRatio = (double)w / Math.Max(1, h);
+            if (curRatio >= 2.0 || string.Equals(resolution, "native", StringComparison.OrdinalIgnoreCase))
+            {
+                // Pick clean standard 16:9 frame matching user's chosen height (e.g. 1440 -> 2560x1440, 1080 -> 1920x1080)
+                if (h >= 2160) { w = 3840; h = 2160; }
+                else if (h >= 1440) { w = 2560; h = 1440; }
+                else if (h >= 1080) { w = 1920; h = 1080; }
+                else if (h >= 900) { w = 1600; h = 900; }
+                else { w = 1280; h = 720; }
+            }
+            return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1", w, h);
+        }
 
         if (aspect == "21:9")
         {
@@ -585,18 +714,22 @@ public sealed class LiveBroadcastService : IDisposable
                 w = ((int)Math.Round(h * (21.0 / 9.0))) & ~1;
                 w = Math.Clamp(w, 1280, 3840);
             }
-            return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", w, h);
+            if (w == mw && h == mh)
+                return ("format=yuv420p,setsar=1", w, h);
+            return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1", w, h);
         }
 
-        // Standard 16:9 (preserves aspect cleanly with letterbox padding if capturing a 21:9 monitor into 16:9)
-        var (mw, mh) = GetPrimaryMonitorResolution();
+        // Standard 16:9 (preserves aspect cleanly with black letterbox padding if capturing a 21:9 monitor into 16:9)
         double monRatio = (double)mw / Math.Max(1, mh);
-        if (monRatio >= 2.05 && string.Equals(resolution, "native", StringComparison.OrdinalIgnoreCase))
+        if (monRatio >= 2.05 && (((double)w / Math.Max(1, h)) >= 2.0 || string.Equals(resolution, "native", StringComparison.OrdinalIgnoreCase)))
         {
-            // User explicitly asked for 16:9 output while on a 21:9 monitor with "native" -> standard 16:9 at monitor height
+            // User explicitly asked for 16:9 output while on a 21:9 monitor -> true 16:9 canvas with black bars (no squashing!)
             w = ((int)Math.Round(h * (16.0 / 9.0))) & ~1;
+            w = Math.Clamp(w, 854, 3840);
         }
-        return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", w, h);
+        if (w == mw && h == mh)
+            return ("format=yuv420p,setsar=1", w, h);
+        return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1", w, h);
     }
 
     public async Task<(bool Ok, string Message)> StartConsoleStreamAsync(BroadcastConfigDto? overrideConfig = null)
@@ -625,19 +758,27 @@ public sealed class LiveBroadcastService : IDisposable
             ? (_config.VerticalMode ? "9:16" : "16:9")
             : _config.AspectRatio;
 
-        var (vf, w, h) = BuildVideoFilterForAspect(_config.Resolution, aspect, isHighQualityRecord: false);
+        var (vf, w, h) = BuildVideoFilterForAspect(
+            _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
+        return await StartConsoleStreamInternalAsync(ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, allowSoftwareFallback: encChoice != "x264");
+    }
+
+    private async Task<(bool Ok, string Message)> StartConsoleStreamInternalAsync(
+        string ffmpeg, string rtmpUrl, string encChoice, string quality, int fps, int kbps, int gop,
+        string vf, int w, int h, bool allowSoftwareFallback)
+    {
         string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
             _config.AudioMode, _config.AudioDevice, _config.SystemAudioVolume, _config.MicVolume, vf);
 
         string args =
             $"-hide_banner -loglevel warning -stats " +
-            $"-thread_queue_size 512 -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
             $"{audioInputs} " +
             $"{filterAndMap} " +
             $"{videoArgs} " +
             $"-c:a aac -b:a 160k -ar 48000 " +
-            $"-f flv \"{rtmpUrl}\"";
+            $"-flvflags no_duration_filesize -f flv \"{rtmpUrl}\"";
 
         try
         {
@@ -663,13 +804,20 @@ public sealed class LiveBroadcastService : IDisposable
             _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()})";
             OnStatsChanged?.Invoke(_stats);
 
-            _ = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: false));
+            var monitorTask = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: false));
 
-            await Task.Delay(1200);
+            await Task.Delay(1400);
             if (proc.HasExited)
             {
+                await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
-                return (false, _stats.LastError ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
+                var err = _stats.LastError;
+                if (allowSoftwareFallback && IsHardwareEncoderError(err))
+                {
+                    return await StartConsoleStreamInternalAsync(
+                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h, allowSoftwareFallback: false);
+                }
+                return (false, err ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
             }
 
             return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()})!");
@@ -727,15 +875,21 @@ public sealed class LiveBroadcastService : IDisposable
             : _config.RecAspectRatio;
 
         var (vf, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
+        return await StartLocalRecordingInternalAsync(ffmpeg, outFile, encChoice, fps, gop, vf, w, h, allowSoftwareFallback: encChoice != "x264");
+    }
 
+    private async Task<(bool Ok, string Message, string? FilePath)> StartLocalRecordingInternalAsync(
+        string ffmpeg, string outFile, string encChoice, int fps, int gop,
+        string vf, int w, int h, bool allowSoftwareFallback)
+    {
         // Maximum quality GPU CQP / CRF capture (near-lossless visual fidelity for later HandBrake compression!)
         string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
             _config.RecAudioMode, _config.RecAudioDevice, _config.RecSystemAudioVolume, _config.RecMicVolume, vf);
 
         string args =
-            $"-hide_banner -loglevel warning -stats " +
-            $"-thread_queue_size 1024 -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"-y -hide_banner -loglevel warning -stats " +
+            $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
             $"{audioInputs} " +
             $"{filterAndMap} " +
             $"{videoArgs} " +
@@ -764,20 +918,28 @@ public sealed class LiveBroadcastService : IDisposable
             _stats.RecordingFilePath = outFile;
             _stats.RecordingElapsedSeconds = 0;
             _stats.EncoderUsed = encChoice.ToUpperInvariant();
+            _stats.LastError = null;
             if (!_stats.IsLive)
                 _stats.StatusText = $"⏺ Gravando ({w}x{h}@{fps}fps · Máxima Qualidade · {encChoice.ToUpperInvariant()})";
             OnStatsChanged?.Invoke(_stats);
 
-            _ = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: true));
+            var monitorTask = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: true));
 
-            await Task.Delay(900);
+            await Task.Delay(1100);
             if (proc.HasExited)
             {
+                await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
-                return (false, _stats.LastError ?? "A gravação foi encerrada inesperadamente. Verifique a pasta e o encoder.", null);
+                var err = _stats.LastError;
+                if (allowSoftwareFallback && IsHardwareEncoderError(err))
+                {
+                    return await StartLocalRecordingInternalAsync(
+                        ffmpeg, outFile, "x264", fps, gop, vf, w, h, allowSoftwareFallback: false);
+                }
+                return (false, err ?? "A gravação foi encerrada inesperadamente. Verifique a pasta e o encoder.", null);
             }
 
-            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps)!", outFile);
+            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()})!", outFile);
         }
         catch (Exception ex)
         {
@@ -1086,6 +1248,18 @@ public sealed class LiveBroadcastService : IDisposable
 
     // ═══════════════════════ PROCESS MONITORING & ENCODER HELPERS ═══════════════════════
 
+    private static bool IsHardwareEncoderError(string? err)
+    {
+        if (string.IsNullOrWhiteSpace(err)) return false;
+        return err.Contains("nvenc", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("amf", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("qsv", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("cuda", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("nvcuda", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("Cannot load", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("No capable devices", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static Process? StartFfmpegHidden(string ffmpeg, string args)
     {
         return Process.Start(new ProcessStartInfo
@@ -1096,7 +1270,7 @@ public sealed class LiveBroadcastService : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardError = true,
-            RedirectStandardOutput = true,
+            RedirectStandardOutput = false,
             StandardErrorEncoding = Encoding.UTF8
         });
     }
@@ -1110,7 +1284,8 @@ public sealed class LiveBroadcastService : IDisposable
                 if (!proc.HasExited)
                 {
                     try { await proc.StandardInput.WriteAsync("q"); await proc.StandardInput.FlushAsync(); } catch { }
-                    if (!proc.WaitForExit(2800))
+                    try { lb?.Dispose(); } catch { }
+                    if (!proc.WaitForExit(3500))
                         proc.Kill(true);
                 }
             }
@@ -1123,12 +1298,14 @@ public sealed class LiveBroadcastService : IDisposable
     private async Task MonitorFfmpegProcessAsync(Process proc, bool isRecording)
     {
         string? lastErrLine = null;
+        string? lastAnyLine = null;
         var lastPush = DateTimeOffset.MinValue;
         try
         {
             var buf = new char[512];
             var sb = new StringBuilder();
-            while (!proc.HasExited)
+            // Always drain StandardError until EOF (never exit early on proc.HasExited, which loses startup errors!)
+            while (true)
             {
                 int n = await proc.StandardError.ReadAsync(buf, 0, buf.Length);
                 if (n <= 0) break;
@@ -1137,37 +1314,26 @@ public sealed class LiveBroadcastService : IDisposable
                 if (text.Contains('\r') || text.Contains('\n'))
                 {
                     var parts = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    bool endsWithBreak = text.EndsWith('\r') || text.EndsWith('\n');
                     sb.Clear();
-                    foreach (var line in parts)
+                    int limit = endsWithBreak ? parts.Length : Math.Max(0, parts.Length - 1);
+                    if (!endsWithBreak && parts.Length > 0) sb.Append(parts[^1]);
+
+                    for (int i = 0; i < limit; i++)
                     {
-                        if (line.Contains("fps=", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var now = DateTimeOffset.UtcNow;
-                            if ((now - lastPush).TotalMilliseconds >= 1400)
-                            {
-                                lastPush = now;
-                                var fpsM = Regex.Match(line, @"fps=\s*([\d\.]+)");
-                                var brM = Regex.Match(line, @"bitrate=\s*([\d\.]+)kbits");
-                                if (fpsM.Success && double.TryParse(fpsM.Groups[1].Value, CultureInfo.InvariantCulture, out var fpsVal))
-                                    _stats.Fps = Math.Round(fpsVal, 1);
-                                if (brM.Success && double.TryParse(brM.Groups[1].Value, CultureInfo.InvariantCulture, out var brVal))
-                                    _stats.BitrateKbps = Math.Round(brVal, 0);
-                                if (isRecording)
-                                    _stats.RecordingElapsedSeconds = (long)(now - _recStartedAt).TotalSeconds;
-                                else
-                                    _stats.ElapsedSeconds = (long)(now - _streamStartedAt).TotalSeconds;
-                                OnStatsChanged?.Invoke(_stats);
-                            }
-                        }
-                        else if (!string.IsNullOrWhiteSpace(line) &&
-                                 (line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
-                                  line.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
-                                  line.Contains("Input/output", StringComparison.OrdinalIgnoreCase)))
-                        {
-                            lastErrLine = line.Trim();
-                        }
+                        ProcessFfmpegStderrLine(parts[i], isRecording, ref lastPush, ref lastErrLine, ref lastAnyLine);
                     }
                 }
+            }
+            if (sb.Length > 0)
+            {
+                ProcessFfmpegStderrLine(sb.ToString(), isRecording, ref lastPush, ref lastErrLine, ref lastAnyLine);
+            }
+            try { proc.WaitForExit(1000); } catch { }
+            if (lastErrLine == null && proc.HasExited && proc.ExitCode != 0 && !string.IsNullOrWhiteSpace(lastAnyLine))
+            {
+                lastErrLine = lastAnyLine;
+                _stats.LastError = lastErrLine;
             }
         }
         catch { }
@@ -1208,6 +1374,54 @@ public sealed class LiveBroadcastService : IDisposable
                 _stats.StatusText = lastErrLine != null ? $"Erro: {lastErrLine}" : "Transmissão finalizada";
                 OnStatsChanged?.Invoke(_stats);
             }
+        }
+    }
+
+    private void ProcessFfmpegStderrLine(
+        string rawLine,
+        bool isRecording,
+        ref DateTimeOffset lastPush,
+        ref string? lastErrLine,
+        ref string? lastAnyLine)
+    {
+        var line = rawLine.Trim();
+        if (string.IsNullOrWhiteSpace(line)) return;
+
+        if (line.Contains("fps=", StringComparison.OrdinalIgnoreCase))
+        {
+            var now = DateTimeOffset.UtcNow;
+            if ((now - lastPush).TotalMilliseconds >= 1400)
+            {
+                lastPush = now;
+                var fpsM = Regex.Match(line, @"fps=\s*([\d\.]+)");
+                var brM = Regex.Match(line, @"bitrate=\s*([\d\.]+)kbits");
+                if (fpsM.Success && double.TryParse(fpsM.Groups[1].Value, CultureInfo.InvariantCulture, out var fpsVal))
+                    _stats.Fps = Math.Round(fpsVal, 1);
+                if (brM.Success && double.TryParse(brM.Groups[1].Value, CultureInfo.InvariantCulture, out var brVal))
+                    _stats.BitrateKbps = Math.Round(brVal, 0);
+                if (isRecording)
+                    _stats.RecordingElapsedSeconds = (long)(now - _recStartedAt).TotalSeconds;
+                else
+                    _stats.ElapsedSeconds = (long)(now - _streamStartedAt).TotalSeconds;
+                OnStatsChanged?.Invoke(_stats);
+            }
+            return;
+        }
+
+        lastAnyLine = line;
+        if (line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("cannot", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("unable", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("could not", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("refused", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("denied", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("no such", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Input/output", StringComparison.OrdinalIgnoreCase))
+        {
+            lastErrLine = line;
+            _stats.LastError = lastErrLine;
         }
     }
 
@@ -1366,7 +1580,11 @@ public sealed class LiveBroadcastService : IDisposable
             Directory.CreateDirectory(profileDir);
             Directory.CreateDirectory(wsDir);
 
-            var (outW, outH) = _config.VerticalMode ? (720, 1280) : ResolveOutputResolution(_config.Resolution);
+            var (_, outW, outH) = BuildVideoFilterForAspect(
+                _config.Resolution,
+                _config.VerticalMode ? "9:16" : _config.AspectRatio,
+                isHighQualityRecord: false,
+                ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
             string obsEnc = diag.GpuVendor switch
             {
                 "nvidia" => "nvenc",

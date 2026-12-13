@@ -22,6 +22,20 @@ public static class MemoryOptimizer
         "--disk-cache-size=33554432 " +
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,InterestFeedContentSuggestions";
 
+    /// <summary>
+    /// Media/DRM-ready WebView2 options for Spotify Web Player, Qobuz, Netflix, Disney+, Prime Video, Max, etc.
+    /// Keeps Widevine/PlayReady CDM component updates &amp; autoplay active and disables background throttling
+    /// so DRM audio/video never stalls or skips at 00:01 when playing in background!
+    /// </summary>
+    public const string MediaWebViewArgs =
+        "--autoplay-policy=no-user-gesture-required " +
+        "--disable-background-timer-throttling " +
+        "--disable-backgrounding-occluded-windows " +
+        "--disable-renderer-backgrounding " +
+        "--disable-default-apps " +
+        "--disable-sync " +
+        "--disable-features=msWebOOUI,msPdfOOUI,Translate,InterestFeedContentSuggestions";
+
     private const uint PROCESS_SET_QUOTA = 0x0100;
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
@@ -65,6 +79,55 @@ public static class MemoryOptimizer
 
     public static CoreWebView2EnvironmentOptions CreateLeanWebViewOptions() =>
         new(WebViewArgs);
+
+    public static CoreWebView2EnvironmentOptions CreateMediaWebViewOptions() =>
+        new(MediaWebViewArgs);
+
+    /// <summary>
+    /// Ensures Widevine CDM (DRM) is immediately available inside a media WebView2 user-data directory
+    /// by seeding it from Microsoft Edge or Google Chrome if missing, so Spotify Web Player, Qobuz,
+    /// Netflix, Disney+, Max, and Prime Video play immediately without stalling or skipping at 00:01!
+    /// </summary>
+    public static void EnsureWidevineSeeded(string userDataDir)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(userDataDir)) return;
+            var ebDir = Path.Combine(userDataDir, "EBWebView");
+            var targetCdm = Path.Combine(ebDir, "WidevineCdm");
+            if (Directory.Exists(targetCdm) && Directory.GetFiles(targetCdm, "widevinecdm.dll", SearchOption.AllDirectories).Length > 0)
+                return;
+
+            var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var candidates = new[]
+            {
+                Path.Combine(localApp, "Microsoft", "Edge", "User Data", "WidevineCdm"),
+                Path.Combine(localApp, "Google", "Chrome", "User Data", "WidevineCdm")
+            };
+
+            string? source = candidates.FirstOrDefault(p =>
+                Directory.Exists(p) && Directory.GetFiles(p, "widevinecdm.dll", SearchOption.AllDirectories).Length > 0);
+            if (source == null) return;
+
+            CopyDirRecursive(source, targetCdm);
+        }
+        catch { }
+    }
+
+    private static void CopyDirRecursive(string src, string dst)
+    {
+        Directory.CreateDirectory(dst);
+        foreach (var file in Directory.GetFiles(src))
+        {
+            var destFile = Path.Combine(dst, Path.GetFileName(file));
+            if (!File.Exists(destFile))
+                File.Copy(file, destFile, overwrite: false);
+        }
+        foreach (var dir in Directory.GetDirectories(src))
+        {
+            CopyDirRecursive(dir, Path.Combine(dst, Path.GetFileName(dir)));
+        }
+    }
 
     public static void SetProcessLowPriority(bool low)
     {

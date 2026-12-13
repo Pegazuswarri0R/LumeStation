@@ -52,36 +52,134 @@
     });
   }
 
-  // Procedural Web Audio Console SFX
+  // Procedural Web Audio Console SFX — Skin-Aware Profiles + Extensible Hook System (v3.0.0)
   const SFX = (() => {
     let ctx = null;
+    const hooks = {};
     const ensure = () => {
       if (!state.prefs.sounds) return null;
       if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       return ctx;
     };
-    const tone = (freq, dur, type = 'sine', gain = 0.04, slideTo = null) => {
-      const c = ensure();
-      if (!c) return;
-      const now = c.currentTime;
-      const osc = c.createOscillator();
-      const g = c.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, now);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
-      g.gain.setValueAtTime(gain, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-      osc.connect(g).connect(c.destination);
-      osc.start(now);
-      osc.stop(now + dur);
+    const tone = (freq, dur, type = 'sine', gain = 0.04, slideTo = null, delayMs = 0) => {
+      const run = () => {
+        const c = ensure();
+        if (!c) return;
+        const now = c.currentTime;
+        const osc = c.createOscillator();
+        const g = c.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+        g.gain.setValueAtTime(gain, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(g).connect(c.destination);
+        osc.start(now);
+        osc.stop(now + dur);
+      };
+      if (delayMs > 0) setTimeout(run, delayMs);
+      else run();
     };
-    return {
-      move: () => tone(420, 0.055, 'triangle', 0.032, 520),
-      confirm: () => { tone(523.25, 0.09, 'sine', 0.05, 659.25); setTimeout(() => tone(783.99, 0.14, 'sine', 0.045), 60); },
-      back: () => tone(360, 0.09, 'sine', 0.04, 210),
-      drawer: () => tone(290, 0.12, 'triangle', 0.045, 520),
+
+    const getProfile = () => (state?.prefs?.skin || 'ps5').toLowerCase();
+
+    const emit = (eventName, payload = {}) => {
+      const list = hooks[eventName];
+      if (Array.isArray(list)) {
+        list.forEach((fn) => { try { fn({ event: eventName, skin: getProfile(), ...payload }); } catch {} });
+      }
     };
+
+    const play = {
+      move: () => {
+        const p = getProfile();
+        if (p === 'switch') {
+          tone(760, 0.032, 'triangle', 0.036, 980);
+        } else if (p === 'xbox') {
+          tone(210, 0.048, 'sine', 0.045, 310);
+          tone(540, 0.03, 'triangle', 0.02, 620, 12);
+        } else if (p === 'orbit') {
+          tone(520, 0.042, 'sine', 0.03, 680);
+        } else if (p === 'ps5') {
+          tone(460, 0.065, 'sine', 0.028, 540);
+          tone(920, 0.055, 'sine', 0.012, 1080, 10);
+        } else {
+          tone(420, 0.055, 'triangle', 0.032, 520);
+        }
+        emit('move');
+      },
+      confirm: () => {
+        const p = getProfile();
+        if (p === 'switch') {
+          tone(680, 0.055, 'triangle', 0.048, 880);
+          tone(1046.5, 0.09, 'sine', 0.042, 1175, 45);
+        } else if (p === 'xbox') {
+          tone(260, 0.075, 'sine', 0.055, 390);
+          tone(520, 0.11, 'triangle', 0.04, 660, 48);
+        } else if (p === 'orbit') {
+          tone(587.3, 0.07, 'sine', 0.042, 740);
+          tone(880, 0.12, 'sine', 0.038, 1046, 52);
+        } else if (p === 'ps5') {
+          tone(523.25, 0.10, 'sine', 0.042, 659.25);
+          tone(783.99, 0.15, 'sine', 0.035, 1046.5, 58);
+        } else {
+          tone(523.25, 0.09, 'sine', 0.05, 659.25);
+          tone(783.99, 0.14, 'sine', 0.045, null, 60);
+        }
+        emit('confirm');
+      },
+      back: () => {
+        const p = getProfile();
+        if (p === 'switch') {
+          tone(520, 0.05, 'triangle', 0.04, 340);
+        } else if (p === 'xbox') {
+          tone(310, 0.075, 'sine', 0.045, 170);
+        } else if (p === 'ps5') {
+          tone(410, 0.095, 'sine', 0.035, 240);
+        } else {
+          tone(360, 0.09, 'sine', 0.04, 210);
+        }
+        emit('back');
+      },
+      tab: () => {
+        const p = getProfile();
+        if (p === 'switch') tone(620, 0.045, 'triangle', 0.035, 820);
+        else if (p === 'xbox') tone(280, 0.06, 'sine', 0.04, 420);
+        else tone(480, 0.06, 'sine', 0.032, 640);
+        emit('tab');
+      },
+      drawer: () => {
+        const p = getProfile();
+        if (p === 'ps5') { tone(320, 0.12, 'sine', 0.038, 560); tone(640, 0.11, 'sine', 0.018, 860, 35); }
+        else tone(290, 0.12, 'triangle', 0.045, 520);
+        emit('drawer');
+      },
+      skinSwitch: (skinName) => {
+        tone(392, 0.07, 'sine', 0.04, 587.3);
+        tone(783.99, 0.12, 'sine', 0.035, 987.7, 55);
+        emit('skinSwitch', { targetSkin: skinName });
+      },
+      bigPictureEnter: () => {
+        tone(261.6, 0.14, 'sine', 0.045, 392);
+        tone(523.25, 0.18, 'sine', 0.04, 783.99, 75);
+        tone(1046.5, 0.24, 'sine', 0.025, null, 155);
+        emit('bigPictureEnter');
+      },
+      bigPictureExit: () => {
+        tone(523.25, 0.11, 'sine', 0.04, 329.6);
+        tone(329.6, 0.14, 'sine', 0.035, 220, 65);
+        emit('bigPictureExit');
+      },
+      registerHook: (eventName, fn) => {
+        if (!eventName || typeof fn !== 'function') return () => {};
+        (hooks[eventName] ||= []).push(fn);
+        return () => { hooks[eventName] = (hooks[eventName] || []).filter((x) => x !== fn); };
+      }
+    };
+
+    window.LumeSfxHooks = { on: play.registerHook };
+    return play;
   })();
 
   // State
@@ -242,7 +340,9 @@
     document.body.dataset.theme = state.prefs.theme || 'aurora';
     document.body.dataset.skin = state.prefs.skin || 'lume';
     document.body.dataset.bigpicture = state.prefs.bigPicture ? 'true' : 'false';
+    document.body.classList.toggle('bp-mode', !!state.prefs.bigPicture);
     document.body.dataset.cover = state.prefs.coverStyle || 'poster';
+    syncBigPictureChrome();
 
     $$('#skin-picker button').forEach((b) => b.classList.toggle('active', b.dataset.skinOpt === (state.prefs.skin || 'lume')));
     $$('#theme-picker button').forEach((b) => b.classList.toggle('active', b.dataset.themeOpt === state.prefs.theme));
@@ -741,14 +841,8 @@
       }).join('');
     }
 
-    // 3. Featured Widget
-    const featGame = state.games.find((g) => g.heroUrl && g.id !== getPrimaryRecentGame()?.id) || state.games[0];
-    if (featGame) {
-      $('#w-feat-sub').textContent = `Destaque na sua biblioteca · ${featGame.platformLabel}`;
-      $('#w-feat-title').textContent = featGame.name;
-      const fArt = featGame.heroUrl || featGame.headerUrl || featGame.coverUrl;
-      $('#w-feat-bg').style.backgroundImage = fArt ? `url("${fArt}")` : 'none';
-    }
+    // 3. Featured Widget (Always a random high-reputation game with artwork — never alphabetical #1!)
+    renderFeaturedWidget();
 
     // 4. Recently Played Widget
     const recent = getPrimaryRecentGame();
@@ -2734,16 +2828,192 @@
   }
 
   let lastSkinCycleAt = 0;
+  // ═══════════════════ GLOBAL BIG PICTURE MODE & REAL-TIME SKIN SWITCHER (v3.0.0) ═══════════════════
+  const SKIN_CATALOG = [
+    { id: 'ps5',        name: 'PS5 Console',     sub: 'Dock superior + Hero imersivo',      rgb: '56, 189, 248',  icon: '🎮' },
+    { id: 'orbit',      name: 'Orbit Hub',       sub: 'Cartões amplos + Barra verde neon',  rgb: '101, 232, 23',  icon: '🟢' },
+    { id: 'xbox',       name: 'Xbox Series',     sub: 'Dashboard dinâmico com partículas',  rgb: '16, 185, 129',  icon: '❎' },
+    { id: 'switch',     name: 'Nintendo Switch', sub: 'Faixa horizontal + ícones limpos',   rgb: '0, 195, 227',   icon: '🕹' },
+    { id: 'lume',       name: 'LUME Hub',        sub: 'Painel de boas-vindas + Troféus',    rgb: '124, 92, 255',  icon: '✨' },
+    { id: 'shelf3d',    name: 'Shelf 3D',        sub: 'Estante física com caixas 3D',       rgb: '245, 158, 11',  icon: '💿' },
+    { id: 'sidebar',    name: 'Sidebar Pro',     sub: 'Lista lateral rápida + Hero',        rgb: '168, 85, 247',  icon: '📑' },
+    { id: 'bigpicture', name: 'Cinema Shelf',    sub: 'Carrossel cinematográfico widescreen', rgb: '244, 63, 94', icon: '🎬' }
+  ];
+
+  const bpState = {
+    cursorTimer: null,
+    skinSwitcherOpen: false,
+    skinSwitcherIdx: 0,
+    prevSkinBeforePreview: null
+  };
+
+  function hideCursorInBigPicture() {
+    if (state.prefs.bigPicture) document.body.classList.add('bp-cursor-hidden');
+  }
+
+  function revealCursorTemporarily() {
+    document.body.classList.remove('bp-cursor-hidden');
+    clearTimeout(bpState.cursorTimer);
+    if (state.prefs.bigPicture) {
+      bpState.cursorTimer = setTimeout(() => {
+        if (state.prefs.bigPicture) document.body.classList.add('bp-cursor-hidden');
+      }, 2400);
+    }
+  }
+
+  window.addEventListener('mousemove', revealCursorTemporarily, { passive: true });
+  window.addEventListener('mousedown', revealCursorTemporarily, { passive: true });
+
+  function getSkinGlyphs() {
+    const sk = (state.prefs.skin || 'ps5').toLowerCase();
+    if (sk === 'ps5') return { a: '✕', b: '○', x: '□', y: '△', lb: 'L1', rb: 'R1', start: 'Options', sel: 'Touchpad' };
+    if (sk === 'switch') return { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'L', rb: 'R', start: '+', sel: '−' };
+    return { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', start: 'Start', sel: 'View' };
+  }
+
+  function syncBigPictureChrome() {
+    const on = !!state.prefs.bigPicture;
+    const hdrBtn = $('#btn-bigpicture-mode');
+    if (hdrBtn) {
+      hdrBtn.classList.toggle('active', on);
+      const txt = $('#btn-bp-hdr-txt');
+      if (txt) txt.textContent = on ? 'Modo Desktop' : 'Big Picture';
+    }
+    const bar = $('#bp-hints-bar');
+    if (bar) {
+      bar.classList.toggle('hidden', !on);
+      if (on) {
+        const g = getSkinGlyphs();
+        const items = $('#bp-hints-items');
+        if (items) {
+          items.innerHTML = `
+            <span class="bph-pill"><kbd>${g.a}</kbd> Confirmar</span>
+            <span class="bph-pill"><kbd>${g.b}</kbd> Voltar</span>
+            <span class="bph-pill"><kbd>${g.x}</kbd> Detalhes</span>
+            <span class="bph-pill"><kbd>${g.lb}/${g.rb}</kbd> Abas</span>
+            <span class="bph-pill"><kbd>${g.sel}</kbd> Skins</span>
+            <span class="bph-pill"><kbd>${g.start}</kbd> Menu</span>
+          `;
+        }
+      }
+    }
+    if (!on) {
+      document.body.classList.remove('bp-cursor-hidden');
+      clearTimeout(bpState.cursorTimer);
+    } else {
+      revealCursorTemporarily();
+    }
+  }
+
+  async function setBigPictureMode(enabled) {
+    const next = !!enabled;
+    state.prefs.bigPicture = next;
+    state.prefs.fullscreen = next;
+    const res = await invoke('window:bigpicture', { enabled: next });
+    if (res && res.ok) {
+      state.fullscreen = !!res.fullscreen;
+    }
+    applyPrefs();
+    renderHome();
+    if (next) {
+      SFX.bigPictureEnter();
+      hideCursorInBigPicture();
+      showToast('Modo Big Picture Ativado 🎮', 'Tela cheia TV + navegação total por controle (Alt+Enter para Modo Desktop).');
+    } else {
+      SFX.bigPictureExit();
+      showToast('Modo Desktop Ativado 🖥', 'Janela normal restaurada com mouse e barras padrão.');
+    }
+  }
+
+  function switchSkinPreservingFocus(targetSkin, persist = true) {
+    if (!SKINS.includes(targetSkin)) return;
+    const keepGameId = state.selectedGame?.id || null;
+    state.prefs.skin = targetSkin;
+    document.body.dataset.skin = targetSkin;
+
+    if (keepGameId) {
+      // Preserve exact focused game across EVERY skin layout!
+      const ordered = targetSkin === 'orbit' ? getOrbitFilteredGames() : getSkinOrderedGames('all');
+      const idx = ordered.findIndex((g) => g.id === keepGameId);
+      if (idx >= 0) state.skinIndex = idx;
+      const dockIdx = (state.dockGames || []).findIndex((g) => g.id === keepGameId);
+      if (dockIdx >= 0) {
+        state.dockIndex = dockIdx + 1;
+        state.homeZone = 'dock';
+      }
+    }
+
+    syncBigPictureChrome();
+    if (persist) savePrefs();
+    else applyPrefs();
+    renderHome();
+  }
+
+  function openSkinSwitcher() {
+    const modal = $('#bp-skin-switcher');
+    if (!modal) return;
+    bpState.skinSwitcherOpen = true;
+    bpState.prevSkinBeforePreview = state.prefs.skin || 'ps5';
+    bpState.skinSwitcherIdx = Math.max(0, SKIN_CATALOG.findIndex((s) => s.id === bpState.prevSkinBeforePreview));
+    modal.classList.remove('hidden');
+    SFX.drawer();
+    renderSkinSwitcherCards();
+  }
+
+  function closeSkinSwitcher(confirm) {
+    const modal = $('#bp-skin-switcher');
+    if (!modal) return;
+    bpState.skinSwitcherOpen = false;
+    modal.classList.add('hidden');
+    if (confirm) {
+      const chosen = SKIN_CATALOG[bpState.skinSwitcherIdx];
+      if (chosen) {
+        switchSkinPreservingFocus(chosen.id, true);
+        SFX.confirm();
+        showToast('Skin Aplicada 🎨', `${chosen.name} — foco mantido${state.selectedGame ? ` em ${state.selectedGame.name}` : ''}!`);
+      }
+    } else if (bpState.prevSkinBeforePreview) {
+      switchSkinPreservingFocus(bpState.prevSkinBeforePreview, false);
+      SFX.back();
+    }
+  }
+
+  function renderSkinSwitcherCards() {
+    const grid = $('#bps-grid');
+    if (!grid) return;
+    grid.innerHTML = SKIN_CATALOG.map((s, i) => `
+      <button class="bps-item ${i === bpState.skinSwitcherIdx ? 'active' : ''}" style="--sk-rgb:${s.rgb};" data-bps-idx="${i}">
+        <span class="bps-ico">${s.icon}</span>
+        <strong>${escapeHtml(s.name)}</strong>
+        <small>${escapeHtml(s.sub)}</small>
+      </button>
+    `).join('');
+    grid.querySelectorAll('[data-bps-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        bpState.skinSwitcherIdx = Number(btn.dataset.bpsIdx);
+        closeSkinSwitcher(true);
+      });
+    });
+    grid.querySelector('.bps-item.active')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+
+  function moveSkinSwitcher(delta) {
+    bpState.skinSwitcherIdx = (bpState.skinSwitcherIdx + delta + SKIN_CATALOG.length) % SKIN_CATALOG.length;
+    const preview = SKIN_CATALOG[bpState.skinSwitcherIdx];
+    if (preview) {
+      switchSkinPreservingFocus(preview.id, false);
+      SFX.skinSwitch(preview.id);
+    }
+    renderSkinSwitcherCards();
+  }
+
   function cycleSkin() {
     const now = Date.now();
     if (now - lastSkinCycleAt < 220) return;
     lastSkinCycleAt = now;
-    const next = SKINS[(SKINS.indexOf(state.prefs.skin || 'lume') + 1) % SKINS.length];
-    state.prefs.skin = next;
-    state.skinIndex = 0;
-    SFX.confirm();
-    savePrefs();
-    renderHome();
+    const next = SKINS[(SKINS.indexOf(state.prefs.skin || 'ps5') + 1) % SKINS.length];
+    switchSkinPreservingFocus(next, true);
+    SFX.skinSwitch(next);
     showToast('Skin do Console (F8)', `Layout ativo: ${next.toUpperCase()}`);
   }
 
@@ -3072,12 +3342,53 @@
       renderStores();
       applyStoresSubTab(state.storesTab || 'deals');
     }
-    if (tab === 'multimidia') loadMultimediaOverview(true);
+    if (tab === 'multimidia') {
+      renderMultimediaView();
+      loadMultimediaOverview(true);
+    }
     if (tab === 'transmitir') loadTransmitirView();
+  }
+
+  function renderFeaturedWidget() {
+    const primaryRecentId = getPrimaryRecentGame()?.id;
+    let pick = state.featuredPick;
+    if (!pick && state.games.length) {
+      // Instant random fallback with HD artwork while high-reputation rating verification finishes
+      if (!state._sessionRandomFeatId) {
+        const pool = state.games.filter((g) => g.id !== primaryRecentId && (g.heroUrl || g.headerUrl || g.coverUrl) && (g.installed || (g.playtimeMinutes || 0) > 0));
+        const fallback = pool.length ? pool : state.games.filter((g) => g.id !== primaryRecentId && (g.heroUrl || g.headerUrl || g.coverUrl));
+        const src = fallback.length ? fallback : state.games;
+        const chosen = src[Math.floor(Math.random() * src.length)];
+        if (chosen) state._sessionRandomFeatId = chosen.id;
+      }
+      const g = state.games.find((x) => x.id === state._sessionRandomFeatId) || state.games[0];
+      if (g) {
+        pick = {
+          gameId: g.id,
+          name: g.name,
+          platformLabel: g.platformLabel,
+          badge: `⭐ Destaque bem avaliado · ${g.platformLabel}`,
+          artUrl: g.heroUrl || g.headerUrl || g.coverUrl || ''
+        };
+      }
+    }
+    if (!pick) return;
+    $('#w-feat-sub').textContent = pick.badge || `⭐ Destaque · ${pick.platformLabel}`;
+    $('#w-feat-title').textContent = pick.name;
+    $('#w-feat-bg').style.backgroundImage = pick.artUrl ? `url("${pick.artUrl}")` : 'none';
+    const wEl = $('#widget-featured');
+    if (wEl) {
+      wEl.onclick = () => {
+        const target = state.games.find((x) => x.id === pick.gameId);
+        if (target) openDetails(target);
+        else switchTab('biblioteca');
+      };
+    }
   }
 
   // ── Orbit Stores Hub & Live PC Game Deals (11:57+ / 16:00+) ──
   const ORBIT_SHOP_STORES = [
+    { id: 'instantgaming', name: 'Instant Gaming (R$)', rgb: '255, 84, 0', desc: 'Grandes descontos em jogos PC Steam, Epic, Rockstar e EA em Reais', cta: '🔥 Abrir Instant Gaming no App' },
     { id: 'ggdeals', name: 'GG.deals Brasil (R$)', rgb: '101, 232, 23', desc: 'Melhores promoções PC, histórico de menor preço e comparação em Reais', cta: '🏆 Abrir GG.deals no App' },
     { id: 'steam', name: 'Steam Store', rgb: '56, 189, 248', desc: 'Promoções, lançamentos e sua lista de desejos Steam em R$', cta: '🛒 Abrir Steam no App' },
     { id: 'epic', name: 'Epic Games Store', rgb: '148, 163, 184', desc: 'Jogos grátis semanais, exclusivos e ofertas Epic', cta: '🎁 Abrir Epic no App' },
@@ -3194,16 +3505,28 @@
     state.currentDealBestTab = deal.storeTab || 'steam';
 
     const list = $('#deal-offers-list');
-    list.innerHTML = `<div class="empty-state">Comparando preços em Steam, GOG, Epic, Humble, Fanatical...</div>`;
     $('#deal-modal')?.classList.remove('hidden');
     SFX.drawer();
 
-    const res = await invoke('store:deal-detail', { gameId: deal.gameId, steamAppId: deal.steamAppId || '' });
-    const offers = (res && res.ok && res.offers?.length)
-      ? res.offers
-      : [{ storeName: deal.storeName, storeTab: deal.storeTab, price: deal.salePrice, retailPrice: deal.normalPrice, savingsPct: deal.savingsPct, buyUrl: deal.buyUrl }];
+    let offers = [];
+    if (deal.storeId === 'ig') {
+      offers = [{
+        storeName: 'Instant Gaming (R$)',
+        storeTab: 'instantgaming',
+        price: deal.salePrice,
+        retailPrice: deal.normalPrice,
+        savingsPct: deal.savingsPct,
+        buyUrl: deal.buyUrl
+      }];
+    } else {
+      list.innerHTML = `<div class="empty-state">Comparando preços em Instant Gaming, Steam, GOG, Epic, Humble, Fanatical...</div>`;
+      const res = await invoke('store:deal-detail', { gameId: deal.gameId, steamAppId: deal.steamAppId || '' });
+      offers = (res && res.ok && res.offers?.length)
+        ? res.offers
+        : [{ storeName: deal.storeName, storeTab: deal.storeTab, price: deal.salePrice, retailPrice: deal.normalPrice, savingsPct: deal.savingsPct, buyUrl: deal.buyUrl }];
+      if (res?.bestPrice) $('#deal-modal-best').textContent = res.bestPrice;
+    }
 
-    if (res?.bestPrice) $('#deal-modal-best').textContent = res.bestPrice;
     if (offers[0]) {
       state.currentDealBestUrl = offers[0].buyUrl;
       state.currentDealBestTab = offers[0].storeTab || 'steam';
@@ -3236,16 +3559,96 @@
     $$('.pad-focus').forEach((el) => el.classList.remove('pad-focus'));
   }
 
-  function movePadFocusIn(containerSel, delta) {
-    const items = $$(`${containerSel} .game-card, ${containerSel} .recomp-card button.btn-primary, ${containerSel} .store-card button.btn-primary, ${containerSel} .trophy-game-row, ${containerSel} .quick-tile, ${containerSel} .central-power button, ${containerSel} .toggle-btn`);
-    if (!items.length) return;
-    clearPadFocus();
-    if (state.padFocusIdx < 0) state.padFocusIdx = 0;
-    else state.padFocusIdx = (state.padFocusIdx + delta + items.length) % items.length;
-    const target = items[state.padFocusIdx];
-    target.classList.add('pad-focus');
-    target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    SFX.move();
+  const SPATIAL_SELECTOR = [
+    '.game-card', '.deal-card', '.stream-card button', '.recomp-card button.btn-primary',
+    '.store-card button.btn-primary', '.orbit-shop-btn', '.orbit-sys-card button',
+    '.trophy-game-row', '.quick-tile', '.central-power button', '.toggle-btn',
+    '.la-track-row', '.mm-card', '.mm-hero-card button', '.mm-tab', '.pill',
+    '.btn-primary', '.btn-ghost', '.seg-group button', '.tx-card button'
+  ].join(', ');
+
+  function getVisibleFocusables(containerSel) {
+    const root = document.querySelector(containerSel);
+    if (!root) return [];
+    return Array.from(root.querySelectorAll(SPATIAL_SELECTOR)).filter((el) => {
+      if (el.disabled || el.classList.contains('hidden')) return false;
+      if (el.closest('.hidden')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 4 && r.height > 4;
+    });
+  }
+
+  /**
+   * True 2D Geometric Spatial Navigation Engine (D-pad / Left Stick / Arrow keys)
+   * Moves focus cleanly Up / Down / Left / Right to the visually closest aligned element.
+   */
+  function spatialNavigate(containerSel, dir) {
+    const items = getVisibleFocusables(containerSel);
+    if (!items.length) return false;
+
+    const current = document.querySelector(`${containerSel} .pad-focus`) || items[state.padFocusIdx];
+    if (!current || !items.includes(current)) {
+      clearPadFocus();
+      state.padFocusIdx = 0;
+      items[0].classList.add('pad-focus');
+      items[0].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      SFX.move();
+      return true;
+    }
+
+    const cr = current.getBoundingClientRect();
+    const cx = cr.left + cr.width / 2;
+    const cy = cr.top + cr.height / 2;
+
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const el of items) {
+      if (el === current) continue;
+      const r = el.getBoundingClientRect();
+      const ex = r.left + r.width / 2;
+      const ey = r.top + r.height / 2;
+      const dx = ex - cx;
+      const dy = ey - cy;
+
+      let primary = 0;
+      let secondary = 0;
+      if (dir === 'right') { if (dx <= 6) continue; primary = dx; secondary = Math.abs(dy); }
+      else if (dir === 'left') { if (dx >= -6) continue; primary = -dx; secondary = Math.abs(dy); }
+      else if (dir === 'down') { if (dy <= 6) continue; primary = dy; secondary = Math.abs(dx); }
+      else if (dir === 'up') { if (dy >= -6) continue; primary = -dy; secondary = Math.abs(dx); }
+      else continue;
+
+      const score = primary + secondary * 2.5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    // Wrap cleanly when reaching end of a 1D row/list
+    if (!best && (dir === 'right' || dir === 'down')) {
+      const idx = items.indexOf(current);
+      best = items[(idx + 1) % items.length];
+    } else if (!best && (dir === 'left' || dir === 'up')) {
+      const idx = items.indexOf(current);
+      best = items[(idx - 1 + items.length) % items.length];
+    }
+
+    if (best) {
+      clearPadFocus();
+      state.padFocusIdx = items.indexOf(best);
+      best.classList.add('pad-focus');
+      best.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      SFX.move();
+      return true;
+    }
+    return false;
+  }
+
+  function movePadFocusIn(containerSel, deltaOrDir) {
+    if (typeof deltaOrDir === 'string') return spatialNavigate(containerSel, deltaOrDir);
+    return spatialNavigate(containerSel, deltaOrDir > 0 ? 'right' : 'left');
   }
 
   function activatePadFocus() {
@@ -3372,10 +3775,28 @@
     }
   }
 
-  // Unified Console Navigation (Keyboard + Native XInput)
+  // Unified Console Navigation (Keyboard + Native XInput) — True 2D Spatial + Big Picture Skin Switcher
   function handleNavAction(action) {
+    hideCursorInBigPicture();
+
     if (state.biosOpen) {
       hideBios();
+      return;
+    }
+
+    // Real-Time Gamepad Skin Switcher takes top priority
+    if (bpState.skinSwitcherOpen) {
+      if (action === 'left' || action === 'up') moveSkinSwitcher(-1);
+      else if (action === 'right' || action === 'down') moveSkinSwitcher(1);
+      else if (action === 'confirm') closeSkinSwitcher(true);
+      else if (action === 'cancel' || action === 'back') closeSkinSwitcher(false);
+      return;
+    }
+
+    // Back/Select button opens the Real-Time Skin Switcher from anywhere!
+    if (action === 'back') {
+      if (state.centralOpen) toggleCentral(false);
+      openSkinSwitcher();
       return;
     }
 
@@ -3389,10 +3810,8 @@
         toggleCentral(false);
         clearPadFocus();
         SFX.back();
-      } else if (action === 'right' || action === 'down') {
-        movePadFocusIn('.central-drawer', 1);
-      } else if (action === 'left' || action === 'up') {
-        movePadFocusIn('.central-drawer', -1);
+      } else if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+        spatialNavigate('.central-drawer', action);
       } else if (action === 'confirm') {
         activatePadFocus();
       }
@@ -3401,11 +3820,13 @@
 
     if (action === 'lb') {
       const idx = (TABS.indexOf(state.activeTab) - 1 + TABS.length) % TABS.length;
+      SFX.tab();
       switchTab(TABS[idx]);
       return;
     }
     if (action === 'rb') {
       const idx = (TABS.indexOf(state.activeTab) + 1) % TABS.length;
+      SFX.tab();
       switchTab(TABS[idx]);
       return;
     }
@@ -3427,6 +3848,8 @@
 
     if (!$('#help-modal')?.classList.contains('hidden')) {
       if (action === 'cancel') { closeHelpModal(); SFX.back(); }
+      else if (action === 'up' || action === 'down') spatialNavigate('#help-modal', action);
+      else if (action === 'confirm') activatePadFocus();
       return;
     }
 
@@ -3436,12 +3859,28 @@
         const games = state.prefs.skin === 'orbit' ? getOrbitFilteredGames() : getSkinOrderedGames(filter);
         if (action === 'left') { state.skinIndex = Math.max(0, state.skinIndex - 1); SFX.move(); renderCustomSkinHome(); }
         else if (action === 'right') { state.skinIndex = Math.min(Math.max(0, games.length - 1), state.skinIndex + 1); SFX.move(); renderCustomSkinHome(); }
-        else if (action === 'confirm' && state.selectedGame) launchGame(state.selectedGame);
-        else if (action === 'x' && state.selectedGame) {
-          openDetailsModal(state.selectedGame);
+        else if (action === 'up' || action === 'down') {
+          if (state.prefs.skin === 'sidebar') {
+            state.skinIndex = action === 'up' ? Math.max(0, state.skinIndex - 1) : Math.min(Math.max(0, games.length - 1), state.skinIndex + 1);
+            SFX.move();
+            renderCustomSkinHome();
+          } else {
+            spatialNavigate('#skin-stage', action);
+          }
         }
-        else if (action === 'y') { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); }
-        else if (action === 'cancel') toggleCentral(true);
+        else if (action === 'confirm') {
+          if ($('#skin-stage .pad-focus')) activatePadFocus();
+          else if (state.selectedGame) launchGame(state.selectedGame);
+        }
+        else if (action === 'x' && state.selectedGame) openDetailsModal(state.selectedGame);
+        else if (action === 'y') {
+          if (state.prefs.bigPicture) openSkinSwitcher();
+          else { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); }
+        }
+        else if (action === 'cancel') {
+          if ($('#skin-stage .pad-focus')) { clearPadFocus(); SFX.back(); }
+          else toggleCentral(true);
+        }
         return;
       }
       if (state.homeZone === 'dock') {
@@ -3450,7 +3889,10 @@
         else if (action === 'down' && state.rows.length) setHomeFocus(0, 0);
         else if (action === 'confirm' && state.dockIndex > 0 && state.selectedGame) launchGame(state.selectedGame);
         else if (action === 'x' && state.dockIndex > 0 && state.selectedGame) openDetailsModal(state.selectedGame);
-        else if (action === 'y' && state.dockIndex > 0 && state.selectedGame) toggleFavorite(state.selectedGame);
+        else if (action === 'y') {
+          if (state.prefs.bigPicture) openSkinSwitcher();
+          else if (state.dockIndex > 0 && state.selectedGame) toggleFavorite(state.selectedGame);
+        }
         else if (action === 'cancel') toggleCentral(true);
       } else {
         if (action === 'left') setHomeFocus(state.rowIndex, state.colIndex - 1);
@@ -3468,10 +3910,11 @@
     } else {
       const sel = `#view-${state.activeTab}`;
       if (action === 'x' && state.selectedGame) { openDetailsModal(state.selectedGame); return; }
-      if (action === 'right' || action === 'down') movePadFocusIn(sel, 1);
-      else if (action === 'left' || action === 'up') movePadFocusIn(sel, -1);
-      else if (action === 'confirm') activatePadFocus();
-      else if (action === 'cancel') {
+      if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+        spatialNavigate(sel, action);
+      } else if (action === 'confirm') {
+        activatePadFocus();
+      } else if (action === 'cancel') {
         switchTab('inicio');
         SFX.back();
       }
@@ -3521,6 +3964,11 @@
       toggleMusicPlayerMinimized();
       return;
     }
+    if (e.altKey && e.key === 'Enter') {
+      e.preventDefault();
+      setBigPictureMode(!state.prefs.bigPicture);
+      return;
+    }
     if (e.key === 'F11') {
       e.preventDefault();
       toggleFullscreen();
@@ -3533,6 +3981,7 @@
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (bpState.skinSwitcherOpen) { closeSkinSwitcher(false); return; }
       if (!$('#help-modal').classList.contains('hidden')) { closeHelpModal(); SFX.back(); return; }
       if (!$('#thirdparty-consent-modal').classList.contains('hidden')) { closeConsentModal(); SFX.back(); return; }
       if (!$('#rename-game-modal').classList.contains('hidden')) { closeRenameGameModal(); SFX.back(); return; }
@@ -3752,26 +4201,31 @@
     } else {
       artImg.classList.add('hidden');
       artFb.classList.remove('hidden');
-      const iconMap = { spotify: '🟢', ytmusic: '🔴', browser: '🌐', app: '🎵' };
+      const iconMap = { spotify: '🟢', ytmusic: '🔴', bandcamp: '🟦', qobuz: '💎', local: '🎧', browser: '🌐', app: '🎵' };
       artFb.textContent = iconMap[snap.sourceKind] || '🎵';
     }
 
     const pill = $('#mp-source-pill');
     if (pill) {
-      const multi = (snap.sessionCount || 0) > 1 ? ` (${snap.sessionCount} ↻)` : '';
-      pill.textContent = (snap.hasSession ? (snap.sourceName || 'Áudio PC') : 'Áudio PC') + multi;
+      if (snap.hasSession) {
+        pill.textContent = snap.sourceName || 'Áudio';
+        pill.title = (snap.sessionCount || 0) > 1
+          ? `Fonte ativa: ${snap.sourceName || 'Áudio'} (${snap.sessionCount} apps — clique para alternar)`
+          : `Fonte ativa: ${snap.sourceName || 'Áudio'}`;
+        pill.classList.remove('hidden');
+      } else {
+        pill.classList.add('hidden');
+      }
     }
-
-    $('#mp-quick-apps')?.classList.toggle('hidden', !!snap.hasSession);
 
     const titleEl = $('#mp-title');
     const artistEl = $('#mp-artist');
     if (snap.hasSession) {
-      titleEl.textContent = snap.title || snap.sourceName || 'Reproduzindo';
+      titleEl.textContent = snap.title || 'Reproduzindo';
       artistEl.textContent = snap.artist || snap.album || (snap.isPlaying ? 'Tocando agora · F5/F6/F7' : 'Pausado · F5/F6/F7');
     } else {
-      titleEl.textContent = 'Nenhuma música tocando';
-      artistEl.textContent = 'Spotify, YouTube Music ou navegador · F5 / F6 / F7';
+      titleEl.textContent = 'Sem reprodução';
+      artistEl.textContent = 'F5 · F6 · F7';
     }
 
     const pp = $('#mp-playpause');
@@ -3899,29 +4353,79 @@
     }));
   }
 
+  // ═══════════════════ OFFICIAL BRAND SVG LOGOS & LOGIN STATE FOR STREAMINGS & AUDIO ═══════════════════
+  const SERVICE_LOGOS_SVG = {
+    netflix: `<svg viewBox="0 0 48 48" fill="none"><path d="M13 7h7.2l7.6 22.4V7H35v34h-7.1l-7.7-22.7V41H13V7z" fill="#fff"/><path d="M13 7h7.2L35 41h-7.1L13 7z" fill="#ff2e39" opacity=".38"/></svg>`,
+    disney: `<svg viewBox="0 0 48 48" fill="none"><path d="M9 21c6-8 24-9 30-1" stroke="#7dd3fc" stroke-width="2.4" stroke-linecap="round"/><text x="19" y="34" text-anchor="middle" fill="#fff" font-family="Georgia,serif" font-weight="700" font-size="16">D</text><path d="M33 21v10M28 26h10" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>`,
+    primevideo: `<svg viewBox="0 0 48 48" fill="none"><text x="24" y="24" text-anchor="middle" fill="#fff" font-family="Segoe UI,sans-serif" font-weight="800" font-size="11.5" letter-spacing="-0.4">prime</text><path d="M11 29.5c7.5 5 18.5 5 26 0" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M33.5 27.5l4.2 1.8-2.2 4" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    max: `<svg viewBox="0 0 48 48" fill="none"><text x="24" y="29" text-anchor="middle" fill="#fff" font-family="Segoe UI,sans-serif" font-weight="900" font-size="14.5" letter-spacing="0.4">max</text><circle cx="24" cy="24" r="17" stroke="rgba(255,255,255,0.35)" stroke-width="1.6"/></svg>`,
+    crunchyroll: `<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="14" stroke="#fff" stroke-width="3.2"/><path d="M27.5 16.5a8.5 8.5 0 1 0 6.5 9.8 5 5 0 1 1-6.5-9.8z" fill="#fff"/></svg>`,
+    globoplay: `<svg viewBox="0 0 48 48" fill="none"><rect x="10" y="13" width="28" height="22" rx="7" fill="rgba(255,255,255,0.22)" stroke="#fff" stroke-width="2.4"/><path d="M21 18.5l10 5.5-10 5.5v-11z" fill="#fff"/></svg>`,
+    appletv: `<svg viewBox="0 0 48 48" fill="none"><text x="24" y="29" text-anchor="middle" fill="#fff" font-family="Segoe UI,sans-serif" font-weight="800" font-size="14">tv+</text><rect x="7" y="10" width="34" height="28" rx="8" stroke="rgba(255,255,255,0.4)" stroke-width="1.8"/></svg>`,
+    twitch: `<svg viewBox="0 0 48 48" fill="none"><path d="M12 9l-3 6v20h8v5l5-5h6l10-10V9H12zm22 14l-5 5h-7l-4 4v-4h-5V13h21v10z" fill="#fff"/><rect x="27" y="16" width="2.8" height="7.5" rx="1" fill="#fff"/><rect x="20.5" y="16" width="2.8" height="7.5" rx="1" fill="#fff"/></svg>`,
+    youtube: `<svg viewBox="0 0 48 48" fill="none"><rect x="7" y="13" width="34" height="22" rx="7" fill="#fff" opacity=".18"/><path d="M20 18l11 6-11 6V18z" fill="#fff"/></svg>`,
+    pluto: `<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="14" stroke="#fff" stroke-width="2.4"/><circle cx="19" cy="24" r="3" fill="#fff"/><circle cx="26" cy="24" r="2.2" fill="#fff"/><circle cx="31.5" cy="24" r="1.5" fill="#fff"/></svg>`,
+    spotify: `<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="16" fill="rgba(0,0,0,0.18)"/><path d="M13.5 19.5c7-2.2 15.2-1.8 21.5 1.7" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M15.5 25.5c5.8-1.7 12.6-1.3 17.8 1.5" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/><path d="M17.5 31c4.5-1.2 9.8-0.9 14 1.3" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+    ytmusic: `<svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="15" stroke="#fff" stroke-width="2.4"/><circle cx="24" cy="24" r="10.5" stroke="rgba(255,255,255,0.55)" stroke-width="1.5"/><path d="M21 18.8l9.5 5.2-9.5 5.2V18.8z" fill="#fff"/></svg>`,
+    bandcamp: `<svg viewBox="0 0 48 48" fill="none"><path d="M9 32l9.5-16H39l-9.5 16H9z" fill="#fff"/></svg>`,
+    qobuz: `<svg viewBox="0 0 48 48" fill="none"><circle cx="23.5" cy="23.5" r="12.5" stroke="#fff" stroke-width="3.2"/><circle cx="23.5" cy="23.5" r="4.2" fill="#fff"/><path d="M31 31l7 6.5" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></svg>`
+  };
+
+  function getServiceLogoMarkup(id, fallbackText) {
+    if (SERVICE_LOGOS_SVG[id]) return SERVICE_LOGOS_SVG[id];
+    return `<span>${escapeHtml((fallbackText || id || 'TV').slice(0, 3).toUpperCase())}</span>`;
+  }
+
+  function getServiceLoginsKey() {
+    return `lume_service_logins_v1_${state.activeProfile?.id || 'default'}`;
+  }
+
+  function loadServiceLogins() {
+    try {
+      const obj = JSON.parse(localStorage.getItem(getServiceLoginsKey()) || '{}');
+      return (obj && typeof obj === 'object') ? obj : {};
+    } catch { return {}; }
+  }
+
+  function setServiceLoggedIn(serviceId, loggedIn = true) {
+    if (!serviceId) return;
+    const map = loadServiceLogins();
+    if (map[serviceId] === !!loggedIn) return;
+    map[serviceId] = !!loggedIn;
+    try { localStorage.setItem(getServiceLoginsKey(), JSON.stringify(map)); } catch {}
+    renderStreamingsView();
+    renderAudioServicesGrid();
+  }
+
   function renderStreamingsView() {
     const grid = $('#mm-streamings-grid');
     if (!grid) return;
     const list = loadStreamingServices();
-    grid.innerHTML = list.map((s) => `
-      <div class="stream-card" style="--st-rgb:${escapeHtml(s.rgb || '56, 189, 248')};">
+    const logins = loadServiceLogins();
+    grid.innerHTML = list.map((s) => {
+      const isLogged = !!logins[s.id] || s.id === 'pluto';
+      return `
+      <div class="stream-card ${isLogged ? 'logged' : ''}" style="--st-rgb:${escapeHtml(s.rgb || '56, 189, 248')};">
         <div class="stream-card-head">
           <div class="stream-brand">
-            <div class="stream-logo">${escapeHtml(s.badge || s.name.slice(0, 2).toUpperCase())}</div>
-            <div style="min-width:0;">
-              <strong>${escapeHtml(s.name)}</strong>
+            <div class="stream-logo">${getServiceLogoMarkup(s.id, s.badge || s.name)}</div>
+            <div class="stream-brand-text">
+              <div class="stream-title-line">
+                <strong>${escapeHtml(s.name)}</strong>
+                ${isLogged ? `<span class="stream-conn-dot" title="Sessão conectada">●</span>` : ''}
+              </div>
               <small>${escapeHtml(s.desc || s.url)}</small>
             </div>
           </div>
-          <button class="stream-pin-btn ${s.pinned ? 'pinned' : ''}" data-st-pin="${escapeHtml(s.id)}" title="Fixar acesso rápido no botão 📺 TV do topo">${s.pinned ? '★ Na TV' : '☆ Fixar'}</button>
+          <button class="stream-pin-btn ${s.pinned ? 'pinned' : ''}" data-st-pin="${escapeHtml(s.id)}" title="Fixar acesso rápido no botão 📺 TV do topo">${s.pinned ? '★ TV' : '☆ Fixar'}</button>
         </div>
-        <div class="stream-card-actions">
-          <button class="btn-primary compact" data-st-pip="${escapeHtml(s.id)}">🪟 Abrir em PIP</button>
-          <button class="btn-ghost compact" data-st-win="${escapeHtml(s.id)}">📺 Janela / Login</button>
+        <div class="stream-card-actions ${s.custom ? 'has-del' : ''}">
+          <button class="btn-primary compact stream-act-btn" data-st-pip="${escapeHtml(s.id)}">🪟 PIP</button>
+          <button class="btn-ghost compact stream-act-btn" data-st-win="${escapeHtml(s.id)}">${isLogged ? '📺 Janela' : '🔑 Login'}</button>
           ${s.custom ? `<button class="btn-ghost danger compact" data-st-del="${escapeHtml(s.id)}" title="Remover">✕</button>` : ''}
         </div>
-      </div>
-    `).join('');
+      </div>`;
+    }).join('');
 
     grid.querySelectorAll('[data-st-pip]').forEach((b) => b.addEventListener('click', () => {
       const svc = loadStreamingServices().find((x) => x.id === b.dataset.stPip);
@@ -3953,12 +4457,212 @@
     }));
   }
 
+  // ═══════════════════ AUDIO HUB (SPOTIFY, YT MUSIC, BANDCAMP, QOBUZ, PC MP3 & TRANSPARENT OVERLAY) ═══════════════════
+  const AUDIO_SERVICES = [
+    { id: 'spotify',  name: 'Spotify',       badge: 'SP', rgb: '29, 185, 84',  url: 'https://open.spotify.com/',  desc: 'Playlists, álbuns e podcasts em 2º plano', hasDesktopApp: true },
+    { id: 'ytmusic',  name: 'YouTube Music', badge: 'YM', rgb: '255, 0, 51',   url: 'https://music.youtube.com/', desc: 'Músicas oficiais, mixes, remixes e lives' },
+    { id: 'bandcamp', name: 'Bandcamp',      badge: 'BC', rgb: '29, 160, 195', url: 'https://bandcamp.com/',      desc: 'Trilhas sonoras indie, OSTs de games e lossless' },
+    { id: 'qobuz',    name: 'Qobuz',         badge: 'QB', rgb: '59, 130, 246', url: 'https://play.qobuz.com/',    desc: 'Streaming Hi-Res Audio 24-bit / FLAC sem perdas' }
+  ];
+
+  const audioState = {
+    local: null,
+    search: '',
+    overlay: { enabled: true, visible: false, opacity: 0.62, compact: false, ghost: false }
+  };
+
+  function syncAudioOverlayUi(ov) {
+    if (ov) audioState.overlay = { ...audioState.overlay, ...ov };
+    const st = audioState.overlay;
+
+    // Avoid duplicate player: hide in-WebView HTML player when native always-on-top overlay is visible!
+    $('#lume-music-player')?.classList.toggle('hidden', !!st.visible);
+
+    const btnToggle = $('#btn-ao-toggle');
+    if (btnToggle) {
+      btnToggle.textContent = st.enabled ? '✨ Overlay Sobre Jogos: ON' : '✨ Overlay Sobre Jogos: OFF';
+      btnToggle.classList.toggle('btn-primary', !!st.enabled);
+      btnToggle.classList.toggle('btn-ghost', !st.enabled);
+    }
+
+    const btnRestoreBg = $('#btn-ao-restore-bg');
+    if (btnRestoreBg) {
+      btnRestoreBg.classList.toggle('hidden', !st.bgServiceActive);
+      if (st.bgServiceActive)
+        btnRestoreBg.textContent = `↩ Voltar p/ ${st.bgServiceName || 'Áudio'}`;
+    }
+
+    const opPct = Math.round((st.opacity || 0.68) * 100);
+    const slider = $('#ao-opacity-slider');
+    if (slider) slider.value = String(opPct);
+    const valEl = $('#ao-opacity-val');
+    if (valEl) valEl.textContent = `${opPct}%`;
+
+    const btnCompact = $('#btn-ao-compact');
+    if (btnCompact) {
+      btnCompact.textContent = `📏 Compacto: ${st.compact ? 'ON' : 'OFF'}`;
+      btnCompact.classList.toggle('active', !!st.compact);
+    }
+    const btnGhost = $('#btn-ao-ghost');
+    if (btnGhost) {
+      btnGhost.textContent = `👻 Fantasma: ${st.ghost ? 'ON' : 'OFF'}`;
+      btnGhost.classList.toggle('active', !!st.ghost);
+    }
+  }
+
+  function renderAudioServicesGrid() {
+    const grid = $('#mm-audio-services-grid');
+    if (!grid) return;
+    const logins = loadServiceLogins();
+    grid.innerHTML = AUDIO_SERVICES.map((s) => {
+      const isLogged = !!logins[s.id];
+      return `
+      <div class="stream-card ${isLogged ? 'logged' : ''}" style="--st-rgb:${s.rgb};">
+        <div class="stream-card-head">
+          <div class="stream-brand">
+            <div class="stream-logo">${getServiceLogoMarkup(s.id, s.badge)}</div>
+            <div class="stream-brand-text">
+              <div class="stream-title-line">
+                <strong>${escapeHtml(s.name)}</strong>
+                ${isLogged ? `<span class="stream-conn-dot" title="Sessão conectada">●</span>` : ''}
+              </div>
+              <small>${escapeHtml(s.desc)}</small>
+            </div>
+          </div>
+        </div>
+        <div class="stream-card-actions">
+          <button class="btn-primary compact stream-act-btn" data-as-open="${escapeHtml(s.id)}">${isLogged ? '🎧 Janela' : '🔑 Login / Abrir'}</button>
+          ${s.hasDesktopApp
+            ? `<button class="btn-ghost compact stream-act-btn" data-as-app="${escapeHtml(s.id)}">🚀 App PC</button>`
+            : `<button class="btn-ghost compact stream-act-btn" data-as-pip="${escapeHtml(s.id)}">🪟 PIP</button>`}
+        </div>
+      </div>`;
+    }).join('');
+
+    grid.querySelectorAll('[data-as-open]').forEach((b) => b.addEventListener('click', () => {
+      const svc = AUDIO_SERVICES.find((x) => x.id === b.dataset.asOpen);
+      if (!svc) return;
+      SFX.confirm();
+      invoke('audio:open-service', { service: svc.id, url: svc.url });
+      showToast(`${svc.name} 🎧`, 'Clique em "Tocar em Segundo Plano" na janela para continuar ouvindo enquanto joga!');
+    }));
+    grid.querySelectorAll('[data-as-app]').forEach((b) => b.addEventListener('click', () => {
+      SFX.confirm();
+      invoke('media:open-app', { app: b.dataset.asApp });
+    }));
+    grid.querySelectorAll('[data-as-pip]').forEach((b) => b.addEventListener('click', () => {
+      const svc = AUDIO_SERVICES.find((x) => x.id === b.dataset.asPip);
+      if (!svc) return;
+      SFX.confirm();
+      invoke('pip:open-service', { name: svc.name, url: svc.url });
+    }));
+  }
+
+  function renderLocalAudioView(snap) {
+    if (snap) audioState.local = snap;
+    const data = audioState.local;
+    const foldersEl = $('#la-folders');
+    const tracksEl = $('#la-tracks');
+    const countEl = $('#la-count');
+    if (!tracksEl) return;
+
+    const btnShuffle = $('#btn-la-shuffle');
+    if (btnShuffle && data) {
+      btnShuffle.classList.toggle('active', !!data.shuffle);
+      btnShuffle.textContent = data.shuffle ? '🔀 Aleatório: ON' : '🔀 Aleatório';
+    }
+    const btnRepeat = $('#btn-la-repeat');
+    if (btnRepeat && data) {
+      const map = { off: 'Desligado', all: 'Tudo', one: '1 Faixa' };
+      btnRepeat.textContent = `🔁 Repetir: ${map[data.repeatMode] || 'Tudo'}`;
+      btnRepeat.classList.toggle('active', data.repeatMode !== 'off');
+    }
+
+    if (foldersEl) {
+      const folders = data?.folders || [];
+      foldersEl.innerHTML = folders.length
+        ? folders.map((f) => `
+            <span class="la-folder-chip">
+              📁 ${escapeHtml(f)}
+              <button data-la-rm-folder="${escapeHtml(f)}" title="Remover pasta">✕</button>
+            </span>
+          `).join('')
+        : `<span class="la-folder-empty">Nenhuma pasta adicionada — clique em <strong>+ Pasta de Músicas</strong> ou <strong>+ Arquivos</strong> para tocar seus MP3/FLAC do PC.</span>`;
+
+      foldersEl.querySelectorAll('[data-la-rm-folder]').forEach((b) => b.addEventListener('click', async () => {
+        SFX.back();
+        const r = await invoke('local-audio:remove-folder', { folder: b.dataset.laRmFolder });
+        if (r?.localAudio) renderLocalAudioView(r.localAudio);
+      }));
+    }
+
+    const allTracks = data?.tracks || [];
+    const q = (audioState.search || '').trim().toLowerCase();
+    const filtered = q
+      ? allTracks.filter((t) =>
+          (t.title || '').toLowerCase().includes(q) ||
+          (t.artist || '').toLowerCase().includes(q) ||
+          (t.album || '').toLowerCase().includes(q))
+      : allTracks;
+
+    if (countEl) countEl.textContent = `${filtered.length} música${filtered.length === 1 ? '' : 's'}`;
+
+    if (!filtered.length) {
+      tracksEl.innerHTML = `<div class="la-empty-list">${allTracks.length ? 'Nenhuma música encontrada para esse filtro.' : 'Suas faixas MP3, FLAC, WAV, M4A e OGG aparecerão aqui.'}</div>`;
+      return;
+    }
+
+    const curId = data?.currentTrackId || '';
+    const isPlaying = !!data?.isPlaying;
+    tracksEl.innerHTML = filtered.slice(0, 300).map((t, idx) => {
+      const active = t.id === curId;
+      const durTxt = t.durationSec > 0 ? fmtMediaSec(t.durationSec) : (t.extension || 'MP3');
+      return `
+        <button class="la-track-row ${active ? 'active' : ''} ${active && isPlaying ? 'playing' : ''}" data-la-track="${escapeHtml(t.id)}">
+          <span class="la-tr-num">${active ? (isPlaying ? '⏸' : '▶') : (idx + 1)}</span>
+          <span class="la-tr-main">
+            <strong>${escapeHtml(t.title)}</strong>
+            <small>${escapeHtml([t.artist, t.album].filter(Boolean).join(' · ') || t.extension || 'Áudio Local')}</small>
+          </span>
+          <span class="la-tr-ext">${escapeHtml(t.extension || 'MP3')}</span>
+          <span class="la-tr-dur">${escapeHtml(durTxt)}</span>
+        </button>
+      `;
+    }).join('');
+
+    tracksEl.querySelectorAll('[data-la-track]').forEach((row) => row.addEventListener('click', async () => {
+      const id = row.dataset.laTrack;
+      SFX.confirm();
+      if (id === curId) {
+        const r = await invoke('local-audio:cmd', { action: 'playpause' });
+        if (r?.localAudio) renderLocalAudioView(r.localAudio);
+        if (r?.media) renderMusicPlayer(r.media);
+      } else {
+        const r = await invoke('local-audio:play', { id });
+        if (r?.localAudio) renderLocalAudioView(r.localAudio);
+        if (r?.media) renderMusicPlayer(r.media);
+      }
+    }));
+  }
+
+  async function renderAudioTabView() {
+    renderAudioServicesGrid();
+    syncAudioOverlayUi();
+    if (!audioState.local) {
+      const r = await invoke('local-audio:state');
+      if (r?.localAudio) audioState.local = r.localAudio;
+    }
+    renderLocalAudioView();
+  }
+
   // ═══════════════════ MULTIMÍDIA & IPTV CONTROLLER (XTREAM + M3U8 + PIP) ═══════════════════
   const mmState = {
     overview: null,
+    loadingList: false,
     proxyBase: '',
     subTab: 'streamings',
     category: 'all',
+    catSearch: '',
     search: '',
     iptvFormType: 'xtream',
     hlsInstance: null,
@@ -3971,16 +4675,40 @@
   };
 
   async function loadMultimediaOverview(autoConnect = false) {
+    renderMultimediaView();
+    if (!mmState.scannedLogins) {
+      mmState.scannedLogins = true;
+      invoke('streaming:scan-logins').then((sr) => {
+        const logins = sr?.logins;
+        if (!logins || typeof logins !== 'object') return;
+        const map = loadServiceLogins();
+        let changed = false;
+        Object.keys(logins).forEach((k) => {
+          if (logins[k] && !map[k]) { map[k] = true; changed = true; }
+        });
+        if (changed) {
+          try { localStorage.setItem(getServiceLoginsKey(), JSON.stringify(map)); } catch {}
+          renderStreamingsView();
+          renderAudioServicesGrid();
+        }
+      }).catch(() => {});
+    }
     const res = await invoke('iptv:overview');
     if (res && res.streamProxyBase) mmState.proxyBase = res.streamProxyBase.replace(/\/+$/, '');
     if (res && res.ok && res.overview) {
       mmState.overview = res.overview;
-      if (autoConnect && res.overview.sources?.length && !res.overview.loaded) {
-        showToast('IPTV', 'Carregando canais, filmes e séries...');
-        const lr = await invoke('iptv:load', { sourceId: res.overview.activeSourceId });
-        if (lr && lr.overview) mmState.overview = lr.overview;
-      }
       renderMultimediaView();
+      if (autoConnect && res.overview.sources?.length && !res.overview.loaded && !mmState.loadingList) {
+        mmState.loadingList = true;
+        renderMultimediaView();
+        invoke('iptv:load', { sourceId: res.overview.activeSourceId }).then((lr) => {
+          mmState.loadingList = false;
+          if (lr && lr.overview) {
+            mmState.overview = lr.overview;
+            if (state.activeTab === 'multimidia') renderMultimediaView();
+          }
+        }).catch(() => { mmState.loadingList = false; renderMultimediaView(); });
+      }
     }
   }
 
@@ -3995,24 +4723,59 @@
     }
 
     const hasSearch = !!(mmState.search && mmState.search.trim());
-    if (mmState.subTab === 'inicio') mmState.subTab = 'streamings';
+    if (mmState.subTab === 'inicio') mmState.subTab = 'iptv';
 
-    if (mmState.subTab === 'streamings' && !hasSearch) {
+    const hideAll = () => {
       $('#mm-empty')?.classList.add('hidden');
+      $('#mm-loading')?.classList.add('hidden');
       $('#mm-home-view')?.classList.add('hidden');
       $('#mm-browse-view')?.classList.add('hidden');
+      $('#mm-mylist-view')?.classList.add('hidden');
+      $('#mm-streamings-view')?.classList.add('hidden');
+      $('#mm-audio-view')?.classList.add('hidden');
+    };
+
+    if (mmState.subTab === 'streamings' && !hasSearch) {
+      hideAll();
       $('#mm-streamings-view')?.classList.remove('hidden');
       renderStreamingsView();
       return;
     }
 
-    $('#mm-streamings-view')?.classList.add('hidden');
-    $('#mm-home-view')?.classList.add('hidden');
+    if (mmState.subTab === 'audio' && !hasSearch) {
+      hideAll();
+      $('#mm-audio-view')?.classList.remove('hidden');
+      renderAudioTabView();
+      return;
+    }
+
+    hideAll();
+    const hasSources = !!(ov?.sources?.length);
     const hasData = ov && ((ov.counts?.live || 0) + (ov.counts?.movies || 0) + (ov.counts?.series || 0) > 0);
-    $('#mm-empty')?.classList.toggle('hidden', !!hasData);
+
+    if (!hasData && (mmState.loadingList || (hasSources && !ov?.loaded))) {
+      $('#mm-loading')?.classList.remove('hidden');
+      const activeSrc = (ov?.sources || []).find((s) => s.id === ov?.activeSourceId);
+      if ($('#mm-loading-sub') && activeSrc)
+        $('#mm-loading-sub').textContent = `Carregando automaticamente "${activeSrc.name}" (${activeSrc.type.toUpperCase()})...`;
+      if (!mmState.loadingList && hasSources) loadMultimediaOverview(true);
+      return;
+    }
 
     if (!hasData) {
-      $('#mm-browse-view')?.classList.add('hidden');
+      $('#mm-empty')?.classList.remove('hidden');
+      return;
+    }
+
+    if (mmState.subTab === 'iptv' && !hasSearch) {
+      $('#mm-home-view')?.classList.remove('hidden');
+      renderMultimediaHome(ov);
+      return;
+    }
+
+    if (mmState.subTab === 'mylist' && !hasSearch) {
+      $('#mm-mylist-view')?.classList.remove('hidden');
+      renderMultimediaMyList(ov);
       return;
     }
 
@@ -4140,49 +4903,211 @@
     liveRow.querySelectorAll('[data-lv-pip]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(lives[Number(b.dataset.lvPip)], true); }));
   }
 
+  function renderMultimediaMyList(ov) {
+    const box = $('#mm-mylist-view');
+    if (!box) return;
+    const grp = ov?.myListGrouped || { live: [], movie: [], series: [] };
+    const sections = [
+      { key: 'live',   title: '📡 Ao vivo', items: grp.live || [] },
+      { key: 'movie',  title: '🎬 Filmes',  items: grp.movie || [] },
+      { key: 'series', title: '📺 Séries',  items: grp.series || [] }
+    ];
+    const total = sections.reduce((acc, s) => acc + s.items.length, 0);
+
+    if (!total) {
+      box.innerHTML = `<div class="mm-empty"><h2>🔖 Sua Minha Lista está vazia</h2><p>Clique na estrela <strong>★</strong> em qualquer canal <strong>Ao vivo</strong>, <strong>Filme</strong> ou <strong>Série</strong> para salvá-lo nos seus favoritos!</p></div>`;
+      return;
+    }
+
+    box.innerHTML = sections.map((sec) => {
+      if (!sec.items.length) return '';
+      const isLive = sec.key === 'live';
+      return `
+        <section class="mm-section">
+          <div class="mm-sec-head">
+            <h3>${sec.title}</h3>
+            <span class="meta-chip">${sec.items.length} favorito${sec.items.length === 1 ? '' : 's'}</span>
+          </div>
+          <div class="${isLive ? 'iptv-live-list' : 'mm-browse-grid'}">
+            ${sec.items.map((item, idx) => isLive ? `
+              <div class="iptv-live-row" data-ml-sec="${sec.key}" data-ml-idx="${idx}">
+                <div class="iptv-live-logo">
+                  ${item.posterUrl ? `<img src="${escapeHtml(item.posterUrl)}" alt="" loading="lazy" />` : `<span>${escapeHtml((item.title || 'TV').slice(0, 3).toUpperCase())}</span>`}
+                </div>
+                <div class="iptv-live-info">
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <small>${escapeHtml(item.category || 'Ao vivo')}</small>
+                </div>
+                <div class="iptv-live-acts">
+                  <button class="iptv-star-btn saved" data-ml-fav="${escapeHtml(item.id)}" title="Remover dos favoritos">★</button>
+                  <button class="btn-ghost compact" data-ml-pip-sec="${sec.key}" data-ml-pip-idx="${idx}" title="Abrir em PIP">🪟 PIP</button>
+                  <button class="btn-primary compact" data-ml-play-sec="${sec.key}" data-ml-play-idx="${idx}">▶ Assistir</button>
+                </div>
+              </div>
+            ` : `
+              <div class="mm-poster-card" style="width:100%;" data-ml-sec="${sec.key}" data-ml-idx="${idx}">
+                <div class="mm-poster-box" style="width:100%;height:232px;">
+                  ${item.posterUrl
+                    ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+                    : `<div style="padding:14px;font-weight:800;display:flex;align-items:center;justify-content:center;height:100%;text-align:center;">${escapeHtml(item.title)}</div>`}
+                  <div class="mm-poster-actions">
+                    <button class="mm-icon-round" data-ml-pip-sec="${sec.key}" data-ml-pip-idx="${idx}" title="Abrir em PIP">🪟</button>
+                    <button class="mm-icon-round saved" data-ml-fav="${escapeHtml(item.id)}" title="Remover dos favoritos">★</button>
+                  </div>
+                </div>
+                <div class="mm-poster-title">${escapeHtml(item.title)}</div>
+                <div class="mm-poster-meta"><span>${escapeHtml(item.category || '')}</span>${item.rating ? `<span style="color:#fbbf24;">★ ${escapeHtml(item.rating)}</span>` : ''}</div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      `;
+    }).join('');
+
+    const findItem = (secKey, idx) => (grp[secKey] || [])[Number(idx)];
+    box.querySelectorAll('[data-ml-sec]').forEach((el) => el.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      openMediaItem(findItem(el.dataset.mlSec, el.dataset.mlIdx), false);
+    }));
+    box.querySelectorAll('[data-ml-play-sec]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMediaItem(findItem(b.dataset.mlPlaySec, b.dataset.mlPlayIdx), false);
+    }));
+    box.querySelectorAll('[data-ml-pip-sec]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMediaItem(findItem(b.dataset.mlPipSec, b.dataset.mlPipIdx), true);
+    }));
+    box.querySelectorAll('[data-ml-fav]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleIptvMyList(b.dataset.mlFav);
+    }));
+  }
+
   async function renderMultimediaBrowse() {
     const ov = mmState.overview;
-    const kind = (mmState.subTab === 'inicio' || mmState.subTab === 'streamings') ? 'all' : mmState.subTab;
-    const catBox = $('#mm-cat-pills');
-    const cats = kind === 'live' ? (ov?.categories?.live || [])
-               : kind === 'movie' ? (ov?.categories?.movie || [])
-               : kind === 'series' ? (ov?.categories?.series || []) : [];
+    const kind = (mmState.subTab === 'iptv' || mmState.subTab === 'streamings' || mmState.subTab === 'audio') ? 'all' : mmState.subTab;
+    const rawCats = kind === 'live' ? (ov?.categories?.live || [])
+                  : kind === 'movie' ? (ov?.categories?.movie || [])
+                  : kind === 'series' ? (ov?.categories?.series || []) : [];
 
-    if (cats.length) {
-      catBox.innerHTML = `<button class="pill ${mmState.category === 'all' ? 'active' : ''}" data-mm-cat="all">Todas</button>` +
-        cats.slice(0, 30).map((c) => `<button class="pill ${mmState.category === c ? 'active' : ''}" data-mm-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('');
-      catBox.querySelectorAll('[data-mm-cat]').forEach((b) => b.addEventListener('click', () => {
+    // Normalize both {name, count} and plain string formats
+    const allCats = rawCats.map((c) => typeof c === 'string' ? { name: c, count: '' } : c);
+    const catFilter = (mmState.catSearch || '').trim().toLowerCase();
+    const visibleCats = catFilter ? allCats.filter((c) => (c.name || '').toLowerCase().includes(catFilter)) : allCats;
+
+    const totalKindCount = kind === 'live' ? (ov?.counts?.live || 0)
+                         : kind === 'movie' ? (ov?.counts?.movies || 0)
+                         : kind === 'series' ? (ov?.counts?.series || 0)
+                         : ((ov?.counts?.live || 0) + (ov?.counts?.movies || 0) + (ov?.counts?.series || 0));
+    const favCount = kind === 'live' ? (ov?.favCounts?.live || 0)
+                   : kind === 'movie' ? (ov?.favCounts?.movie || 0)
+                   : kind === 'series' ? (ov?.favCounts?.series || 0) : 0;
+    const recCount = kind === 'live' ? (ov?.recentCounts?.live || 0)
+                   : kind === 'movie' ? (ov?.recentCounts?.movie || 0)
+                   : kind === 'series' ? (ov?.recentCounts?.series || 0) : 0;
+    const allLabel = kind === 'live' ? 'Todos os canais' : (kind === 'movie' ? 'Todos os filmes' : (kind === 'series' ? 'Todas as séries' : 'Todos os títulos'));
+
+    if ($('#mm-cat-total-badge')) $('#mm-cat-total-badge').textContent = `${allCats.length}`;
+
+    const scBox = $('#mm-cat-shortcuts');
+    if (scBox) {
+      scBox.innerHTML = `
+        <button class="iptv-cat-btn ${mmState.category === '__favorites__' ? 'active' : ''}" data-mm-cat="__favorites__">
+          <span>★ Favoritos</span><strong>${favCount}</strong>
+        </button>
+        <button class="iptv-cat-btn ${mmState.category === '__recent__' ? 'active' : ''}" data-mm-cat="__recent__">
+          <span>🕒 Recentes</span><strong>${recCount}</strong>
+        </button>
+        <button class="iptv-cat-btn ${mmState.category === 'all' ? 'active' : ''}" data-mm-cat="all">
+          <span>⊞ ${allLabel}</span><strong>${totalKindCount}</strong>
+        </button>
+      `;
+      scBox.querySelectorAll('[data-mm-cat]').forEach((b) => b.addEventListener('click', () => {
         mmState.category = b.dataset.mmCat;
         SFX.move();
         renderMultimediaBrowse();
       }));
-    } else {
-      catBox.innerHTML = '';
     }
 
-    const res = await invoke('iptv:query', { kind, category: mmState.category, search: mmState.search, limit: 120 });
+    const vertBox = $('#mm-cat-vertical');
+    if (vertBox) {
+      vertBox.innerHTML = visibleCats.length
+        ? visibleCats.map((c) => `
+            <button class="iptv-cat-btn ${mmState.category === c.name ? 'active' : ''}" data-mm-cat="${escapeHtml(c.name)}">
+              <span>${escapeHtml(c.name)}</span>
+              <strong>${c.count}</strong>
+            </button>
+          `).join('')
+        : `<div class="la-folder-empty" style="padding:10px;">Nenhuma categoria encontrada.</div>`;
+
+      vertBox.querySelectorAll('[data-mm-cat]').forEach((b) => b.addEventListener('click', () => {
+        mmState.category = b.dataset.mmCat;
+        SFX.move();
+        renderMultimediaBrowse();
+      }));
+    }
+
+    const titleTxt = mmState.category === '__favorites__' ? `★ Favoritos (${kind === 'live' ? 'Ao vivo' : kind === 'movie' ? 'Filmes' : 'Séries'})`
+                   : mmState.category === '__recent__' ? '🕒 Assistidos Recentemente'
+                   : mmState.category === 'all' ? allLabel : mmState.category;
+    if ($('#mm-browse-title')) $('#mm-browse-title').textContent = titleTxt;
+
+    const res = await invoke('iptv:query', { kind, category: mmState.category, search: mmState.search, limit: 250 });
     const items = res?.items || [];
     const mySet = new Set(ov?.myListIds || []);
     const grid = $('#mm-browse-grid');
+    if ($('#mm-browse-count')) $('#mm-browse-count').textContent = `${items.length} exibidos`;
 
     if (!items.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum título encontrado neste filtro.</div>`;
+      grid.className = 'mm-browse-grid';
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum título encontrado nesta divisão.</div>`;
       return;
     }
 
+    // Media 1 style list rows for Live TV channels; rich Poster Grid for Movies & Series!
+    if (kind === 'live') {
+      grid.className = 'iptv-live-list';
+      grid.innerHTML = items.map((item, idx) => `
+        <div class="iptv-live-row" data-br-idx="${idx}">
+          <div class="iptv-live-logo">
+            ${item.posterUrl ? `<img src="${escapeHtml(item.posterUrl)}" alt="" loading="lazy" />` : `<span>${escapeHtml((item.title || 'TV').slice(0, 3).toUpperCase())}</span>`}
+          </div>
+          <div class="iptv-live-info">
+            <strong>${escapeHtml(item.title)}</strong>
+            <small>${escapeHtml(item.category || 'Ao vivo')}</small>
+          </div>
+          <div class="iptv-live-acts">
+            <button class="iptv-star-btn ${mySet.has(item.id) ? 'saved' : ''}" data-br-save="${idx}" title="${mySet.has(item.id) ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}">${mySet.has(item.id) ? '★' : '☆'}</button>
+            <button class="btn-ghost compact" data-br-pip="${idx}" title="Abrir em PIP por cima dos jogos">🪟 PIP</button>
+            <button class="btn-primary compact" data-br-play="${idx}">▶ Assistir</button>
+          </div>
+        </div>
+      `).join('');
+
+      grid.querySelectorAll('.iptv-live-row').forEach((el) => el.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        openMediaItem(items[Number(el.dataset.brIdx)], false);
+      }));
+      grid.querySelectorAll('[data-br-play]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(items[Number(b.dataset.brPlay)], false); }));
+      grid.querySelectorAll('[data-br-pip]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(items[Number(b.dataset.brPip)], true); }));
+      grid.querySelectorAll('[data-br-save]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleIptvMyList(items[Number(b.dataset.brSave)].id); }));
+      return;
+    }
+
+    grid.className = 'mm-browse-grid';
     grid.innerHTML = items.map((item, idx) => `
       <div class="mm-poster-card" style="width:100%;" data-br-idx="${idx}">
-        <div class="mm-poster-box" style="width:100%;height:${item.kind === 'live' ? '130px' : '232px'};">
+        <div class="mm-poster-box" style="width:100%;height:232px;">
           ${item.posterUrl
-            ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" style="${item.kind === 'live' ? 'object-fit:contain;padding:12px;' : ''}" loading="lazy" />`
+            ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />`
             : `<div style="padding:14px;font-weight:800;display:flex;align-items:center;justify-content:center;height:100%;text-align:center;">${escapeHtml(item.title)}</div>`}
           <div class="mm-poster-actions">
             <button class="mm-icon-round" data-br-pip="${idx}" title="Abrir em PIP">🪟</button>
-            <button class="mm-icon-round ${mySet.has(item.id) ? 'saved' : ''}" data-br-save="${idx}" title="Minha lista">🔖</button>
+            <button class="mm-icon-round ${mySet.has(item.id) ? 'saved' : ''}" data-br-save="${idx}" title="Favorito">${mySet.has(item.id) ? '★' : '☆'}</button>
           </div>
         </div>
         <div class="mm-poster-title">${escapeHtml(item.title)}</div>
-        <div class="mm-poster-meta"><span>${escapeHtml(item.category || '')}</span>${item.rating ? `<span style="color:#fbbf24;">★ ${escapeHtml(item.rating)}</span>` : ''}</div>
+        <div class="mm-poster-meta"><span>${escapeHtml(item.seasonCount > 0 ? `${item.seasonCount} temp · ${item.episodeCount} ep` : (item.category || ''))}</span>${item.rating ? `<span style="color:#fbbf24;">★ ${escapeHtml(item.rating)}</span>` : ''}</div>
       </div>
     `).join('');
 
@@ -4269,28 +5194,87 @@
 
   async function openIptvSeriesModal(seriesItem) {
     $('#ser-modal-title').textContent = seriesItem.title;
-    $('#ser-modal-plot').textContent = seriesItem.plot || 'Carregando temporadas e episódios...';
+    $('#ser-modal-plot').textContent = seriesItem.plot || '';
+    if ($('#ser-modal-meta')) {
+      const parts = [];
+      if (seriesItem.year) parts.push(seriesItem.year);
+      if (seriesItem.seasonCount > 0) parts.push(`${seriesItem.seasonCount} temporada${seriesItem.seasonCount === 1 ? '' : 's'}`);
+      if (seriesItem.category) parts.push(seriesItem.category);
+      if (seriesItem.rating) parts.push(`★ ${seriesItem.rating}`);
+      $('#ser-modal-meta').textContent = parts.join(' · ');
+    }
+    const updateSerFavBtn = () => {
+      const favBtn = $('#btn-ser-fav');
+      if (!favBtn) return;
+      const saved = (mmState.overview?.myListIds || []).includes(seriesItem.id);
+      favBtn.textContent = saved ? '★ Nos Favoritos' : '☆ Favorito';
+      favBtn.classList.toggle('active', saved);
+    };
+    updateSerFavBtn();
+    const favBtn = $('#btn-ser-fav');
+    if (favBtn) {
+      favBtn.onclick = async () => {
+        await toggleIptvMyList(seriesItem.id);
+        updateSerFavBtn();
+      };
+    }
+
     $('#ser-seasons-bar').innerHTML = '';
-    $('#ser-episodes-list').innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Carregando episódios...</div>`;
+    $('#ser-episodes-list').innerHTML = `<div class="empty-state">Carregando temporadas e episódios...</div>`;
     $('#iptv-series-modal')?.classList.remove('hidden');
     SFX.drawer();
 
     const res = await invoke('iptv:series-info', { streamId: seriesItem.streamId });
     if (!res?.ok || !(res.episodes || []).length) {
-      $('#ser-episodes-list').innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Nenhum episódio encontrado.')}</div>`;
+      $('#ser-episodes-list').innerHTML = `<div class="empty-state">${escapeHtml(res?.error || 'Nenhum episódio encontrado.')}</div>`;
       return;
     }
 
     if (res.plot) $('#ser-modal-plot').textContent = res.plot;
     mmState.seriesData = { item: seriesItem, episodes: res.episodes };
     const seasons = [...new Set(res.episodes.map((e) => e.season))].sort((a, b) => a - b);
+
+    if ($('#ser-modal-meta')) {
+      const parts = [];
+      if (seriesItem.year) parts.push(seriesItem.year);
+      parts.push(`${seasons.length} temporada${seasons.length === 1 ? '' : 's'}`);
+      if (seriesItem.category) parts.push(seriesItem.category);
+      if (seriesItem.rating) parts.push(`★ ${seriesItem.rating}`);
+      $('#ser-modal-meta').textContent = parts.join(' · ');
+    }
+    if ($('#ser-ep-total-badge')) {
+      $('#ser-ep-total-badge').textContent = `${res.episodes.length} episódio${res.episodes.length === 1 ? '' : 's'}`;
+    }
+
+    // Green Play button starts/resumes last watched episode or T1:E1!
+    const playFirstBtn = $('#btn-ser-play-first');
+    if (playFirstBtn) {
+      const contMatch = (mmState.overview?.continueWatching || []).find((c) => res.episodes.some((ep) => ep.id === c.itemId));
+      playFirstBtn.textContent = contMatch ? `▶ Continuar (${contMatch.subTitle || 'Episódio'})` : '▶ Assistir';
+      playFirstBtn.onclick = () => {
+        $('#iptv-series-modal')?.classList.add('hidden');
+        if (contMatch) {
+          openIptvPlayer({
+            id: contMatch.itemId, title: contMatch.title, subTitle: contMatch.subTitle,
+            kind: 'series', posterUrl: contMatch.posterUrl, streamUrl: contMatch.streamUrl
+          }, contMatch.positionSec || 0);
+        } else {
+          const ep = res.episodes[0];
+          openIptvPlayer({
+            id: ep.id, title: `${seriesItem.title} · T${ep.season}:E${ep.episodeNum}`, subTitle: `T${ep.season}:E${ep.episodeNum}`,
+            kind: 'series', posterUrl: ep.thumbUrl || seriesItem.posterUrl, streamUrl: ep.streamUrl
+          }, 0);
+        }
+      };
+    }
+
     mmState.activeSeason = seasons[0] || 1;
     renderSeriesEpisodes(seasons);
   }
 
   function renderSeriesEpisodes(seasons) {
     const sBar = $('#ser-seasons-bar');
-    sBar.innerHTML = seasons.map((s) => `<button class="pill ${mmState.activeSeason === s ? 'active' : ''}" data-sea="${s}">Temporada ${s}</button>`).join('');
+    sBar.innerHTML = seasons.map((s) => `<button class="ser-season-pill ${mmState.activeSeason === s ? 'active' : ''}" data-sea="${s}">T${s}</button>`).join('');
     sBar.querySelectorAll('[data-sea]').forEach((b) => b.addEventListener('click', () => {
       mmState.activeSeason = Number(b.dataset.sea);
       SFX.move();
@@ -4301,29 +5285,46 @@
     const parent = mmState.seriesData.item;
     const list = $('#ser-episodes-list');
     list.innerHTML = eps.map((ep, i) => `
-      <div class="ser-ep-card">
-        <strong>T${ep.season}:E${ep.episodeNum} — ${escapeHtml(ep.title)}</strong>
-        <small style="color:var(--muted);">${escapeHtml(ep.duration || 'Episódio')}</small>
-        <div style="display:flex;gap:8px;margin-top:auto;">
+      <div class="ser-ep-row" data-ep-row="${i}">
+        <div class="ser-ep-thumb">
+          ${ep.thumbUrl || parent.posterUrl ? `<img src="${escapeHtml(ep.thumbUrl || parent.posterUrl)}" alt="" loading="lazy" />` : `<span>T${ep.season}:E${ep.episodeNum}</span>`}
+          <span class="ser-ep-play-ico">▶</span>
+        </div>
+        <div class="ser-ep-info">
+          <strong>${ep.episodeNum || (i + 1)}. ${escapeHtml(ep.title)}</strong>
+          <small>Temporada ${ep.season} · Episódio ${ep.episodeNum || (i + 1)}${ep.duration ? ` · ${escapeHtml(ep.duration)}` : ''}</small>
+        </div>
+        <div class="ser-ep-acts">
+          <button class="btn-ghost compact" data-ep-pip="${i}" title="Assistir episódio em PIP">🪟 PIP</button>
           <button class="btn-primary compact" data-ep-play="${i}">▶ Assistir</button>
-          <button class="btn-ghost compact" data-ep-pip="${i}">🪟 PIP</button>
         </div>
       </div>
     `).join('');
 
-    list.querySelectorAll('[data-ep-play]').forEach((b) => b.addEventListener('click', () => {
-      const ep = eps[Number(b.dataset.epPlay)];
+    list.querySelectorAll('.ser-ep-row').forEach((row) => row.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      const ep = eps[Number(row.dataset.epRow)];
       $('#iptv-series-modal')?.classList.add('hidden');
       openIptvPlayer({
-        id: ep.id, title: `${parent.title} · T${ep.season}:E${ep.episodeNum}`, subTitle: ep.title,
+        id: ep.id, title: `${parent.title} · T${ep.season}:E${ep.episodeNum}`, subTitle: `T${ep.season}:E${ep.episodeNum}`,
         kind: 'series', posterUrl: ep.thumbUrl || parent.posterUrl, streamUrl: ep.streamUrl
       }, 0);
     }));
-    list.querySelectorAll('[data-ep-pip]').forEach((b) => b.addEventListener('click', () => {
+    list.querySelectorAll('[data-ep-play]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ep = eps[Number(b.dataset.epPlay)];
+      $('#iptv-series-modal')?.classList.add('hidden');
+      openIptvPlayer({
+        id: ep.id, title: `${parent.title} · T${ep.season}:E${ep.episodeNum}`, subTitle: `T${ep.season}:E${ep.episodeNum}`,
+        kind: 'series', posterUrl: ep.thumbUrl || parent.posterUrl, streamUrl: ep.streamUrl
+      }, 0);
+    }));
+    list.querySelectorAll('[data-ep-pip]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
       const ep = eps[Number(b.dataset.epPip)];
       $('#iptv-series-modal')?.classList.add('hidden');
       invoke('pip:open-stream', {
-        id: ep.id, title: `${parent.title} T${ep.season}E${ep.episodeNum}`, kind: 'series',
+        id: ep.id, title: `${parent.title} T${ep.season}:E${ep.episodeNum}`, kind: 'series',
         poster: ep.thumbUrl || parent.posterUrl || '', url: ep.streamUrl, pos: 0
       });
       showToast('Episódio em PIP 🪟', `${parent.title} T${ep.season}:E${ep.episodeNum}`);
@@ -4468,6 +5469,21 @@
   }
 
   function closeIptvPlayer() {
+    // Save exact resume position immediately on close so "Continuar assistindo" always picks up where you left off!
+    const v = $('#iptv-video');
+    const cur = mmState.currentStream;
+    if (v && cur && cur.streamUrl && v.currentTime > 3) {
+      invoke('iptv:save-progress', {
+        itemId: cur.id, title: cur.title, subTitle: cur.subTitle || '', kind: cur.kind,
+        posterUrl: cur.posterUrl || cur.backdropUrl || '', streamUrl: cur.streamUrl,
+        positionSec: v.currentTime || 0, durationSec: isFinite(v.duration) ? v.duration : 0
+      }).then((r) => {
+        if (r?.overview) {
+          mmState.overview = r.overview;
+          if (state.activeTab === 'multimidia' && mmState.subTab === 'iptv') renderMultimediaHome(r.overview);
+        }
+      });
+    }
     clearInterval(mmState.progressTimer);
     mmState.progressTimer = null;
     if (mmState.hlsInstance) { try { mmState.hlsInstance.destroy(); } catch {} mmState.hlsInstance = null; }
@@ -4485,8 +5501,44 @@
   onEvent('hotkey:player', () => toggleMusicPlayerMinimized());
   onEvent('hotkey:media', (d) => d?.action && triggerMediaHotkey(d.action, true));
   onEvent('media:update', (snap) => renderMusicPlayer(snap));
+  onEvent('local-audio:update', (snap) => renderLocalAudioView(snap));
+  onEvent('audio-overlay:state', (ov) => syncAudioOverlayUi(ov));
+  onEvent('streaming:login-status', (ev) => {
+    if (ev?.serviceId && ev.loggedIn) setServiceLoggedIn(ev.serviceId, true);
+  });
+  onEvent('streaming:logins-batch', (ev) => {
+    const logins = ev?.logins;
+    if (!logins || typeof logins !== 'object') return;
+    const map = loadServiceLogins();
+    let changed = false;
+    Object.keys(logins).forEach((k) => {
+      if (logins[k] && !map[k]) { map[k] = true; changed = true; }
+    });
+    if (changed) {
+      try { localStorage.setItem(getServiceLoginsKey(), JSON.stringify(map)); } catch {}
+      renderStreamingsView();
+      renderAudioServicesGrid();
+    }
+  });
+  onEvent('home:featured-ready', (feat) => {
+    if (feat?.gameId) {
+      state.featuredPick = feat;
+      renderFeaturedWidget();
+    }
+  });
+  onEvent('iptv:ready', (ov) => {
+    if (ov) {
+      mmState.overview = ov;
+      mmState.loadingList = false;
+      if (state.activeTab === 'multimidia') renderMultimediaView();
+    }
+  });
   onEvent('gamepad:action', (d) => d?.action && handleNavAction(d.action));
-  onEvent('gamepad:guide', () => toggleCentral());
+  onEvent('gamepad:guide', () => {
+    if (bpState.skinSwitcherOpen) { closeSkinSwitcher(false); return; }
+    toggleCentral();
+  });
+  onEvent('hotkey:bigpicture', () => setBigPictureMode(!state.prefs.bigPicture));
   onEvent('gamepad:connection', (d) => {
     renderGamepadStatus(!!d?.connected, d?.slot, d?.battery);
     showToast(d?.connected ? 'Controle conectado' : 'Controle desconectado', d?.connected ? 'XInput direto ativo (incluindo Guide).' : 'Navegação via teclado/mouse.');
@@ -4700,11 +5752,18 @@
     `,
     multimidia: `
       <div class="help-block">
-        <h4>📺 Streamings Oficiais, IPTV &amp; PIP Sem Bordas</h4>
+        <h4>📺 Streamings Oficiais, IPTV &amp; PIP Sempre por Cima dos Jogos</h4>
         <ul>
-          <li>Abra <strong>Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube e Pluto TV</strong> em modo <strong>PIP Borda Infinita</strong> por cima dos jogos (controles aparecem ao passar o mouse).</li>
-          <li>O volume do PIP e do Player de Música são <strong>independentes do volume do Windows</strong>, sem alterar o som do jogo.</li>
+          <li>Abra <strong>Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube e Pluto TV</strong> em modo <strong>PIP Borda Infinita</strong> — agora com <strong>📌 Sempre no Topo</strong> reforçado continuamente por cima de jogos em tela sem bordas/janela e <strong>👻 Modo Fantasma</strong> (<code>Ctrl+Shift+P</code>) para cliques passarem direto para o jogo!</li>
+          <li>O volume do PIP e do Player de Áudio são <strong>independentes do volume do Windows</strong>, sem alterar o som do jogo.</li>
           <li>Adicione listas <strong>Xtream Codes</strong> ou <strong>M3U8</strong> em <strong>⚙ Listas IPTV</strong> para assistir TV ao vivo, filmes e séries.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🎵 Nova Aba Áudio &amp; Player Flutuante Transparente</h4>
+        <ul>
+          <li>Integre <strong>Spotify, YouTube Music, Bandcamp, Qobuz</strong> (tocando em segundo plano com login salvo) e suas <strong>pastas de MP3/FLAC/WAV do PC</strong> no player local nativo.</li>
+          <li>O <strong>Player Flutuante Transparente</strong> fica sempre sobreposto nos jogos sem roubar o foco, com transparência ajustável (30%–95%), modo compacto de 1 linha e <code>Ctrl+Shift+F10</code> para mostrar/ocultar durante a partida.</li>
         </ul>
       </div>
     `,
@@ -5047,6 +6106,57 @@
     if (!r?.ok && r?.message) showToast('HandBrake', r.message);
   }
 
+  function renderBroadcastRecommendation(rec, ov) {
+    const chipsEl = $('#bc-rec-chips');
+    const reasonEl = $('#bc-rec-reason');
+    if (!rec || !chipsEl) return;
+    const qLabels = { ultra: 'Ultra (HQ)', high: 'Alta', medium: 'Média', low: 'Leve' };
+    const chips = [
+      `🎮 ${rec.encoderLabel || (rec.encoder || 'AUTO').toUpperCase()}`,
+      `🖥 ${rec.resolution} (${rec.aspectRatio || '16:9'})`,
+      `⚡ ${rec.fps || 60} FPS`,
+      `📶 ${rec.bitrateKbps || 6000} kbps`,
+      `⭐ ${qLabels[rec.quality] || 'Alta'}`
+    ];
+    if (rec.ultrawideTo16x9) chips.push('📺 Ultrawide → 16:9 (sem achatar)');
+    if (rec.uploadMbps > 0) chips.push(`⬆ ${rec.uploadMbps} Mbps`);
+    chipsEl.innerHTML = chips.map((c) => `<span class="meta-chip bc-rec-chip">${escapeHtml(c)}</span>`).join('');
+    if (reasonEl) reasonEl.textContent = rec.reason || '';
+  }
+
+  function updateUltrawide169Ui(enabled, ovOverride) {
+    const ov = ovOverride || txState.broadcastOv || {};
+    const monW = ov.monitorWidth || 1920;
+    const monH = ov.monitorHeight || 1080;
+    const isUw = !!ov.isUltrawideMonitor || (monH > 0 && (monW / monH) >= 2.05);
+    const box = $('#bc-ultrawide-box');
+    const btn = $('#btn-bc-ultrawide-169');
+    const txt = $('#bc-uw-btn-txt');
+    const desc = $('#bc-uw-desc');
+    txState.ultrawide169 = !!enabled;
+    if (box) {
+      box.classList.toggle('active', !!enabled);
+      box.classList.toggle('is-ultrawide', isUw);
+    }
+    if (btn) btn.classList.toggle('active', !!enabled);
+    if (txt) txt.textContent = enabled ? '✓ 16:9 Padrão ATIVO (Bordas Pretas)' : 'Converter para 16:9 Padrão';
+    if (desc) {
+      const selRes = $('#bc-res')?.value || '1920x1080';
+      const outLabel = (selRes === 'native' || selRes === '3440x1440' || selRes === '2560x1080')
+        ? (monH >= 1440 && selRes === '3440x1440' ? '2560×1440' : '1920×1080')
+        : selRes.replace('x', '×');
+      if (enabled) {
+        desc.textContent = isUw
+          ? `ATIVO: Seu monitor Ultrawide ${monW}×${monH} (21:9) sairá em ${outLabel} (16:9 padrão YouTube/Twitch) com barras pretas em cima/baixo — imagem 100% proporcional, sem achatar!`
+          : `ATIVO: Saída travada em 16:9 padrão (${outLabel}) com barras pretas automáticas se a tela for mais larga — sem achatar a imagem!`;
+      } else {
+        desc.textContent = isUw
+          ? `Monitor Ultrawide ${monW}×${monH} (21:9) detectado! Ative para converter a live para 16:9 padrão do YouTube/Twitch com bordas pretas e evitar imagem apertada/achatada.`
+          : `Converte monitores Ultrawide (21:9) para o padrão 16:9 do YouTube/Twitch com bordas pretas mantendo a proporção original sem achatar.`;
+      }
+    }
+  }
+
   function renderBroadcastOverview(ov) {
     if (!ov) return;
     txState.broadcastOv = ov;
@@ -5058,7 +6168,7 @@
     const monW = ov.monitorWidth || 1920;
     const monH = ov.monitorHeight || 1080;
     const monLabel = ov.monitorLabel || `${monW}x${monH}`;
-    const isUltrawide = monH > 0 && (monW / monH) >= 2.05;
+    const isUltrawide = !!ov.isUltrawideMonitor || (monH > 0 && (monW / monH) >= 2.05);
     const defaultAspect = isUltrawide ? '21:9' : '16:9';
 
     if ($('#bc-monitor-chip')) $('#bc-monitor-chip').textContent = `Monitor: ${monLabel}${isUltrawide ? ' (21:9)' : ''}`;
@@ -5080,6 +6190,9 @@
     if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${cfg.systemAudioVolume ?? 100}%`;
     if ($('#bc-mic-vol')) $('#bc-mic-vol').value = String(cfg.micVolume ?? 100);
     if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${cfg.micVolume ?? 100}%`;
+
+    updateUltrawide169Ui(!!cfg.ultrawideTo16x9Letterbox, ov);
+    if (ov.recommendation) renderBroadcastRecommendation(ov.recommendation, ov);
 
     // Independent Local Recording settings
     if ($('#rec-folder-display')) $('#rec-folder-display').textContent = ov.effectiveRecordingDir || cfg.recordingDir || '';
@@ -5148,6 +6261,7 @@
       bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
       encoder: $('#bc-encoder')?.value || 'auto',
       verticalMode: liveAspect === '9:16',
+      ultrawideTo16x9Letterbox: !!txState.ultrawide169 && liveAspect !== '9:16',
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
       audioDevice: $('#bc-audio')?.value || '',
       systemAudioVolume: Number($('#bc-sys-vol')?.value ?? 100),
@@ -5343,7 +6457,6 @@
   // Welcome Hub Widget clicks
   $('#widget-trophies')?.addEventListener('click', () => switchTab('trofeus'));
   $('#widget-storage')?.addEventListener('click', () => switchTab('sistema'));
-  $('#widget-featured')?.addEventListener('click', () => switchTab('recomps'));
   $$('#widget-discover .d-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       const d = btn.dataset.discover;
@@ -5528,8 +6641,98 @@
     const res = await invoke('media:cycle-session');
     if (res?.media) renderMusicPlayer(res.media);
   });
-  $('#mp-open-spotify')?.addEventListener('click', () => { SFX.confirm(); invoke('media:open-app', { app: 'spotify' }); });
-  $('#mp-open-ytm')?.addEventListener('click', () => { SFX.confirm(); invoke('media:open-app', { app: 'ytmusic' }); });
+
+  // Clicking the in-Lume player when overlay was hidden automatically re-enables the Always-On-Top Transparent Overlay!
+  $('#lume-music-player')?.addEventListener('click', async (e) => {
+    if (audioState.overlay.enabled || audioState.overlay.visible) return;
+    if (e.target.closest('input')) return;
+    SFX.confirm();
+    const r = await invoke('audio:overlay-config', { enabled: true });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+    showToast('Player Sobreposto ✨', 'Sobreposição transparente reativada por cima dos jogos!');
+  });
+
+  // Audio Hub & Transparent Game Overlay Listeners
+  $('#btn-ao-restore-bg')?.addEventListener('click', () => {
+    SFX.confirm();
+    invoke('audio:restore-service');
+  });
+  $$('[data-ao-corner]').forEach((b) => b.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audio:overlay-config', { corner: b.dataset.aoCorner, enabled: true });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+  }));
+  $('#btn-ao-toggle')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('audio:overlay-config', { enabled: !audioState.overlay.enabled });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+  });
+  $('#btn-ao-reset-pos')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audio:overlay-config', { resetPos: true, enabled: true });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+    showToast('Player Flutuante', 'Posição padrão restaurada.');
+  });
+  let aoOpacTimer = null;
+  $('#ao-opacity-slider')?.addEventListener('input', (e) => {
+    const pct = Number(e.target.value || 62);
+    if ($('#ao-opacity-val')) $('#ao-opacity-val').textContent = `${pct}%`;
+    clearTimeout(aoOpacTimer);
+    aoOpacTimer = setTimeout(async () => {
+      const r = await invoke('audio:overlay-config', { opacity: pct / 100 });
+      if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+    }, 50);
+  });
+  $('#btn-ao-compact')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audio:overlay-config', { compact: !audioState.overlay.compact });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+  });
+  $('#btn-ao-ghost')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audio:overlay-config', { ghost: !audioState.overlay.ghost });
+    if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+  });
+
+  $('#btn-la-add-folder')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('local-audio:add-folder');
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+    if (r?.ok) showToast('Músicas do PC', `${r.localAudio?.tracks?.length || 0} faixas carregadas!`);
+  });
+  $('#btn-la-add-files')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('local-audio:add-files');
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+    if (r?.ok) showToast('Músicas do PC', `${r.localAudio?.tracks?.length || 0} faixas na biblioteca!`);
+  });
+  $('#btn-la-shuffle')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('local-audio:cmd', { action: 'shuffle' });
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+  });
+  $('#btn-la-repeat')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('local-audio:cmd', { action: 'repeat' });
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+  });
+  $('#btn-la-stop')?.addEventListener('click', async () => {
+    SFX.back();
+    const r = await invoke('local-audio:cmd', { action: 'stop' });
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+    if (r?.media) renderMusicPlayer(r.media);
+  });
+  $('#btn-la-clear')?.addEventListener('click', async () => {
+    SFX.back();
+    const r = await invoke('local-audio:cmd', { action: 'clear' });
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+    if (r?.media) renderMusicPlayer(r.media);
+    showToast('Músicas do PC', 'Lista local limpa.');
+  });
+  $('#la-search')?.addEventListener('input', (e) => {
+    audioState.search = e.target.value || '';
+    renderLocalAudioView();
+  });
 
   // Music Player Seek Bar & Real Windows Volume Controls
   const seekSlider = $('#mp-seek');
@@ -5575,6 +6778,10 @@
     mmState.search = e.target.value;
     clearTimeout(mmSearchTimer);
     mmSearchTimer = setTimeout(() => renderMultimediaView(), 220);
+  });
+  $('#mm-cat-search')?.addEventListener('input', (e) => {
+    mmState.catSearch = e.target.value || '';
+    renderMultimediaBrowse();
   });
   $('#mm-source-select')?.addEventListener('change', async (e) => {
     if (!e.target.value) return;
@@ -5794,11 +7001,13 @@
     showToast('Skin aplicada', `Layout ativo: ${state.prefs.skin.toUpperCase()}`);
   }));
 
-  $('#toggle-bigpicture')?.addEventListener('click', () => {
-    state.prefs.bigPicture = !state.prefs.bigPicture;
-    SFX.confirm();
-    savePrefs();
+  $('#btn-bigpicture-mode')?.addEventListener('click', () => setBigPictureMode(!state.prefs.bigPicture));
+  $('#btn-bph-exit')?.addEventListener('click', () => setBigPictureMode(false));
+  $('#btn-bph-skin')?.addEventListener('click', () => openSkinSwitcher());
+  $('#bp-skin-switcher')?.addEventListener('click', (e) => {
+    if (e.target.id === 'bp-skin-switcher') closeSkinSwitcher(false);
   });
+  $('#toggle-bigpicture')?.addEventListener('click', () => setBigPictureMode(!state.prefs.bigPicture));
 
   $('#toggle-fps-overlay')?.addEventListener('click', () => {
     SFX.confirm();
@@ -6107,36 +7316,66 @@
     invoke('broadcast:save-config', readBroadcastFormConfig());
     SFX.move();
   }));
-  $$('#bc-platforms .bc-plat-btn').forEach((b) => b.addEventListener('click', () => {
+  $$('#bc-platforms .bc-plat-btn').forEach((b) => b.addEventListener('click', async () => {
     const plat = b.dataset.bcPlat;
     applyBroadcastPlatform(plat);
     if (plat === 'instagram' && $('#bc-aspect')) {
       $('#bc-aspect').value = '9:16';
+      updateUltrawide169Ui(false);
     }
-    invoke('broadcast:save-config', readBroadcastFormConfig());
+    const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.recommendation) renderBroadcastRecommendation(r.recommendation, txState.broadcastOv);
     SFX.move();
   }));
+  $('#btn-bc-ultrawide-169')?.addEventListener('click', async () => {
+    const next = !txState.ultrawide169;
+    if (next) {
+      if ($('#bc-aspect')) $('#bc-aspect').value = '16:9';
+      const curRes = $('#bc-res')?.value || 'native';
+      if (curRes === 'native' || curRes === '3440x1440' || curRes === '2560x1080') {
+        if ($('#bc-res')) $('#bc-res').value = '1920x1080';
+      }
+    }
+    updateUltrawide169Ui(next);
+    const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.recommendation) renderBroadcastRecommendation(r.recommendation, txState.broadcastOv);
+    SFX.confirm();
+    showToast(
+      next ? '📺 Padrão 16:9 Ativado!' : 'Conversão 16:9 Desativada',
+      next ? 'Saída convertida para 16:9 (YouTube/Twitch) com bordas pretas e sem achatar a imagem!' : 'Usando o formato selecionado manualmente.'
+    );
+  });
+  $('#bc-aspect')?.addEventListener('change', (e) => {
+    if (e.target.value !== '16:9' && txState.ultrawide169) updateUltrawide169Ui(false);
+    else updateUltrawide169Ui(txState.ultrawide169);
+  });
+  $('#bc-res')?.addEventListener('change', () => updateUltrawide169Ui(txState.ultrawide169));
   $('#btn-bc-toggle-key')?.addEventListener('click', () => {
     const inp = $('#bc-stream-key');
     if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
   });
   $('#btn-bc-save')?.addEventListener('click', async () => {
-    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.recommendation) renderBroadcastRecommendation(r.recommendation, txState.broadcastOv);
     SFX.confirm();
     showToast('Live Salva', 'Configurações de transmissão salvas no perfil.');
   });
-  $('#btn-bc-auto')?.addEventListener('click', async () => {
-    showToast('Auto-Configurando Live', 'Medindo upload real e selecionando melhor encoder GPU...');
+  async function runAutoOptimizeBroadcast() {
+    showToast('Auto-Configurando Live', 'Medindo upload real, GPU e monitor para aplicar a melhor configuração...');
     await invoke('broadcast:save-config', readBroadcastFormConfig());
     const r = await invoke('broadcast:auto-optimize');
     if (r?.diag) renderTxDiag(r.diag);
     if (r?.config && txState.broadcastOv) {
       txState.broadcastOv.config = r.config;
+      if (r.recommendation) txState.broadcastOv.recommendation = r.recommendation;
       renderBroadcastOverview(txState.broadcastOv);
     }
     SFX.confirm();
-    showToast('Live Otimizada!', `${r?.config?.resolution}@${r?.config?.fps}fps · ${r?.config?.bitrateKbps} kbps (${(r?.config?.encoder || '').toUpperCase()})`);
-  });
+    const uwTxt = r?.config?.ultrawideTo16x9Letterbox ? ' · 16:9 c/ bordas pretas' : '';
+    showToast('Melhor Configuração Aplicada!', `${r?.config?.resolution}@${r?.config?.fps}fps · ${r?.config?.bitrateKbps} kbps (${(r?.config?.encoder || '').toUpperCase()}${uwTxt})`);
+  }
+  $('#btn-bc-apply-best')?.addEventListener('click', runAutoOptimizeBroadcast);
+  $('#btn-bc-auto')?.addEventListener('click', runAutoOptimizeBroadcast);
   $('#btn-bc-start')?.addEventListener('click', async () => {
     const cfg = readBroadcastFormConfig();
     if (!txState.broadcastOv?.ffmpegInstalled) {
@@ -6212,8 +7451,8 @@
     applyFpsConfig({ enabled: nextOn, style: 'benchmarks' });
     showToast('Overlay Benchmarks', nextOn ? '📊 Layout RTSS Benchmarks ativado!' : 'Desativado');
   });
-  $('#q-bigpicture')?.addEventListener('click', () => { state.prefs.bigPicture = !state.prefs.bigPicture; SFX.confirm(); savePrefs(); });
-  $('#q-skin')?.addEventListener('click', () => { toggleCentral(false); cycleSkin(); });
+  $('#q-bigpicture')?.addEventListener('click', () => { toggleCentral(false); setBigPictureMode(!state.prefs.bigPicture); });
+  $('#q-skin')?.addEventListener('click', () => { toggleCentral(false); openSkinSwitcher(); });
   $('#q-perf')?.addEventListener('click', () => { toggleCentral(false); invoke('perf:suspend'); });
   $('#q-fullscreen').addEventListener('click', toggleFullscreen);
   $('#q-sounds').addEventListener('click', () => { state.prefs.sounds = !state.prefs.sounds; savePrefs(); });
@@ -6271,7 +7510,12 @@
       renderGameModeUI();
       renderTvPinnedStreamings();
       if (data.media) renderMusicPlayer(data.media);
-      setTimeout(() => invoke('media:state').then((r) => r?.media && renderMusicPlayer(r.media)), 900);
+      if (data.localAudio) audioState.local = data.localAudio;
+      if (data.audioOverlay) syncAudioOverlayUi(data.audioOverlay);
+      setTimeout(() => invoke('media:state').then((r) => {
+        if (r?.media) renderMusicPlayer(r.media);
+        if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
+      }), 900);
 
       if (!state.prefs.bootBios) {
         hideBios();
