@@ -48,7 +48,12 @@ internal sealed class MainForm : Form
     private readonly IptvService _iptv;
     private readonly RemotePlayService _remotePlay;
     private readonly LiveBroadcastService _broadcast;
+    private readonly VirtualDisplayService _virtualDisplay = new();
+    private readonly GameSynopsisService _synopsis;
+    private readonly HandheldOptimizerService _handheld;
+    private readonly AutoUpdateService _updater;
     private readonly MediaControlService _media = new();
+    private int _batteryTickCounter;
     private readonly ToastOverlayForm _toastOverlay = new();
     private PipPlayerForm? _pipPlayer;
     private StoreBrowserForm? _storeBrowser;
@@ -94,9 +99,24 @@ internal sealed class MainForm : Form
         _iptv = new IptvService(_store);
         _remotePlay = new RemotePlayService(_store, _sysInfo);
         _broadcast = new LiveBroadcastService(_store, _remotePlay);
+        _synopsis = new GameSynopsisService(_store);
+        _handheld = new HandheldOptimizerService(_sysInfo);
+        _updater = new AutoUpdateService(_profiles);
         _prefs = _store.LoadPrefs();
+        _handheld.ApplyPreference(_prefs.HandheldMode, _prefs.HandheldPowerProfile);
+
+        _updater.OnDownloadProgress += (pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("update:progress", new { pct, message = msg }));
+        };
 
         _remotePlay.OnInstallProgress += (appId, pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("stream:install-progress", new { appId, pct, message = msg }));
+        };
+        _virtualDisplay.OnInstallProgress += (appId, pct, msg) =>
         {
             if (!IsDisposed && IsHandleCreated)
                 BeginInvoke(() => SendEvent("stream:install-progress", new { appId, pct, message = msg }));
@@ -160,6 +180,8 @@ internal sealed class MainForm : Form
             _fpsOverlay.Dispose();
             _gameMode.Dispose();
             _broadcast.Dispose();
+            if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
+                _ = _virtualDisplay.RestorePcMonitorAsync();
             _media.Dispose();
             _pipPlayer?.ForceDispose();
             _storeBrowser?.ForceDispose();
@@ -381,6 +403,15 @@ internal sealed class MainForm : Form
             {
                 _gameForegroundTicks = 0;
             }
+
+            // Refresh handheld/laptop battery telemetry every ~15s only while foreground
+            if (!_perfSuspended && ++_batteryTickCounter >= 5)
+            {
+                _batteryTickCounter = 0;
+                var hh = _handheld.GetStatus();
+                if (hh.HasBattery)
+                    SendEvent("handheld:status", hh);
+            }
         };
         _runningTimer.Start();
 
@@ -443,10 +474,20 @@ internal sealed class MainForm : Form
                         media = _media.CurrentSnapshot,
                         gameMode = _gameMode.GetStatusPayload(),
                         portable = _profiles.IsPortableMode,
+                        handheld = _handheld.GetStatus(),
+                        virtualDisplay = _virtualDisplay.GetStatus(),
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
-                        version = "2.7.01"
+                        version = AutoUpdateService.CurrentVersion
                     };
+                    // Silent background check for newer GitHub releases (~5s after boot)
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(5000);
+                        var upd = await _updater.CheckForUpdatesAsync();
+                        if (upd.UpdateAvailable && !IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("update:available", upd));
+                    });
                     // Refresh full CIM hardware info in background and push update
                     _ = Task.Run(async () =>
                     {
@@ -1706,6 +1747,112 @@ internal sealed class MainForm : Form
                 {
                     _broadcast.CancelHandBrake();
                     result = new { ok = true, message = "Compressão HandBrake cancelada." };
+                    break;
+                }
+
+                // ── Game Synopsis (Steam Store BR + AI / Wikipedia for Recomps & Emulators) ──
+                case "game:synopsis":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    var item = _scanner.LastCatalog.FirstOrDefault(x => x.Id.Equals(gameId, StringComparison.OrdinalIgnoreCase));
+                    if (item == null)
+                    {
+                        result = new { ok = false, message = "Jogo não encontrado." };
+                        break;
+                    }
+                    var syn = await _synopsis.GetSynopsisAsync(item);
+                    result = new { ok = true, synopsis = syn };
+                    break;
+                }
+
+                // ── Virtual Display & Multi-Screen Auto-Duplicate / PC Monitor Power Off ──
+                case "display:status":
+                {
+                    result = new { ok = true, status = _virtualDisplay.GetStatus() };
+                    break;
+                }
+
+                case "display:topology":
+                {
+                    var mode = payload.TryGetProperty("mode", out var m) ? m.GetString() ?? "clone" : "clone";
+                    var (ok, msg, st) = await _virtualDisplay.SetTopologyAsync(mode);
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "display:monitor-off":
+                {
+                    var (ok, msg, st) = await _virtualDisplay.TurnOffPcMonitorAsync();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "display:monitor-restore":
+                {
+                    var (ok, msg, st) = await _virtualDisplay.RestorePcMonitorAsync();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "display:install-vdd":
+                {
+                    var (ok, msg, st) = await _virtualDisplay.InstallVirtualDisplayDriverAsync();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                // ── Handheld Optimization (Legion Go, ROG Ally, Steam Deck, MSI Claw, Ayaneo, GPD) ──
+                case "handheld:status":
+                {
+                    result = new { ok = true, status = _handheld.GetStatus() };
+                    break;
+                }
+
+                case "handheld:toggle":
+                {
+                    bool next = payload.TryGetProperty("enabled", out var en)
+                        ? en.GetBoolean()
+                        : !_handheld.GetStatus().Enabled;
+                    _prefs.HandheldMode = next;
+                    _store.SavePrefs(_prefs);
+                    _handheld.ApplyPreference(_prefs.HandheldMode, _prefs.HandheldPowerProfile);
+                    result = new { ok = true, status = _handheld.GetStatus(), prefs = _prefs };
+                    break;
+                }
+
+                case "handheld:power":
+                {
+                    var prof = payload.TryGetProperty("profile", out var p) ? p.GetString() ?? "balanced" : "balanced";
+                    var (ok, msg, st) = await _handheld.SetPowerProfileAsync(prof);
+                    if (ok)
+                    {
+                        _prefs.HandheldPowerProfile = prof;
+                        _store.SavePrefs(_prefs);
+                    }
+                    result = new { ok, message = msg, status = st, prefs = _prefs };
+                    break;
+                }
+
+                // ── In-App Auto-Updater (GitHub Releases: Portable .zip OR Windows Setup.exe) ──
+                case "update:check":
+                {
+                    var upd = await _updater.CheckForUpdatesAsync();
+                    result = new { ok = true, update = upd };
+                    break;
+                }
+
+                case "update:apply":
+                {
+                    var (ok, msg, shouldExit) = await _updater.DownloadAndApplyUpdateAsync();
+                    result = new { ok, message = msg, restarting = shouldExit };
+                    if (ok && shouldExit)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(550);
+                            if (!IsDisposed && IsHandleCreated) BeginInvoke(Close);
+                        });
+                    }
                     break;
                 }
 

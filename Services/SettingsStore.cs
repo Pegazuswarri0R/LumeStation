@@ -42,6 +42,8 @@ public sealed class LumePrefs
     public string FpsOverlayCorner { get; set; } = "tl"; // tl | tr | bl | br
     public bool NativeToastsEnabled { get; set; } = true;
     public bool AutoPerformanceMode { get; set; } = true;
+    public bool? HandheldMode { get; set; } = null; // null = auto-detect Legion Go / ROG Ally / Steam Deck / Claw
+    public string HandheldPowerProfile { get; set; } = "balanced"; // eco | balanced | turbo
     public string Glyphs { get; set; } = "auto";
     public string SteamGridDbApiKey { get; set; } = "";
     public List<string> Favorites { get; set; } = new();

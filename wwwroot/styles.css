@@ -6700,4 +6700,263 @@ body.lume-hibernated *::after {
   gap: 8px;
 }
 
+/* ═══ GAME DETAILS SYNOPSIS CARD (X BUTTON) ═══ */
+.det-synopsis-card {
+  margin-top: 20px;
+  max-width: 720px;
+  padding: 18px 22px;
+  border-radius: 18px;
+  background: rgba(10, 14, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+.det-syn-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.det-syn-text {
+  font-size: 0.96rem;
+  line-height: 1.6;
+  color: rgba(241, 245, 249, 0.92);
+}
+
+.det-syn-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* ═══ CONTEXTUAL HELP MODAL ═══ */
+.help-modal-card {
+  max-width: 980px !important;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.help-layout {
+  display: grid;
+  grid-template-columns: 245px 1fr;
+  gap: 18px;
+  min-height: 440px;
+  max-height: 68vh;
+  overflow: hidden;
+}
+
+.help-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.help-nav-btn {
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(14, 18, 30, 0.72);
+  color: rgba(226, 232, 240, 0.85);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s;
+}
+
+.help-nav-btn:hover {
+  border-color: rgba(var(--active-rgb), 0.55);
+}
+
+.help-nav-btn.active {
+  background: rgba(var(--active-rgb), 0.24);
+  border-color: rgba(var(--active-rgb), 0.9);
+  color: #fff;
+}
+
+.help-content {
+  overflow-y: auto;
+  padding: 4px 10px 14px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: rgba(226, 232, 240, 0.9);
+}
+
+.help-block {
+  padding: 15px 18px;
+  border-radius: 15px;
+  background: rgba(8, 11, 20, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.help-block h4 {
+  font-size: 1rem;
+  margin-bottom: 8px;
+  color: #fff;
+}
+
+.help-block ol,
+.help-block ul {
+  margin: 6px 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.help-block code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  font-size: 0.8rem;
+}
+
+/* ═══ HANDHELD MODE (LEGION GO / ROG ALLY / STEAM DECK / MSI CLAW) ═══ */
+.battery-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  background: rgba(16, 185, 129, 0.18);
+  color: #bbf7d0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.battery-pill.low {
+  border-color: rgba(248, 113, 113, 0.7);
+  background: rgba(220, 38, 38, 0.25);
+  color: #fecaca;
+}
+
+body.handheld-mode {
+  font-size: 17px;
+}
+
+body.handheld-mode .console-header {
+  padding: 10px 16px 6px;
+}
+
+body.handheld-mode .pnav-item {
+  font-size: 1.05rem;
+  padding: 8px 12px;
+  min-height: 40px;
+}
+
+body.handheld-mode .util-icon-btn,
+body.handheld-mode .btn-primary,
+body.handheld-mode .btn-ghost,
+body.handheld-mode .mm-tab,
+body.handheld-mode .pill {
+  min-height: 42px;
+  padding-left: 14px;
+  padding-right: 14px;
+  font-size: 0.92rem;
+}
+
+body.handheld-mode .view {
+  padding: 10px 16px 68px;
+}
+
+body.handheld-mode .footer-hints {
+  font-size: 0.78rem;
+  padding: 6px 14px;
+}
+
+body.handheld-mode .music-player-float {
+  width: 310px;
+  right: 14px;
+  bottom: 66px;
+}
+
+body.handheld-mode .help-layout {
+  grid-template-columns: 1fr;
+}
+
+/* Save GPU Watts on handheld battery by reducing expensive backdrop-filter blur */
+body.handheld-battery-save .tx-card,
+body.handheld-battery-save .hub-widget,
+body.handheld-battery-save .recomp-banner,
+body.handheld-battery-save .det-synopsis-card {
+  backdrop-filter: none !important;
+  background: rgba(14, 18, 30, 0.94) !important;
+}
+
+/* ═══ IN-APP AUTO-UPDATE POP-IN ═══ */
+.update-popin {
+  position: fixed;
+  top: 76px;
+  right: 24px;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  z-index: 95;
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.22) 0%, rgba(12, 16, 28, 0.96) 55%);
+  border: 1.5px solid rgba(118, 255, 38, 0.55);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65), 0 0 28px rgba(118, 255, 38, 0.18);
+  backdrop-filter: blur(20px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: fadeInUp 0.28s ease-out;
+}
+
+.upd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.upd-badge {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #76ff26;
+  margin-bottom: 2px;
+}
+
+.upd-head strong {
+  font-size: 1.05rem;
+  color: #fff;
+}
+
+.upd-notes {
+  font-size: 0.82rem;
+  line-height: 1.48;
+  color: rgba(226, 232, 240, 0.88);
+}
+
+.upd-restart-warn {
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #e0f2fe;
+}
+
+.upd-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 .hidden { display: none !important; }

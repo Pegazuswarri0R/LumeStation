@@ -5,6 +5,30 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v2.7.02] — 2026-12-13
+
+### Novidades
+- **🖥 Tela Virtual, Duplicação Automática & Desligar Monitor do PC (`Services/VirtualDisplayService.cs`):**
+  - Novo card **`Tela Virtual & Multi-Monitor`** em `Transmitir → Jogo Remoto` com detecção de telas e drivers virtuais (Apollo `SudoVDA` / `Virtual Display Driver`).
+  - Instalação oficial sob consentimento do **Virtual Display Driver (VDD)** configurando automaticamente o Windows para **Duplicar Telas** ao finalizar.
+  - Controles em 1 clique via Win32 `SetDisplayConfig` / `DisplaySwitch`: **`🪞 Duplicar Telas (Automático)`**, **`🌙 Desligar Monitor do PC`** (alterna para Somente Tela Virtual e apaga fisicamente o monitor do PC enquanto você joga na TV/Xbox/Portátil), **`☀ Restaurar Monitor do PC`** (também restaurado automaticamente ao encerrar o LumeStation) e **`↔ Estender`**.
+- **❓ Central de Ajuda Contextual (`F1` / Botão `❓` no topo):**
+  - Abre automaticamente o guia da aba em uso, contendo o passo a passo completo do **Moonlight para Smart TV LG (webOS), Samsung (Tizen) e Xbox (Moonlight UWP)**, Tela Virtual, Live/Mixer WASAPI/HandBrake, Skins/Botão X, Lojas BR, Multimídia PIP e Portáteis.
+- **🎮 Botão `X` no Controle (e tecla `X`) com Resumo do Jogo (`Services/GameSynopsisService.cs`):**
+  - Pressionar **`X`** em qualquer jogo (em todas as skins e na Biblioteca) abre a ficha completa (horas jogadas, troféus, tamanho) acompanhada do card **`📖 Sobre o Jogo`**:
+    - **Jogos Steam / PC:** busca a sinopse oficial em Português direto da **Steam Store BR** (com gêneros, desenvolvedora e data de lançamento).
+    - **Recomps & Emuladores:** gera um resumo conciso em Português via **IA** (com fallback **Wikipedia PT-BR**) e cache local (`game-synopsis-cache.json`).
+- **📱 Otimização para PCs Portáteis (`Services/HandheldOptimizerService.cs`):**
+  - Auto-detecção de **Lenovo Legion Go**, **ASUS ROG Ally / Ally X**, **Steam Deck (Windows)**, **MSI Claw**, **Ayaneo**, **GPD** e **OneXPlayer** (com alternância manual em `Sistema` e `Central LumeStation`).
+  - Layout otimizado para telas de 7"–8.8" e toque (`body.handheld-mode`), indicador real de **bateria no cabeçalho**, redução automática de blur na bateria para economizar Watts e seletor rápido de **Perfil de Energia (`🍃 Eco` · `⚖ Equilibrado` · `⚡ Turbo`)**.
+- **🔄 Pop-in Interno de Atualização Automática (`Services/AutoUpdateService.cs`):**
+  - Verifica silenciosamente novas releases no GitHub (`Pegazuswarri0R/LumeStation`) ao iniciar (e sob demanda em `Sistema → Verificar Atualizações`).
+  - Exibe pop-in interno com resumo das novidades, barra de progresso de download e aviso claro de reinício automático: baixa e aplica o **pacote Portable `.zip`** (preservando 100% da pasta `Data\` e `portable.flag`) em quem usa Portable, ou o **Instalador `.exe`** em quem usa instalado, reiniciando o LumeStation automaticamente na versão nova!
+- **📦 Instalador Oficial para Windows (`LumeStation-v2.7.02-Setup.exe`) + Versão Portable (`LumeStation-v2.7.02-Portable.zip`):**
+  - A partir desta versão, todas as releases no GitHub trazem tanto o **Instalador `.exe` para Windows** (com atalhos no Menu Iniciar/Área de Trabalho e desinstalador oficial) quanto o **pacote Portable `.zip`**.
+
+---
+
 ## [v2.7.01] — 2026-12-13
 
 ### Melhorias & Novidades

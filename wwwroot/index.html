@@ -78,8 +78,13 @@
             <span id="pad-label">Teclado</span>
             <span id="pad-battery" class="pad-battery"></span>
           </div>
+          <button id="battery-pill" class="battery-pill hidden" title="Bateria e Modo Portátil (Legion Go / ROG Ally / Steam Deck) — clique para alternar">
+            <span id="battery-icon">🔋</span>
+            <span id="battery-pct">100%</span>
+          </button>
           <button id="btn-youtube-tv" class="util-icon-btn" title="YouTube TV, YouTube PIP ou Multimídia / IPTV">📺</button>
           <button id="btn-quick-search" class="util-icon-btn" title="Pesquisar jogos (/)">🔍</button>
+          <button id="btn-open-help" class="util-icon-btn" title="Central de Ajuda & Guias desta Aba (F1)">❓</button>
           <button id="btn-open-settings" class="util-icon-btn" title="Configurações e Sistema">⚙</button>
           <button id="btn-fullscreen" class="util-icon-btn" title="Tela cheia (F11)">⛶</button>
           <button id="btn-profile-avatar" class="profile-chip" title="Trocar ou gerenciar perfil">
@@ -560,6 +565,7 @@
           <button class="mm-tab" data-tx-tab="record">🎥 Gravação &amp; HandBrake</button>
         </div>
         <div class="mm-tools">
+          <button id="btn-tx-help" class="btn-ghost compact">❓ Guia TV / Xbox / Moonlight</button>
           <button id="btn-tx-diagnose" class="btn-primary compact">⚡ Testar Rede &amp; Calibrar GPU</button>
           <button id="btn-tx-refresh" class="btn-ghost compact">↻ Atualizar Status</button>
         </div>
@@ -630,6 +636,29 @@
               <button id="btn-parsec-install" class="btn-primary">⬇ Instalar Parsec (Oficial)</button>
               <button id="btn-parsec-launch" class="btn-primary hidden">▶ Abrir Parsec</button>
               <button id="btn-parsec-tune" class="btn-ghost hidden">⚡ Calibrar Bitrate / HEVC</button>
+            </div>
+          </div>
+
+          <!-- Card: Tela Virtual & Controle do Monitor do PC -->
+          <div class="tx-card" id="tx-card-vdisplay">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag">🖥 TELA VIRTUAL · DESLIGAR MONITOR DO PC &amp; DUPLICAR TELAS</span>
+                <h3>Tela Virtual &amp; Multi-Monitor</h3>
+              </div>
+              <span id="tx-st-vdd" class="tx-status-pill">○ Verificando...</span>
+            </div>
+            <p class="tx-card-desc" id="tx-vdd-summary">Crie uma tela virtual no Windows para <strong>desligar o monitor físico do PC</strong> enquanto joga na TV/Xbox/Portátil, ou configure o Windows para <strong>duplicar telas automaticamente</strong> em 1 clique.</p>
+            <div class="tx-info-strip">
+              <span>🖥 Telas ativas: <strong id="tx-vdd-screens">--</strong></span>
+              <span id="tx-vdd-driver" class="meta-chip">Driver: --</span>
+            </div>
+            <div class="tx-card-actions">
+              <button id="btn-vdd-install" class="btn-primary">⬇ Instalar Tela Virtual (VDD Oficial)</button>
+              <button id="btn-vdd-clone" class="btn-primary">🪞 Duplicar Telas (Automático)</button>
+              <button id="btn-vdd-pc-off" class="btn-ghost danger">🌙 Desligar Monitor do PC</button>
+              <button id="btn-vdd-pc-on" class="btn-ghost">☀ Restaurar Monitor do PC</button>
+              <button id="btn-vdd-extend" class="btn-ghost">↔ Estender</button>
             </div>
           </div>
 
@@ -1075,6 +1104,26 @@
 
           <div class="setting-row">
             <div>
+              <strong>📱 Modo Portátil (Legion Go / ROG Ally / Steam Deck / Claw)</strong>
+              <small id="sys-handheld-desc">Auto-detecta portáteis gamer, otimiza toque/tela 7"–8.8", exibe bateria e economiza energia</small>
+            </div>
+            <button id="toggle-handheld" class="toggle-btn">Auto</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>🔋 Perfil de Energia do Portátil / PC</strong>
+              <small>Alterna rapidamente entre máxima bateria, equilibrado ou desempenho máximo</small>
+            </div>
+            <div class="seg-group" id="handheld-power-picker">
+              <button data-hh-pwr="eco">🍃 Eco</button>
+              <button data-hh-pwr="balanced" class="active">⚖ Equilibrado</button>
+              <button data-hh-pwr="turbo">⚡ Turbo</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
               <strong>Tema Visual</strong>
               <small>Paleta de destaque do console</small>
             </div>
@@ -1201,6 +1250,14 @@
 
           <div class="setting-row">
             <div>
+              <strong>🔄 Atualizações Automáticas (GitHub Releases)</strong>
+              <small id="sys-update-desc">Verifica se há nova versão disponível (Portable ou Instalador) e atualiza com reinício automático</small>
+            </div>
+            <button id="btn-sys-check-update" class="btn-primary compact">🔄 Verificar Atualizações</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
               <strong>Formato do Relógio</strong>
               <small>24 horas ou 12 horas (AM/PM)</small>
             </div>
@@ -1230,8 +1287,10 @@
     <!-- Bottom Console Key Hints (Right-aligned clean bar like console OS) -->
     <footer class="footer-hints">
       <div class="hint"><kbd>Enter</kbd> Selecionar</div>
+      <div class="hint"><kbd>X</kbd> Detalhes / Resumo</div>
       <div class="hint"><kbd>Esc</kbd> Voltar</div>
       <div class="hint"><kbd>Clique Dir.</kbd> Opções</div>
+      <div class="hint"><kbd>F1</kbd> Ajuda</div>
       <div class="hint"><kbd>/</kbd> Pesquisar</div>
       <div class="hint"><kbd>Q</kbd><kbd>E</kbd> Seções</div>
       <div class="hint"><kbd>F5</kbd><kbd>F6</kbd><kbd>F7</kbd> Música</div>
@@ -1280,6 +1339,8 @@
           <button id="q-fps" class="quick-tile"><span>📊</span><small>FPS (F9)</small></button>
           <button id="q-benchmarks" class="quick-tile"><span>📈</span><small>Benchmarks</small></button>
           <button id="q-bigpicture" class="quick-tile"><span>🖥</span><small>Big Picture</small></button>
+          <button id="q-handheld" class="quick-tile"><span>📱</span><small id="q-handheld-lbl">Portátil</small></button>
+          <button id="q-help" class="quick-tile"><span>❓</span><small>Ajuda (F1)</small></button>
           <button id="q-skin" class="quick-tile"><span>🎨</span><small>Skin</small></button>
           <button id="q-perf" class="quick-tile"><span>⚡</span><small>Desempenho</small></button>
           <button id="q-profiles" class="quick-tile"><span>👤</span><small>Perfis</small></button>
@@ -1456,6 +1517,14 @@
         <div class="details-stage">
           <h1 id="det-hero-title" class="det-hero-title"></h1>
           <p id="det-hero-path" class="det-hero-path"></p>
+          <div id="det-synopsis-card" class="det-synopsis-card">
+            <div class="det-syn-head">
+              <strong>📖 Sobre o Jogo</strong>
+              <span id="det-syn-source" class="meta-chip">Carregando...</span>
+            </div>
+            <p id="det-syn-text" class="det-syn-text">Buscando resumo do jogo...</p>
+            <div id="det-syn-tags" class="det-syn-tags"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1792,10 +1861,60 @@
     </div>
   </div>
 
+  <!-- Modal: Central de Ajuda Contextual (F1 / Botão ❓) -->
+  <div id="help-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide help-modal-card" role="dialog" aria-label="Central de Ajuda do LumeStation">
+      <div class="modal-head">
+        <div>
+          <h3>❓ Central de Ajuda &amp; Guias do LumeStation</h3>
+          <p>Passo a passo prático de cada aba — incluindo Moonlight na TV LG/Samsung/Xbox, Tela Virtual, Live, HandBrake e Portáteis.</p>
+        </div>
+        <button id="btn-help-close" class="icon-btn">✕</button>
+      </div>
+      <div class="help-layout">
+        <nav class="help-nav" id="help-nav">
+          <button class="help-nav-btn active" data-help-sec="transmitir">📡 TV LG/Samsung/Xbox &amp; Tela Virtual</button>
+          <button class="help-nav-btn" data-help-sec="live">🔴 Live, Mixer WASAPI &amp; HandBrake</button>
+          <button class="help-nav-btn" data-help-sec="inicio">🎮 Jogos, Skins &amp; Botão X</button>
+          <button class="help-nav-btn" data-help-sec="lojas">🛒 Lojas BR, Biblioteca &amp; Recomps</button>
+          <button class="help-nav-btn" data-help-sec="multimidia">📺 Multimídia &amp; PIP Sem Bordas</button>
+          <button class="help-nav-btn" data-help-sec="portateis">📱 Portáteis (Legion Go / Ally / Deck)</button>
+        </nav>
+        <div id="help-content" class="help-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Auto-Update Pop-in (detects newer GitHub release for Portable or Installed mode) -->
+  <aside id="update-popin" class="update-popin hidden" role="dialog" aria-label="Atualização disponível">
+    <div class="upd-head">
+      <div>
+        <span class="upd-badge">✨ ATUALIZAÇÃO DISPONÍVEL</span>
+        <strong id="upd-title">LumeStation v2.7.03</strong>
+      </div>
+      <button id="btn-upd-close" class="icon-btn" title="Lembrar depois">✕</button>
+    </div>
+    <p id="upd-notes" class="upd-notes">Novas melhorias e correções disponíveis.</p>
+    <div class="upd-restart-warn">
+      🔄 <strong>Aviso:</strong> o LumeStation será <strong>reiniciado automaticamente</strong> após a atualização para aplicar as mudanças e melhorias.
+    </div>
+    <div id="upd-prog-wrap" class="hidden" style="margin-top:8px;">
+      <div style="display:flex; justify-content:space-between; font-size:0.76rem; margin-bottom:5px;">
+        <span id="upd-prog-msg">Baixando atualização...</span>
+        <strong id="upd-prog-pct">0%</strong>
+      </div>
+      <div class="disk-bar"><div id="upd-prog-fill" class="disk-bar-used" style="width:0%"></div></div>
+    </div>
+    <div class="upd-actions">
+      <button id="btn-upd-later" class="btn-ghost compact">Depois</button>
+      <button id="btn-upd-now" class="btn-primary compact">⬇ Baixar e Atualizar Agora</button>
+    </div>
+  </aside>
+
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v2.7.01</span>
+    <span id="app-credit-ver" class="acb-ver">v2.7.02</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

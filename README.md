@@ -10,17 +10,17 @@
 </p>
 
 <p align="center">
-  <strong>Versão atual:</strong> <code>v2.7.01</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+  <strong>Versão atual:</strong> <code>v2.7.02</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
 </p>
 
 ---
 
-## ⬇ Download para Testers (Versão Portable — Não Precisa Instalar)
+## ⬇ Download para Testers (Instalador Windows & Versão Portable)
 
-1. Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub.
-2. Baixe o arquivo **`LumeStation-v2.7.01-Portable.zip`**.
-3. Extraia em qualquer pasta do seu PC (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`**.
-   - Todos os dados, perfis e capas ficam salvos localmente dentro da pasta `Data\` (modo Portable).
+Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub e escolha a opção ideal:
+
+1. **💿 Instalador Windows (`LumeStation-v2.7.02-Setup.exe`):** instala no PC com atalho na Área de Trabalho, Menu Iniciar e desinstalador padrão do Windows (salva dados em `%APPDATA%\LumeConsole`).
+2. **📦 Versão Portable (`LumeStation-v2.7.02-Portable.zip`):** não precisa instalar — extraia em qualquer pasta (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`** (salva todos os dados dentro da própria pasta `Data\`).
    - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).
 
 > 💬 **Encontrou algum bug ou tem sugestão de layout?**  
@@ -40,7 +40,8 @@
 - **📡 Central de Transmissão (`Transmitir`):**
   - **Jogo Remoto:** instalação sob consentimento e auto-calibração GPU/rede de **Apollo (Moonlight + Monitor Virtual)** e **Parsec (Oficial)** para jogar na Smart TV, Xbox, Nintendo Switch desbloqueado, Tablet ou Celular.
   - **Live / Broadcast (2 Modos) & Gravação Local + HandBrake:** **Modo Console Integrado** (FFmpeg acelerado por GPU NVENC/AMF/QSV com detecção da resolução nativa do monitor, seletor de resolução/qualidade/FPS 30-60 padrão e **Mixer de Áudio nativo WASAPI Sistema + Microfone com volumes independentes**), **Modo Estúdio** (OBS Studio + OBS WebSocket v5), **Gravação Local em Qualidade Máxima** em pasta personalizada e **Compressor HandBrakeCLI** (sob consentimento) para reduzir até 75% do tamanho do vídeo.
-- **Perfis Múltiplos & Controle XInput:** navegação completa por controle Xbox/DualSense/genérico, perfis isolados e acompanhamento de troféus/conquistas.
+- **Perfis Múltiplos, Botão `X` com Resumo Steam/IA & Modo Portátil:** navegação completa por controle XInput (aperte **`X`** em qualquer jogo para ver horas jogadas, troféus e resumo automático via **Steam Store BR** ou **IA** para Recomps/Emuladores), **Central de Ajuda contextual (`F1` / `❓`)** e **Otimização Automática para Portáteis** (Legion Go, ASUS ROG Ally, Steam Deck, MSI Claw) com bateria no cabeçalho e perfis **Eco / Equilibrado / Turbo**.
+- **🖥 Tela Virtual & Multi-Monitor:** duplique telas automaticamente ou desligue o monitor físico do PC enquanto transmite para Smart TVs (LG/Samsung), Xbox ou Portáteis.
 
 ---
 

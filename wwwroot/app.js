@@ -2698,6 +2698,34 @@
 
     modal.classList.remove('hidden');
     SFX.drawer();
+
+    // Load brief game synopsis (Steam Store BR for Steam/PC titles, AI/Wikipedia for Recomps & Emulators)
+    const synSource = $('#det-syn-source');
+    const synText = $('#det-syn-text');
+    const synTags = $('#det-syn-tags');
+    if (synSource) synSource.textContent = 'Buscando resumo...';
+    if (synText) synText.textContent = 'Carregando descrição do jogo...';
+    if (synTags) synTags.innerHTML = '';
+
+    const targetId = game.id;
+    invoke('game:synopsis', { id: targetId }).then((res) => {
+      if (state.detailsGame?.id !== targetId) return;
+      const s = res?.synopsis;
+      if (s && s.summary) {
+        if (synSource) synSource.textContent = s.source || 'LumeStation';
+        if (synText) synText.textContent = s.summary;
+        if (synTags) {
+          const chips = [];
+          if (s.genres) chips.push(`🏷 ${s.genres}`);
+          if (s.developer) chips.push(`🏢 ${s.developer}`);
+          if (s.releaseDate) chips.push(`📅 ${s.releaseDate}`);
+          synTags.innerHTML = chips.map((c) => `<span class="meta-chip">${escapeHtml(c)}</span>`).join('');
+        }
+      } else {
+        if (synSource) synSource.textContent = game.platformLabel || 'PC';
+        if (synText) synText.textContent = `${game.name} — disponível na sua biblioteca do LumeStation.`;
+      }
+    }).catch(() => {});
   }
 
   function closeDetailsModal() {
@@ -3390,6 +3418,18 @@
       return;
     }
 
+    if (state.detailsGame && !$('#details-modal')?.classList.contains('hidden')) {
+      if (action === 'cancel' || action === 'x') { closeDetailsModal(); SFX.back(); }
+      else if (action === 'confirm') launchGame(state.detailsGame);
+      else if (action === 'y') { toggleFavorite(state.detailsGame); openDetailsModal(state.detailsGame); }
+      return;
+    }
+
+    if (!$('#help-modal')?.classList.contains('hidden')) {
+      if (action === 'cancel') { closeHelpModal(); SFX.back(); }
+      return;
+    }
+
     if (state.activeTab === 'inicio') {
       if (isCustomHomeSkinActive()) {
         const filter = state.prefs.skin === 'sidebar' ? state.sidebarFilter : (state.prefs.skin === 'shelf3d' ? state.shelfFilter : 'all');
@@ -3398,8 +3438,7 @@
         else if (action === 'right') { state.skinIndex = Math.min(Math.max(0, games.length - 1), state.skinIndex + 1); SFX.move(); renderCustomSkinHome(); }
         else if (action === 'confirm' && state.selectedGame) launchGame(state.selectedGame);
         else if (action === 'x' && state.selectedGame) {
-          if (state.prefs.skin === 'shelf3d') openShelf3DInspect(state.selectedGame, true);
-          else openDetailsModal(state.selectedGame);
+          openDetailsModal(state.selectedGame);
         }
         else if (action === 'y') { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); }
         else if (action === 'cancel') toggleCentral(true);
@@ -3410,6 +3449,7 @@
         else if (action === 'right') setDockFocus(state.dockIndex + 1);
         else if (action === 'down' && state.rows.length) setHomeFocus(0, 0);
         else if (action === 'confirm' && state.dockIndex > 0 && state.selectedGame) launchGame(state.selectedGame);
+        else if (action === 'x' && state.dockIndex > 0 && state.selectedGame) openDetailsModal(state.selectedGame);
         else if (action === 'y' && state.dockIndex > 0 && state.selectedGame) toggleFavorite(state.selectedGame);
         else if (action === 'cancel') toggleCentral(true);
       } else {
@@ -3421,11 +3461,13 @@
         }
         else if (action === 'down') setHomeFocus(state.rowIndex + 1, state.colIndex);
         else if (action === 'confirm' && state.selectedGame) launchGame(state.selectedGame);
+        else if (action === 'x' && state.selectedGame) openDetailsModal(state.selectedGame);
         else if (action === 'y' && state.selectedGame) toggleFavorite(state.selectedGame);
         else if (action === 'cancel') setDockFocus(0);
       }
     } else {
       const sel = `#view-${state.activeTab}`;
+      if (action === 'x' && state.selectedGame) { openDetailsModal(state.selectedGame); return; }
       if (action === 'right' || action === 'down') movePadFocusIn(sel, 1);
       else if (action === 'left' || action === 'up') movePadFocusIn(sel, -1);
       else if (action === 'confirm') activatePadFocus();
@@ -3443,6 +3485,11 @@
     }
 
     const inInput = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    if (e.key === 'F1') {
+      e.preventDefault();
+      openHelpModal();
+      return;
+    }
     if (e.key === 'F5') {
       e.preventDefault();
       triggerMediaHotkey('prev');
@@ -3486,6 +3533,7 @@
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (!$('#help-modal').classList.contains('hidden')) { closeHelpModal(); SFX.back(); return; }
       if (!$('#thirdparty-consent-modal').classList.contains('hidden')) { closeConsentModal(); SFX.back(); return; }
       if (!$('#rename-game-modal').classList.contains('hidden')) { closeRenameGameModal(); SFX.back(); return; }
       if (!$('#game-context-menu').classList.contains('hidden')) { closeContextMenu(); SFX.back(); return; }
@@ -4552,8 +4600,198 @@
       publisher: 'HandBrake Team · Open Source (GitHub Releases)',
       url: 'https://github.com/HandBrake/HandBrake/releases/latest',
       desc: 'O LumeStation baixará o pacote oficial HandBrakeCLI (isolado em Data\\tools\\handbrake) para converter suas gravações de máxima qualidade em arquivos compactos (H.265/HEVC, H.264 ou AV1 via GPU), reduzindo até 75% do tamanho sem perder nitidez.'
+    },
+    vdd: {
+      name: 'Virtual Display Driver (Tela Virtual Windows)',
+      publisher: 'VirtualDrivers / MikeTheTech · Open Source (GitHub Releases)',
+      url: 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest',
+      desc: 'Instala um monitor virtual oficial no Windows para permitir duplicar telas automaticamente ou desligar o monitor físico do PC enquanto você transmite jogos para Smart TVs, Xbox, Switch ou Portáteis.'
     }
   };
+
+  // ═══════════════════ CONTEXTUAL HELP CENTER (F1 / ❓) ═══════════════════
+  const HELP_SECTIONS = {
+    transmitir: `
+      <div class="help-block">
+        <h4>🚀 1. Preparação no PC (LumeStation + Apollo)</h4>
+        <ol>
+          <li>Na aba <strong>Transmitir → Jogo Remoto</strong>, instale o <strong>Apollo</strong> (recomendado) e clique em <strong>⚡ Auto-Configurar GPU/Rede</strong>.</li>
+          <li>O LumeStation calibra automaticamente o encoder (NVENC/AMF/QSV) e se cadastra no Moonlight como <code>LumeStation (Console Mode)</code> com <strong>Monitor Virtual 16:9 automático</strong> (ideal mesmo em PC Ultrawide 21:9!).</li>
+          <li>Deixe o PC no cabo de rede sempre que possível e confirme que o Windows está em <strong>Rede Privada</strong>.</li>
+        </ol>
+      </div>
+      <div class="help-block">
+        <h4>🖥 2. Tela Virtual, Duplicar Telas e Desligar Monitor do PC</h4>
+        <ul>
+          <li><strong>🪞 Duplicar Telas (Automático):</strong> configura o Windows em modo <em>Clone</em> instantaneamente entre seu monitor e a TV/Tela Virtual.</li>
+          <li><strong>🌙 Desligar Monitor do PC:</strong> com uma Tela Virtual ativa (Apollo SudoVDA ou Virtual Display Driver), alterna o Windows para <strong>Somente Tela Virtual</strong> apagando fisicamente o monitor do PC enquanto você joga na sala!</li>
+          <li><strong>☀ Restaurar Monitor:</strong> liga e restaura seu monitor físico em 1 clique (e o LumeStation também restaura automaticamente ao fechar).</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>📺 3. Smart TV LG (webOS 4.x–25) — Moonlight Nativo</h4>
+        <ol>
+          <li>Na TV LG, instale o app <code>Developer Mode</code> na LG Content Store, crie conta gratuita em <code>webostv.developer.lge.com</code> e ative <strong>Dev Mode Status</strong> + <strong>Key Server</strong>.</li>
+          <li>No PC, use o <strong>webOS Dev Manager</strong> (<code>github.com/webosbrew/dev-manager-desktop</code>), conecte no IP da TV com a Passphrase e instale o app <strong>Moonlight</strong> em 1 clique.</li>
+          <li>Pareie o controle Bluetooth nas configurações da TV LG, ative o <strong>Otimizador de Jogos (Game Optimizer)</strong>, abra o Moonlight, digite o IP mostrado no LumeStation e clique em <strong>🔑 Parear PIN</strong> aqui no PC!</li>
+        </ol>
+      </div>
+      <div class="help-block">
+        <h4>📺 4. Smart TV Samsung (Tizen 2019+)</h4>
+        <ol>
+          <li><strong>Opção A (Nativo):</strong> em <em>Apps</em> na TV Samsung, digite <code>12345</code> no controle remoto, ative <strong>Developer Mode</strong>, informe o IP do seu PC e reinicie a TV. Instale <code>moonlight-chrome-tizen</code> via <strong>TizenBrew</strong> ou Docker (<code>ghcr.io/oneliberty/moonlight-chrome-tizen:samsung</code>).</li>
+          <li><strong>Opção B (Plug &amp; Play):</strong> use um Fire TV Stick 4K, Chromecast Google TV, Mi Box, Apple TV ou Xbox ligado no HDMI e baixe o <strong>Moonlight</strong> direto da loja em 30 segundos.</li>
+          <li>Ative o <strong>Modo Jogo</strong> da TV Samsung, pareie o PIN no LumeStation e escolha <code>LumeStation (Console Mode)</code>.</li>
+        </ol>
+      </div>
+      <div class="help-block">
+        <h4>🎮 5. Xbox (Xbox One, Series S e Series X)</h4>
+        <ol>
+          <li>Abra a <strong>Microsoft Store</strong> direto no Xbox e instale gratuitamente o <strong>Moonlight UWP</strong> (não precisa Modo Desenvolvedor!).</li>
+          <li>Abra o Moonlight no Xbox, adicione o <strong>IP local do PC</strong> mostrado no LumeStation e clique em <strong>🔑 Parear PIN</strong> no PC para confirmar os 4 dígitos.</li>
+          <li><strong>Presets recomendados:</strong> <code>1080p60</code> (Xbox One) ou <code>4K60 / 120 FPS</code> (Series S/X), <code>HEVC</code>, <code>40–100 Mbps</code>. Atalho do menu Moonlight no controle: <code>LB + RB + View + Menu</code>.</li>
+        </ol>
+      </div>
+    `,
+    live: `
+      <div class="help-block">
+        <h4>🔴 Modo Console Integrado (FFmpeg + GPU)</h4>
+        <ul>
+          <li>Escolha a plataforma (<strong>Twitch, YouTube, Instagram, Facebook, Kick ou RTMP</strong>) e cole sua <strong>Chave de Transmissão</strong> (salva isoladamente no seu perfil).</li>
+          <li>Selecione <strong>Resolução</strong> (incluindo <code>Nativa do Monitor</code> e ultrawide <code>3440×1440 / 2560×1080</code>), <strong>Formato (16:9 · 21:9 · 9:16 Vertical)</strong>, <strong>Qualidade</strong> e <strong>FPS (30/60 padrão)</strong>.</li>
+          <li><strong>🎛 Mixer de Áudio WASAPI:</strong> captura nativamente o <strong>Áudio do Sistema</strong> sem Stereo Mix ou cabos virtuais + <strong>Microfone</strong> com alturas independentes de <code>0% a 200%</code>.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🎬 Modo Estúdio (OBS Studio WebSocket v5)</h4>
+        <ul>
+          <li>Clique em <strong>⚡ Criar Perfil Otimizado LumeStation</strong> para gerar automaticamente um perfil calibrado para sua GPU/internet e ativar o WebSocket na porta <code>4455</code>.</li>
+          <li>Com o OBS aberto, clique em <strong>🔌 Conectar ao OBS</strong> para iniciar/parar live, gravar, trocar cenas e mutar áudio direto pelo LumeStation.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🎥 Gravação Local (Máxima Qualidade) &amp; 🗜 HandBrake</h4>
+        <ul>
+          <li>A sub-aba <strong>Gravação &amp; HandBrake</strong> tem configurações <strong>100% independentes da Live</strong> (resolução, proporção 21:9/16:9/9:16, FPS, CQP e mixer próprio).</li>
+          <li>Grave na pasta que escolher com máxima nitidez e depois clique em <strong>🗜 Comprimir (HandBrake)</strong> para reduzir até 75% do tamanho usando H.265/HEVC, H.264 ou AV1 na GPU!</li>
+        </ul>
+      </div>
+    `,
+    inicio: `
+      <div class="help-block">
+        <h4>🎮 Navegação, Skins &amp; Botão X</h4>
+        <ul>
+          <li><strong>F8:</strong> alterna entre as 8 skins (<code>PS5</code>, <code>Orbit</code>, <code>LUME Hub</code>, <code>Big Picture</code>, <code>Shelf 3D</code>, <code>Xbox</code>, <code>Switch</code> e <code>Sidebar</code>).</li>
+          <li><strong>Botão X (Controle) ou tecla X:</strong> abre a ficha cinematográfica do jogo selecionado com horas jogadas, troféus, tamanho e <strong>resumo automático (Steam Store BR ou IA para Recomps/Emuladores)</strong>!</li>
+          <li><strong>Clique Direito em qualquer jogo:</strong> trocar capa no SteamGridDB ou do PC, <strong>Renomear</strong> (jogos fora das lojas), abrir pasta e inspecionar Estojo 3D.</li>
+          <li><strong>Tab / Guide:</strong> abre a Central LumeStation (Modo Jogo, FPS/Benchmarks <code>F9</code>, Player de Música <code>F5/F6/F7/F10</code>, Modo Portátil).</li>
+        </ul>
+      </div>
+    `,
+    lojas: `
+      <div class="help-block">
+        <h4>🛒 Lojas em R$, Biblioteca, Recomps &amp; Emuladores</h4>
+        <ul>
+          <li><strong>Lojas:</strong> conecte Steam, Xbox PC, Epic, GOG, Prime/Luna e EA; compare descontos em Reais na aba <strong>Melhores Promoções (GG.deals BR)</strong> e compre dentro do app.</li>
+          <li><strong>Recomps:</strong> catálogo oficial integrado do <em>RecompLauncher</em> (Novos e Mais Bem Avaliados) com download e vínculo direto.</li>
+          <li><strong>Consoles / Emuladores:</strong> detecta PCSX2, DuckStation, RPCS3, PPSSPP, Dolphin, Xenia, Switch e RetroArch — basta apontar a pasta de ROMs/ISOs.</li>
+        </ul>
+      </div>
+    `,
+    multimidia: `
+      <div class="help-block">
+        <h4>📺 Streamings Oficiais, IPTV &amp; PIP Sem Bordas</h4>
+        <ul>
+          <li>Abra <strong>Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube e Pluto TV</strong> em modo <strong>PIP Borda Infinita</strong> por cima dos jogos (controles aparecem ao passar o mouse).</li>
+          <li>O volume do PIP e do Player de Música são <strong>independentes do volume do Windows</strong>, sem alterar o som do jogo.</li>
+          <li>Adicione listas <strong>Xtream Codes</strong> ou <strong>M3U8</strong> em <strong>⚙ Listas IPTV</strong> para assistir TV ao vivo, filmes e séries.</li>
+        </ul>
+      </div>
+    `,
+    portateis: `
+      <div class="help-block">
+        <h4>📱 Otimização para PCs Portáteis (Legion Go, ROG Ally, Steam Deck, MSI Claw)</h4>
+        <ul>
+          <li><strong>Auto-detecção de Hardware:</strong> ao rodar em portáteis Windows, o LumeStation ativa automaticamente o <strong>Modo Portátil</strong> com fontes e botões ampliados para toque e telas de 7"–8.8".</li>
+          <li><strong>Bateria &amp; Economia de Watts:</strong> exibe a porcentagem real da bateria no cabeçalho e desativa efeitos pesados de blur quando fora da tomada para prolongar a autonomia.</li>
+          <li><strong>Perfis de Energia (Sistema):</strong> alterne em 1 clique entre <code>🍃 Eco</code> (máxima bateria), <code>⚖ Equilibrado</code> e <code>⚡ Turbo</code> (máximo FPS), além do <strong>🚀 Modo Jogo reversível</strong> e hibernação de ~60–90 MB / 0% CPU enquanto você joga!</li>
+        </ul>
+      </div>
+    `
+  };
+
+  function openHelpModal(section) {
+    const tabMap = {
+      inicio: 'inicio', trofeus: 'inicio',
+      transmitir: txState.subTab === 'live' || txState.subTab === 'record' ? 'live' : 'transmitir',
+      lojas: 'lojas', biblioteca: 'lojas', recomps: 'lojas', consoles: 'lojas',
+      multimidia: 'multimidia',
+      sistema: 'portateis'
+    };
+    const sec = section || tabMap[state.activeTab] || 'transmitir';
+    renderHelpSection(sec);
+    $('#help-modal')?.classList.remove('hidden');
+    SFX.drawer();
+  }
+
+  function closeHelpModal() {
+    $('#help-modal')?.classList.add('hidden');
+  }
+
+  function renderHelpSection(sec) {
+    const key = HELP_SECTIONS[sec] ? sec : 'transmitir';
+    $$('#help-nav .help-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.helpSec === key));
+    const body = $('#help-content');
+    if (body) body.innerHTML = HELP_SECTIONS[key];
+  }
+
+  function renderVirtualDisplayStatus(st) {
+    if (!st) return;
+    txState.vdisplay = st;
+    const pill = $('#tx-st-vdd');
+    if (pill) {
+      pill.textContent = st.pcMonitorPoweredOff
+        ? '🌙 Monitor PC Desligado'
+        : (st.activeScreenCount >= 2 ? `● ${st.activeScreenCount} Telas Ativas` : (st.virtualDriverDetected ? '● Driver Pronto' : '○ 1 Tela Física'));
+      pill.className = `tx-status-pill ${st.activeScreenCount >= 2 || st.virtualDriverDetected ? 'on' : ''}`;
+    }
+    if ($('#tx-vdd-summary')) $('#tx-vdd-summary').textContent = st.summary || '';
+    if ($('#tx-vdd-screens')) {
+      $('#tx-vdd-screens').textContent = (st.screens || []).map((s) => `${s.width}×${s.height}${s.isPrimary ? ' ★' : ''}`).join(' + ') || `${st.activeScreenCount} tela`;
+    }
+    if ($('#tx-vdd-driver')) $('#tx-vdd-driver').textContent = `Driver: ${st.virtualDriverName || 'Não detectado'}`;
+  }
+
+  function renderHandheldStatus(hh) {
+    if (!hh) return;
+    state.handheld = hh;
+    document.body.classList.toggle('handheld-mode', !!hh.enabled);
+    document.body.classList.toggle('handheld-battery-save', !!hh.reducedBlurOnBattery);
+
+    const pill = $('#battery-pill');
+    if (pill) {
+      pill.classList.toggle('hidden', !hh.hasBattery);
+      pill.classList.toggle('low', hh.hasBattery && hh.batteryPercent <= 20 && !hh.isCharging);
+      if ($('#battery-icon')) $('#battery-icon').textContent = hh.isCharging ? '⚡' : (hh.batteryPercent <= 20 ? '🪫' : '🔋');
+      if ($('#battery-pct')) $('#battery-pct').textContent = `${hh.batteryPercent}%`;
+    }
+
+    const tBtn = $('#toggle-handheld');
+    if (tBtn) {
+      tBtn.classList.toggle('on', !!hh.enabled);
+      tBtn.textContent = hh.enabled ? (hh.autoDetected ? `Ativo (${hh.deviceName})` : 'Ligado') : 'Desligado';
+    }
+    if ($('#sys-handheld-desc') && hh.autoDetected) {
+      $('#sys-handheld-desc').textContent = `Detectado automaticamente: ${hh.deviceName} · Layout otimizado para toque, tela compacta e bateria.`;
+    }
+    const qLbl = $('#q-handheld-lbl');
+    if (qLbl) qLbl.textContent = hh.enabled ? 'Portátil ON' : 'Portátil';
+    $('#q-handheld')?.classList.toggle('active', !!hh.enabled);
+
+    $$('#handheld-power-picker button').forEach((b) =>
+      b.classList.toggle('active', b.dataset.hhPwr === (hh.powerProfile || 'balanced'))
+    );
+  }
 
   function formatLiveTimer(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -4933,13 +5171,15 @@
   }
 
   async function loadTransmitirView() {
-    const [rSt, bOv] = await Promise.all([
+    const [rSt, bOv, vdSt] = await Promise.all([
       invoke('remote:status'),
-      invoke('broadcast:overview')
+      invoke('broadcast:overview'),
+      invoke('display:status')
     ]);
     if (rSt?.status) renderRemoteStatus(rSt.status);
     if (bOv?.diag && !rSt?.status?.lastDiag) renderTxDiag(bOv.diag);
     if (bOv?.overview) renderBroadcastOverview(bOv.overview);
+    if (vdSt?.status) renderVirtualDisplayStatus(vdSt.status);
   }
 
   function requestThirdPartyConsent(appKey) {
@@ -4974,10 +5214,12 @@
     if (appKey === 'ffmpeg') res = await invoke('broadcast:install-ffmpeg');
     else if (appKey === 'obs') res = await invoke('broadcast:obs-install');
     else if (appKey === 'handbrake') res = await invoke('broadcast:hb-install');
+    else if (appKey === 'vdd') res = await invoke('display:install-vdd');
     else res = await invoke('remote:install', { appId: appKey });
 
     setTimeout(() => prog?.classList.add('hidden'), 1800);
-    if (res?.status) renderRemoteStatus(res.status);
+    if (appKey === 'vdd' && res?.status) renderVirtualDisplayStatus(res.status);
+    else if (res?.status) renderRemoteStatus(res.status);
     if (res?.overview) renderBroadcastOverview(res.overview);
     showToast(res?.ok ? 'Instalação Concluída' : 'Aviso na Instalação', res?.message || '');
     if (res?.ok) {
@@ -5000,9 +5242,32 @@
     if ($('#tx-inst-fill')) $('#tx-inst-fill').style.width = `${pct}%`;
   });
 
+  function showUpdatePopin(upd) {
+    if (!upd || !upd.updateAvailable) return;
+    state.pendingUpdate = upd;
+    const modeLbl = upd.packageMode === 'portable' ? 'Pacote Portable (.zip)' : 'Instalador Windows (.exe)';
+    const szLbl = upd.assetSizeMb > 0 ? ` · ${upd.assetSizeMb} MB` : '';
+    if ($('#upd-title')) $('#upd-title').textContent = `LumeStation v${upd.latestVersion} (${modeLbl}${szLbl})`;
+    if ($('#upd-notes')) $('#upd-notes').textContent = upd.releaseNotes || 'Novas melhorias e correções disponíveis.';
+    $('#upd-prog-wrap')?.classList.add('hidden');
+    const btnNow = $('#btn-upd-now');
+    if (btnNow) { btnNow.disabled = false; btnNow.textContent = '⬇ Baixar e Atualizar Agora'; }
+    $('#update-popin')?.classList.remove('hidden');
+    SFX.drawer();
+  }
+
   onEvent('broadcast:stats', (s) => renderBroadcastStats(s));
   onEvent('broadcast:obs-state', (o) => renderObsState(o));
   onEvent('handbrake:progress', (h) => renderHandBrakeProgress(h));
+  onEvent('handheld:status', (hh) => renderHandheldStatus(hh));
+  onEvent('update:available', (upd) => showUpdatePopin(upd));
+  onEvent('update:progress', (p) => {
+    $('#upd-prog-wrap')?.classList.remove('hidden');
+    if ($('#upd-prog-msg')) $('#upd-prog-msg').textContent = p?.message || 'Baixando...';
+    const pct = Math.max(0, Math.min(100, Number(p?.pct) || 0));
+    if ($('#upd-prog-pct')) $('#upd-prog-pct').textContent = `${pct}%`;
+    if ($('#upd-prog-fill')) $('#upd-prog-fill').style.width = `${pct}%`;
+  });
 
   // Wire UI Buttons
   $('#bios-splash').addEventListener('click', hideBios);
@@ -5623,6 +5888,88 @@
   $('#btn-bc-install-ffmpeg')?.addEventListener('click', () => requestThirdPartyConsent('ffmpeg'));
   $('#btn-obs-install')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
   $('#btn-hb-install')?.addEventListener('click', () => requestThirdPartyConsent('handbrake'));
+  $('#btn-vdd-install')?.addEventListener('click', () => requestThirdPartyConsent('vdd'));
+
+  // Virtual Display & Multi-Screen Controls
+  $('#btn-vdd-clone')?.addEventListener('click', async () => {
+    const r = await invoke('display:topology', { mode: 'clone' });
+    if (r?.status) renderVirtualDisplayStatus(r.status);
+    showToast('Telas Duplicadas', r?.message || '');
+    SFX.confirm();
+  });
+  $('#btn-vdd-extend')?.addEventListener('click', async () => {
+    const r = await invoke('display:topology', { mode: 'extend' });
+    if (r?.status) renderVirtualDisplayStatus(r.status);
+    showToast('Telas Estendidas', r?.message || '');
+    SFX.move();
+  });
+  $('#btn-vdd-pc-off')?.addEventListener('click', async () => {
+    const r = await invoke('display:monitor-off');
+    if (r?.status) renderVirtualDisplayStatus(r.status);
+    showToast('Monitor do PC Desligado', r?.message || '');
+  });
+  $('#btn-vdd-pc-on')?.addEventListener('click', async () => {
+    const r = await invoke('display:monitor-restore');
+    if (r?.status) renderVirtualDisplayStatus(r.status);
+    showToast('Monitor Restaurado', r?.message || '');
+    SFX.confirm();
+  });
+
+  // Contextual Help Center Listeners
+  $('#btn-open-help')?.addEventListener('click', () => openHelpModal());
+  $('#btn-tx-help')?.addEventListener('click', () => openHelpModal('transmitir'));
+  $('#q-help')?.addEventListener('click', () => { toggleCentral(false); openHelpModal(); });
+  $('#btn-help-close')?.addEventListener('click', () => { closeHelpModal(); SFX.back(); });
+  $('#help-modal')?.addEventListener('click', (e) => { if (e.target.id === 'help-modal') { closeHelpModal(); SFX.back(); } });
+  $$('#help-nav .help-nav-btn').forEach((b) => b.addEventListener('click', () => {
+    renderHelpSection(b.dataset.helpSec);
+    SFX.move();
+  }));
+
+  // Handheld Mode & Power Profile Listeners
+  async function toggleHandheldMode() {
+    const next = !(state.handheld?.enabled);
+    const r = await invoke('handheld:toggle', { enabled: next });
+    if (r?.status) renderHandheldStatus(r.status);
+    SFX.confirm();
+    showToast('Modo Portátil', next ? '📱 Otimização para Legion Go / ROG Ally / Steam Deck ativada!' : 'Modo Desktop restaurado.');
+  }
+  $('#toggle-handheld')?.addEventListener('click', toggleHandheldMode);
+  $('#q-handheld')?.addEventListener('click', toggleHandheldMode);
+  $('#battery-pill')?.addEventListener('click', () => switchTab('sistema'));
+  $$('#handheld-power-picker button').forEach((b) => b.addEventListener('click', async () => {
+    const r = await invoke('handheld:power', { profile: b.dataset.hhPwr });
+    if (r?.status) renderHandheldStatus(r.status);
+    SFX.confirm();
+    showToast('Perfil de Energia', r?.message || '');
+  }));
+
+  // In-App Auto-Update Pop-in Listeners
+  $('#btn-upd-close')?.addEventListener('click', () => { $('#update-popin')?.classList.add('hidden'); SFX.back(); });
+  $('#btn-upd-later')?.addEventListener('click', () => { $('#update-popin')?.classList.add('hidden'); SFX.back(); });
+  $('#btn-upd-now')?.addEventListener('click', async () => {
+    const btn = $('#btn-upd-now');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Baixando atualização...'; }
+    $('#upd-prog-wrap')?.classList.remove('hidden');
+    const r = await invoke('update:apply');
+    if (!r?.ok) {
+      if (btn) { btn.disabled = false; btn.textContent = '⬇ Tentar Novamente'; }
+      showToast('Erro na Atualização', r?.message || 'Não foi possível baixar a atualização.');
+    } else {
+      showToast('Atualizando LumeStation', r.message || 'Reiniciando para aplicar melhorias...');
+    }
+  });
+  $('#btn-sys-check-update')?.addEventListener('click', async () => {
+    showToast('Atualizações', 'Consultando última versão no GitHub...');
+    const r = await invoke('update:check');
+    const upd = r?.update;
+    if (upd && upd.updateAvailable) {
+      showUpdatePopin(upd);
+    } else {
+      SFX.confirm();
+      showToast('LumeStation Atualizado!', `Você já está na versão mais recente (v${upd?.currentVersion || state.version || '2.7.02'}).`);
+    }
+  });
 
   // Output Quality -> smart default bitrate suggestion + Audio Mixer live sliders (Live & Independent Recording)
   $('#bc-quality')?.addEventListener('change', (e) => {
@@ -5918,6 +6265,8 @@
       renderGamepadStatus(!!data.gamepad?.connected, data.gamepad?.slot, data.gamepad?.battery);
       if (data.streamProxyBase) mmState.proxyBase = data.streamProxyBase.replace(/\/+$/, '');
       if (data.gameMode) state.gameMode = data.gameMode;
+      if (data.handheld) renderHandheldStatus(data.handheld);
+      if (data.virtualDisplay) renderVirtualDisplayStatus(data.virtualDisplay);
       state.portable = !!data.portable;
       renderGameModeUI();
       renderTvPinnedStreamings();
