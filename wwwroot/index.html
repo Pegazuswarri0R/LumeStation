@@ -1,0 +1,1581 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LumeStation</title>
+  <link rel="icon" type="image/svg+xml" href="./lume-icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./lib/hls.min.js"></script>
+  <script src="./lib/mpegts.min.js"></script>
+</head>
+<body data-theme="aurora" data-skin="ps5" data-cover="poster">
+  <!-- Dynamic Ambient Dual-Layer Hero Backdrop -->
+  <div id="backdrop" class="backdrop">
+    <div id="backdrop-a" class="backdrop-layer"></div>
+    <div id="backdrop-b" class="backdrop-layer"></div>
+    <div class="backdrop-vignette"></div>
+    <div class="backdrop-glow"></div>
+    <div class="backdrop-glow-secondary"></div>
+    <div id="xbox-particles" class="xbox-particles" aria-hidden="true"></div>
+  </div>
+
+  <!-- BIOS-style Hardware Boot Splash -->
+  <div id="bios-splash" class="bios-splash">
+    <div class="bios-card">
+      <div class="bios-header">
+        <div class="lume-mark">
+          <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
+          <span class="lume-word">Lume<strong>Station</strong></span>
+        </div>
+        <span class="bios-tag">FIRMWARE v2.5 · LUMESTATION FINAL EDITION</span>
+      </div>
+      <div class="bios-grid" id="bios-specs">
+        <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
+        <div class="bios-row"><span>PLACA DE VÍDEO</span><strong id="bios-gpu">Inicializando...</strong></div>
+        <div class="bios-row"><span>MEMÓRIA RAM</span><strong id="bios-ram">--</strong></div>
+        <div class="bios-row"><span>PLACA-MÃE</span><strong id="bios-board">--</strong></div>
+        <div class="bios-row"><span>ARMAZENAMENTO</span><strong id="bios-disks">--</strong></div>
+      </div>
+      <div class="bios-footer">
+        <div class="bios-bar"><div class="bios-bar-fill"></div></div>
+        <span class="bios-hint">Pressione qualquer tecla ou botão para continuar</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Console Shell -->
+  <div id="app" class="shell">
+    <!-- Console 2-tier Top Header -->
+    <header class="console-header">
+      <div class="header-primary">
+        <nav class="primary-nav" id="nav-tabs" aria-label="Seções do Console">
+          <button class="pnav-item active" data-tab="inicio">Jogos</button>
+          <button class="pnav-item" data-tab="trofeus">Troféus</button>
+          <button class="pnav-item" data-tab="consoles">Consoles</button>
+          <button class="pnav-item" data-tab="recomps">Recomps</button>
+          <button class="pnav-item" data-tab="lojas">Lojas</button>
+          <button class="pnav-item" data-tab="biblioteca">Biblioteca</button>
+          <button class="pnav-item" data-tab="multimidia">Multimídia</button>
+          <button class="pnav-item" data-tab="transmitir">Transmitir</button>
+        </nav>
+
+        <div class="header-utilities">
+          <button id="live-pill" class="live-pill hidden" title="Transmissão ao vivo ativa — clique para controlar">
+            <span class="live-dot"></span>
+            <span id="live-pill-txt">AO VIVO</span>
+          </button>
+          <button id="btn-game-mode-hdr" class="gamemode-hdr-btn" title="Ativar Modo Jogo (pausa funções desnecessárias do Windows para máximo FPS — 100% reversível)">
+            <span class="gm-dot"></span>
+            <span id="btn-game-mode-hdr-txt">🚀 Modo Jogo</span>
+          </button>
+          <div id="running-pill" class="running-pill hidden" title="Jogo em execução">
+            <span class="pulse-dot"></span>
+            <span id="running-pill-name">Jogando</span>
+          </div>
+          <div id="pad-indicator" class="pad-indicator" title="Status e bateria do controle XInput">
+            <span class="pad-dot"></span>
+            <span id="pad-label">Teclado</span>
+            <span id="pad-battery" class="pad-battery"></span>
+          </div>
+          <button id="btn-youtube-tv" class="util-icon-btn" title="YouTube TV, YouTube PIP ou Multimídia / IPTV">📺</button>
+          <button id="btn-quick-search" class="util-icon-btn" title="Pesquisar jogos (/)">🔍</button>
+          <button id="btn-open-settings" class="util-icon-btn" title="Configurações e Sistema">⚙</button>
+          <button id="btn-fullscreen" class="util-icon-btn" title="Tela cheia (F11)">⛶</button>
+          <button id="btn-profile-avatar" class="profile-chip" title="Trocar ou gerenciar perfil">
+            <span id="hdr-avatar" class="avatar-circle">⚡</span>
+            <span id="hdr-profile-name" class="profile-chip-name">Perfil</span>
+          </button>
+          <div class="datetime-block" id="btn-central" title="Abrir Central LUME (Tab / Guide)">
+            <span id="date-label" class="date-label">qua, 9 dez</span>
+            <span id="clock" class="clock">00:00</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtle Sub-Navigation Bar (under Jogos) -->
+      <div class="header-subnav" id="subnav-bar">
+        <button class="subnav-item active" data-sub="welcome">Início</button>
+        <button class="subnav-item" data-sub="add">Adicionar jogos</button>
+        <button class="subnav-item" data-sub="scan">Varrer PC</button>
+        <button class="subnav-item" data-sub="installed">Instalados</button>
+        <button class="subnav-item" data-sub="cloud">Para Instalar</button>
+        <button class="subnav-item" data-sub="favs">Favoritos</button>
+        <button class="subnav-item" data-sub="refresh">↻ Atualizar</button>
+      </div>
+    </header>
+
+    <!-- View: Jogos / Início (Multi-Layout Engine: LUME Hub | Big Picture | Xbox | Switch | Sidebar) -->
+    <main id="view-inicio" class="view active">
+      <!-- Dedicated Layout Container for Xbox / Switch / Big Picture / Sidebar Skins -->
+      <section id="skin-stage" class="skin-stage hidden"></section>
+
+      <!-- Default LUME / PS5 Welcome Hub Layout Wrapper -->
+      <div id="default-home-wrap">
+      <!-- Top Square Console Dock (LUME Welcome Tile + Game Icons) -->
+      <section class="dock-row-wrap">
+        <button id="btn-dock-central" class="dock-side-btn" title="Abrir Central LUME">🖥</button>
+        <div id="home-dock" class="home-dock"></div>
+      </section>
+
+      <!-- Mode A: Welcome Hub Dashboard (when Tile #0 LUME Bem-vindo is focused) -->
+      <section id="welcome-hub" class="welcome-hub">
+        <div class="hub-top-grid">
+          <!-- Widget 1: Troféus -->
+          <div id="widget-trophies" class="hub-widget widget-trophies" role="button" tabindex="0">
+            <div class="widget-head">
+              <span>🏆 Troféus</span>
+              <span id="w-trophy-pct" class="widget-muted">0%</span>
+            </div>
+            <div class="trophy-counters">
+              <div class="tc-item"><span class="tc-icon plat">🏆</span><strong id="w-plat">0</strong></div>
+              <div class="tc-item"><span class="tc-icon gold">🥇</span><strong id="w-gold">0</strong></div>
+              <div class="tc-item"><span class="tc-icon silver">🥈</span><strong id="w-silver">0</strong></div>
+              <div class="tc-item"><span class="tc-icon bronze">🥉</span><strong id="w-bronze">0</strong></div>
+            </div>
+          </div>
+
+          <!-- Widget 2: Armazenamento (Total Livre + Barras por Unidade) -->
+          <div id="widget-storage" class="hub-widget widget-storage" role="button" tabindex="0">
+            <div class="storage-left">
+              <div class="widget-head"><span>💾 Armazenamento</span></div>
+              <div class="storage-big">
+                <strong id="w-storage-free">--</strong>
+                <span id="w-storage-unit">GB livres</span>
+              </div>
+            </div>
+            <div class="storage-right">
+              <div id="w-storage-drives" class="storage-drives"></div>
+              <div class="storage-legend">
+                <span><i class="dot dot-games"></i>Jogos</span>
+                <span><i class="dot dot-lume"></i>LUME</span>
+                <span><i class="dot dot-other"></i>Outros arquivos</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Widget 3: Destaque / Em Alta -->
+          <div id="widget-featured" class="hub-widget widget-featured" role="button" tabindex="0">
+            <div id="w-feat-bg" class="widget-feat-bg"></div>
+            <div class="widget-feat-overlay">
+              <span class="feat-pill">🔥</span>
+              <div class="feat-text">
+                <small id="w-feat-sub">Em alta no LUME &amp; Recomps</small>
+                <strong id="w-feat-title">Explorar +2.400 Recomps Nativos</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hub-bottom-grid">
+          <!-- Widget 4: Jogado Recentemente -->
+          <div id="widget-recent" class="hub-widget widget-recent">
+            <div id="w-recent-bg" class="widget-recent-bg"></div>
+            <div class="widget-recent-overlay">
+              <div class="widget-head">
+                <span>🎮 Jogado recentemente</span>
+                <span id="w-recent-when" class="widget-muted">--</span>
+              </div>
+              <div class="recent-main">
+                <h2 id="w-recent-title">Nenhum jogo iniciado ainda</h2>
+                <div class="recent-stats">
+                  <span id="w-recent-time">Pronto para jogar</span>
+                  <span id="w-recent-trophy">🏆 --</span>
+                </div>
+                <div class="recent-progress"><div id="w-recent-bar" class="recent-progress-fill" style="width:0%"></div></div>
+                <div class="recent-actions">
+                  <button id="w-recent-play" class="btn-primary compact-btn">▶ Jogar</button>
+                  <div id="w-recent-thumbs" class="recent-thumbs"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Widget 5: Descobrir Mais (Accent Blue Card) -->
+          <div id="widget-discover" class="hub-widget widget-discover">
+            <div class="discover-top">
+              <span class="discover-icon">🧭</span>
+              <span class="discover-count" id="w-discover-count">5 recursos para conhecer</span>
+              <h3>Descobrir mais</h3>
+            </div>
+            <div class="discover-pills">
+              <button class="d-chip" data-discover="scan">🔍 Varrer PC</button>
+              <button class="d-chip" data-discover="recomps">⚡ Recomps</button>
+              <button class="d-chip" data-discover="stores">🔑 Conectar Lojas</button>
+              <button class="d-chip" data-discover="profiles">👤 Perfis</button>
+              <button class="d-chip" data-discover="trophies">🏆 Troféus</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mode B: Focused Game Hero (when a game tile in the dock or a carousel card is focused) -->
+      <section class="hero hidden" id="hero-panel">
+        <div class="hero-meta">
+          <span id="hero-platform" class="badge">STEAM</span>
+          <span id="hero-size" class="meta-chip"></span>
+          <span id="hero-plays" class="meta-chip"></span>
+          <span id="hero-trophy-chip" class="meta-chip"></span>
+        </div>
+        <h1 id="hero-title" class="hero-title">LUME CONSOLE</h1>
+        <p id="hero-sub" class="hero-sub"></p>
+        <div class="hero-actions">
+          <button id="btn-play" class="btn-primary">▶ Jogar</button>
+          <button id="btn-fav" class="btn-ghost">♡ Favoritar</button>
+          <button id="btn-covers" class="btn-ghost">🎨 Capas</button>
+          <button id="btn-folder" class="btn-ghost">📁 Pasta</button>
+          <button id="btn-remove" class="btn-ghost danger hidden">✕ Remover</button>
+        </div>
+      </section>
+
+      <!-- Full Carousels Below -->
+      <section id="rows-container" class="rows-container"></section>
+      </div>
+    </main>
+
+    <!-- View: Troféus (Steam, Xbox PC, Recomps & PC Local) -->
+    <main id="view-trofeus" class="view">
+      <div class="recomp-banner">
+        <div>
+          <h2>🏆 Troféus &amp; Conquistas</h2>
+          <p id="trophies-subtitle">Acompanhe conquistas da Steam, Xbox PC, Recomps e jogos locais para o perfil ativo.</p>
+        </div>
+        <div class="recomp-banner-actions">
+          <button id="btn-trophies-sync" class="btn-primary">↻ Sincronizar Troféus</button>
+        </div>
+      </div>
+
+      <div id="trophies-progress" class="progress-banner hidden">
+        <div class="progress-top">
+          <strong id="trophies-progress-label">Sincronizando conquistas...</strong>
+          <span id="trophies-progress-pct">0%</span>
+        </div>
+        <div class="disk-bar"><div id="trophies-progress-fill" class="disk-bar-used" style="width:0%"></div></div>
+      </div>
+
+      <div class="trophy-summary-strip">
+        <div class="ts-card"><span class="tc-icon plat">🏆</span><div><strong id="ts-plat">0</strong><small>Platinas</small></div></div>
+        <div class="ts-card"><span class="tc-icon gold">🥇</span><div><strong id="ts-gold">0</strong><small>Ouro</small></div></div>
+        <div class="ts-card"><span class="tc-icon silver">🥈</span><div><strong id="ts-silver">0</strong><small>Prata</small></div></div>
+        <div class="ts-card"><span class="tc-icon bronze">🥉</span><div><strong id="ts-bronze">0</strong><small>Bronze</small></div></div>
+        <div class="ts-card"><span class="tc-icon">📊</span><div><strong id="ts-pct">0%</strong><small id="ts-total">0 / 0 conquistas</small></div></div>
+      </div>
+
+      <div class="trophies-layout">
+        <div id="trophies-games-list" class="trophies-games-list"></div>
+        <div id="trophies-detail-panel" class="panel trophies-detail-panel">
+          <div class="empty-state">Selecione um jogo à esquerda para ver a lista detalhada de conquistas, ou clique em <strong>↻ Sincronizar Troféus</strong>.</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- View: Biblioteca (Orbit 11:35-15:46: Barra de Ícones das Lojas + Emuladores & Recomps) -->
+    <main id="view-biblioteca" class="view">
+      <div class="orbit-store-bar">
+        <div class="orbit-store-pills" id="lib-store-pills"></div>
+        <div class="orbit-lib-quick-inserts">
+          <button id="btn-lib-insert-emu" class="btn-ghost compact" title="Ir para área de Consoles e inserir emulador ou pasta de ROMs">🕹 ＋ Emulador / ROMs</button>
+          <button id="btn-lib-insert-recomp" class="btn-ghost compact" title="Ir para área de Recomps para baixar ou vincular .exe">⚡ ＋ Inserir Recomp</button>
+          <button id="btn-lib-add-exe" class="btn-ghost compact" title="Adicionar qualquer jogo .exe do PC">＋ Jogo .exe</button>
+          <button id="btn-lib-auto-covers" class="btn-primary compact">✨ Capas Ausentes</button>
+        </div>
+      </div>
+
+      <div class="lib-toolbar">
+        <input id="search-input" class="search-input" type="search" placeholder="Buscar jogo por nome ou plataforma..." />
+        <div class="filter-pills" id="filter-pills">
+          <button class="pill active" data-filter="all">Todos</button>
+          <button class="pill" data-filter="installed">✓ Instalados</button>
+          <button class="pill" data-filter="not-installed">☁ Para Instalar</button>
+          <button class="pill" data-filter="favs">♥ Favoritos</button>
+          <button class="pill" data-filter="steam">Steam</button>
+          <button class="pill" data-filter="xbox">Xbox PC</button>
+          <button class="pill" data-filter="epic">Epic</button>
+          <button class="pill" data-filter="gog">GOG</button>
+          <button class="pill" data-filter="prime">Prime / Luna</button>
+          <button class="pill" data-filter="recomp">Recomps</button>
+          <button class="pill" data-filter="emulator">Consoles</button>
+          <button class="pill" data-filter="ea">EA</button>
+          <button class="pill" data-filter="custom">PC Local</button>
+        </div>
+      </div>
+      <div id="lib-recomp-bar" class="lib-recomp-bar hidden">
+        <span>⚡ Catálogo RecompLauncher (+2.400 ports nativos):</span>
+        <button id="btn-lib-recomp-new" class="pill">✨ Novos Recomps</button>
+        <button id="btn-lib-recomp-top" class="pill">⭐ Mais bem avaliados</button>
+        <button id="btn-lib-recomp-all" class="pill">Explorar Todos →</button>
+      </div>
+      <div id="library-grid" class="library-grid"></div>
+    </main>
+
+    <!-- View: Multimídia & IPTV (Streaming Hub estilo Cinema + Xtream Codes + M3U8 + PIP) -->
+    <main id="view-multimidia" class="view">
+      <div class="mm-topbar">
+        <div class="mm-subtabs" id="mm-subtabs">
+          <button class="mm-tab active" data-mm-tab="streamings">🍿 Streamings</button>
+          <button class="mm-tab" data-mm-tab="live">📡 Ao vivo</button>
+          <button class="mm-tab" data-mm-tab="movie">🎬 Filmes</button>
+          <button class="mm-tab" data-mm-tab="series">📺 Séries</button>
+          <button class="mm-tab" data-mm-tab="mylist">🔖 Minha lista</button>
+        </div>
+        <div class="mm-tools">
+          <input id="mm-search" class="search-input compact" type="search" placeholder="Buscar canal, filme ou série..." />
+          <select id="mm-source-select" class="mm-select" title="Lista IPTV ativa"></select>
+          <button id="btn-mm-sources" class="btn-primary compact">⚙ Listas IPTV</button>
+          <button id="btn-mm-yt-pip" class="btn-ghost compact">🪟 YouTube PIP</button>
+        </div>
+      </div>
+
+      <!-- Empty Welcome CTA when no IPTV list is connected yet -->
+      <div id="mm-empty" class="mm-empty hidden">
+        <h2>📺 Central Multimídia &amp; IPTV</h2>
+        <p>Adicione sua lista <strong>Xtream Codes (DNS + Login + Senha)</strong> ou uma lista <strong>M3U / M3U8</strong> para assistir TV ao vivo, filmes e séries com modo <strong>PIP flutuante por cima dos jogos</strong>.</p>
+        <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap; margin-top:16px;">
+          <button id="btn-mm-empty-add" class="btn-primary">＋ Adicionar Lista IPTV / M3U8</button>
+          <button id="btn-mm-empty-streamings" class="btn-primary">🍿 Netflix, Disney+ &amp; Streamings</button>
+          <button id="btn-mm-empty-ytpip" class="btn-ghost">🪟 Abrir YouTube em PIP</button>
+          <button id="btn-mm-empty-yttv" class="btn-ghost">📺 Abrir YouTube TV</button>
+        </div>
+      </div>
+
+      <!-- Sub-view: Streamings Oficiais (Netflix, Disney+, Prime Video, Max, Crunchyroll, Twitch...) -->
+      <div id="mm-streamings-view" class="mm-streamings-view hidden">
+        <div class="recomp-banner" style="margin-top:4px;">
+          <div>
+            <h2>🍿 Streamings Oficiais em PIP Sem Bordas</h2>
+            <p>Faça login uma vez na Netflix, Disney+, Prime Video, Max, Crunchyroll ou Globoplay — assista flutuando por cima dos jogos (PIP sem bordas) ou em janela cinema!</p>
+          </div>
+          <div class="recomp-banner-actions">
+            <button id="btn-stream-add-toggle" class="btn-primary">＋ Adicionar Streaming / Site</button>
+          </div>
+        </div>
+        <div id="stream-add-form" class="stream-add-form hidden">
+          <input id="stream-new-name" class="search-input compact" type="text" placeholder="Nome (ex: Paramount+, Kick, Star+)" />
+          <input id="stream-new-url" class="search-input" type="url" placeholder="URL (ex: https://www.paramountplus.com/)" style="flex:1; max-width:none;" />
+          <button id="btn-stream-save" class="btn-primary compact">✓ Salvar</button>
+          <button id="btn-stream-cancel" class="btn-ghost compact">Cancelar</button>
+        </div>
+        <div id="mm-streamings-grid" class="mm-streamings-grid"></div>
+      </div>
+
+      <!-- Sub-view: Início (Hero Banners + Continuar Assistindo + Top 10 Filmes + Top 10 Séries + Ao Vivo) -->
+      <div id="mm-home-view" class="mm-home-view hidden">
+        <section id="mm-hero-strip" class="mm-hero-strip"></section>
+
+        <section id="mm-continue-sec" class="mm-section hidden">
+          <div class="mm-sec-head"><h3>Continuar assistindo</h3></div>
+          <div id="mm-continue-row" class="mm-continue-row"></div>
+        </section>
+
+        <section id="mm-top-movies-sec" class="mm-section hidden">
+          <div class="mm-sec-head">
+            <h3>Top 10 filmes</h3>
+            <span class="meta-chip" id="mm-movies-total">0 filmes</span>
+          </div>
+          <div id="mm-top-movies-row" class="mm-top10-row"></div>
+        </section>
+
+        <section id="mm-top-series-sec" class="mm-section hidden">
+          <div class="mm-sec-head">
+            <h3>Top 10 séries</h3>
+            <span class="meta-chip" id="mm-series-total">0 séries</span>
+          </div>
+          <div id="mm-top-series-row" class="mm-top10-row"></div>
+        </section>
+
+        <section id="mm-live-sec" class="mm-section hidden">
+          <div class="mm-sec-head">
+            <h3>Ao vivo em destaque</h3>
+            <span class="meta-chip" id="mm-live-total">0 canais</span>
+          </div>
+          <div id="mm-live-row" class="mm-continue-row"></div>
+        </section>
+      </div>
+
+      <!-- Sub-view: Browse Grid (Ao vivo / Filmes / Séries / Minha lista / Busca) -->
+      <div id="mm-browse-view" class="mm-browse-view hidden">
+        <div id="mm-cat-pills" class="filter-pills" style="margin-bottom:14px;"></div>
+        <div id="mm-browse-grid" class="mm-browse-grid"></div>
+      </div>
+    </main>
+
+    <!-- View: Consoles Clássicos & Emuladores (Orbit Systems Style) -->
+    <main id="view-consoles" class="view">
+      <div class="recomp-banner">
+        <div>
+          <h2>🕹 Sistemas, Consoles &amp; Emuladores</h2>
+          <p>Auto-detecção de PCSX2, DuckStation, RPCS3, PPSSPP, Dolphin, Xenia, Switch e RetroArch. Selecione um sistema abaixo para configurar o emulador (.exe) ou importar sua pasta de ROMs/ISOs.</p>
+        </div>
+        <div class="recomp-banner-actions">
+          <button id="btn-emu-refresh" class="btn-primary">↻ Re-escanear Emuladores</button>
+        </div>
+      </div>
+
+      <div id="emulators-grid" class="orbit-systems-grid"></div>
+
+      <section class="store-library-section" style="margin-top:26px;">
+        <div class="lib-toolbar">
+          <h3 id="emu-roms-title" style="font-size:1.2rem;">ROMs &amp; ISOs Importadas</h3>
+          <span id="emu-roms-count" class="meta-chip">0 jogos</span>
+        </div>
+        <div id="emu-roms-grid" class="library-grid"></div>
+      </section>
+    </main>
+
+    <!-- View: Recomps (Base RecompLauncher) -->
+    <main id="view-recomps" class="view">
+      <div class="recomp-banner">
+        <div>
+          <h2>Recompilações Nativas para PC</h2>
+          <p id="recomp-meta">Base oficial do RecompLauncher (recomplauncher.com) — baixe direto do GitHub ou vincule seu .exe local.</p>
+        </div>
+        <div class="recomp-banner-actions">
+          <button id="btn-recomp-add-local" class="btn-primary">＋ Inserir Recomp Local (.exe)</button>
+          <button id="btn-recomp-refresh" class="btn-ghost">↻ Atualizar Catálogo</button>
+          <button id="btn-recomp-site" class="btn-ghost">🌐 RecompLauncher</button>
+          <button id="btn-recomp-gh" class="btn-ghost">↗ Releases GitHub</button>
+        </div>
+      </div>
+
+      <div class="lib-toolbar">
+        <input id="recomp-search" class="search-input" type="search" placeholder="Buscar recompilação por nome, jogo ou console (ex: Zelda, Sonic, N64, X360)..." />
+        <div class="seg-group" id="recomp-sort-pills">
+          <button class="active" data-rsort="popular">🔥 Populares</button>
+          <button data-rsort="new">✨ Novos Recomps</button>
+          <button data-rsort="top-rated">⭐ Mais bem avaliados</button>
+          <button data-rsort="updated">🕒 Atualizados</button>
+        </div>
+      </div>
+
+      <div class="filter-pills" id="recomp-origins" style="margin-bottom: 16px;">
+        <button class="pill active" data-origin="all">Todos</button>
+        <button class="pill" data-origin="installed">Instalados</button>
+      </div>
+
+      <div id="recomp-progress" class="progress-banner hidden">
+        <div class="progress-top">
+          <strong id="recomp-progress-label">Preparando download...</strong>
+          <span id="recomp-progress-pct">0%</span>
+        </div>
+        <div class="disk-bar"><div id="recomp-progress-fill" class="disk-bar-used" style="width:0%"></div></div>
+      </div>
+
+      <div id="recomp-grid" class="recomp-grid"></div>
+    </main>
+
+    <!-- View: Lojas & Ofertas (Orbit 11:57+: Ofertas Ao Vivo + Lojas Oficiais no App + Contas) -->
+    <main id="view-lojas" class="view">
+      <div class="recomp-banner">
+        <div>
+          <h2>🛒 Lojas, Ofertas &amp; Contas (<span id="stores-profile-label">Perfil</span>)</h2>
+          <p>Compare descontos ao vivo, compre jogos direto dentro do LumeStation (estilo Heroic/Orbit) e sincronize Steam, Xbox, Epic, GOG, Prime/Luna e EA.</p>
+        </div>
+        <div class="recomp-banner-actions">
+          <button id="btn-stores-open-browser" class="btn-primary">🛒 Abrir Loja no App</button>
+          <button id="btn-stores-auto-covers" class="btn-ghost">✨ Capas Ausentes</button>
+          <button id="btn-stores-scan-auto" class="btn-ghost">🔍 Varrer PC</button>
+          <button id="btn-stores-scan-folder" class="btn-ghost">📂 Varrer Pasta</button>
+        </div>
+      </div>
+
+      <div class="stores-subtabs" id="stores-subtabs">
+        <button class="pill active" data-stores-tab="deals">🔥 Ofertas em R$</button>
+        <button class="pill" data-stores-tab="ggdeals">🏆 Melhores Promoções (GG.deals BR)</button>
+        <button class="pill" data-stores-tab="shop">🛒 Lojas Oficiais (No App)</button>
+        <button class="pill" data-stores-tab="accounts">🔑 Minhas Contas &amp; Biblioteca</button>
+      </div>
+
+      <!-- Sub-panel 1: Live PC Game Deals & Price Comparator (Orbit 11:57+ / 16:00+) -->
+      <section id="stores-deals-panel">
+        <div class="deals-toolbar">
+          <input id="deals-search" class="search-input compact" type="search" placeholder="Buscar jogo em promoção (ex: Cyberpunk, Elden Ring, Call of Duty)..." style="max-width:380px;" />
+          <div class="filter-pills" id="deals-store-pills">
+            <button class="pill active" data-dstore="all">Todas</button>
+            <button class="pill" data-dstore="steam">Steam</button>
+            <button class="pill" data-dstore="epic">Epic Games</button>
+            <button class="pill" data-dstore="gog">GOG</button>
+            <button class="pill" data-dstore="humble">Humble</button>
+            <button class="pill" data-dstore="fanatical">Fanatical</button>
+          </div>
+          <div class="seg-group" id="deals-sort-pills">
+            <button class="active" data-dsort="dealrating">🔥 Destaques</button>
+            <button data-dsort="savings">% Maior Desconto</button>
+            <button data-dsort="price">$ Menor Preço</button>
+          </div>
+        </div>
+        <div id="deals-grid" class="deals-grid"></div>
+      </section>
+
+      <!-- Sub-panel 1B: Melhores Promoções Brasil & GG.deals -->
+      <section id="stores-ggdeals-panel" class="hidden">
+        <div class="recomp-banner" style="margin-top:0;">
+          <div>
+            <h3>🏆 Melhores Promoções PC no Brasil (R$) &amp; GG.deals</h3>
+            <p id="ggdeals-br-sub">Destaques oficiais da Steam Brasil em Reais (R$) + acesso direto ao comparador completo <strong>GG.deals Brasil</strong> dentro do LumeStation.</p>
+          </div>
+          <div class="recomp-banner-actions">
+            <button id="btn-open-ggdeals-app" class="btn-primary">🏆 Abrir GG.deals Brasil no App (R$)</button>
+            <button id="btn-refresh-br-deals" class="btn-ghost">↻ Atualizar Destaques BR</button>
+          </div>
+        </div>
+        <div id="ggdeals-br-grid" class="deals-grid"></div>
+      </section>
+
+      <!-- Sub-panel 2: Direct Official Storefront Launcher Buttons (Orbit Visual Identity) -->
+      <section id="stores-shop-panel" class="hidden">
+        <div id="orbit-shop-grid" class="orbit-shop-grid"></div>
+      </section>
+
+      <!-- Sub-panel 3: Connected Store Accounts & Library -->
+      <section id="stores-accounts-panel" class="hidden">
+        <div id="stores-grid" class="stores-grid"></div>
+
+        <!-- Biblioteca completa da loja selecionada (Instalados + Não Instalados) -->
+        <section id="store-library-section" class="store-library-section">
+          <div class="lib-toolbar" style="margin-top: 26px;">
+            <div>
+              <h3 id="store-lib-title" style="font-size:1.25rem; margin-bottom:2px;">Biblioteca das Lojas Conectadas</h3>
+              <small id="store-lib-sub" style="color:var(--muted);">Clique em uma loja acima ou faça login para ver todos os jogos instalados e não instalados.</small>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <input id="store-lib-search" class="search-input compact" type="search" placeholder="Filtrar jogos da loja..." />
+              <div class="filter-pills" id="store-lib-status-pills">
+                <button class="pill active" data-st-filter="all">Todos</button>
+                <button class="pill" data-st-filter="not-installed">☁ Não Instalados</button>
+                <button class="pill" data-st-filter="installed">✓ Instalados</button>
+              </div>
+            </div>
+          </div>
+          <div id="store-library-grid" class="library-grid"></div>
+        </section>
+      </section>
+    </main>
+
+    <!-- View: Transmitir (Jogo Remoto: Apollo/Parsec + Live Broadcast: Console FFmpeg GPU & OBS Estúdio) -->
+    <main id="view-transmitir" class="view">
+      <div class="mm-topbar">
+        <div class="mm-subtabs" id="tx-subtabs">
+          <button class="mm-tab active" data-tx-tab="remote">📱 Jogo Remoto (Apollo &amp; Parsec)</button>
+          <button class="mm-tab" data-tx-tab="live">🔴 Live / Broadcast (Twitch, YouTube, Insta, FB)</button>
+        </div>
+        <div class="mm-tools">
+          <button id="btn-tx-diagnose" class="btn-primary compact">⚡ Testar Rede &amp; Calibrar GPU</button>
+          <button id="btn-tx-refresh" class="btn-ghost compact">↻ Atualizar Status</button>
+        </div>
+      </div>
+
+      <!-- Shared Hardware + Network Auto-Calibration Banner -->
+      <div class="tx-diag-banner" id="tx-diag-banner">
+        <div class="tx-diag-main">
+          <div class="tx-diag-badge">⚙ AUTO-CALIBRAÇÃO MÁQUINA + INTERNET</div>
+          <h3 id="tx-diag-title">Detectando GPU e rede local...</h3>
+          <p id="tx-diag-summary">O LumeStation analisa sua placa de vídeo e velocidade de upload para configurar a máxima qualidade e menor latência possível.</p>
+        </div>
+        <div class="tx-diag-metrics">
+          <div class="tx-metric"><small>ENCODER GPU</small><strong id="tx-m-encoder">--</strong></div>
+          <div class="tx-metric"><small>IP REDE LOCAL</small><strong id="tx-m-ip">--</strong></div>
+          <div class="tx-metric"><small>UPLOAD / PING</small><strong id="tx-m-net">--</strong></div>
+          <div class="tx-metric"><small>BITRATE IDEAL</small><strong id="tx-m-bitrate">--</strong></div>
+        </div>
+      </div>
+
+      <!-- Third-Party Download / Install Progress Bar -->
+      <div id="tx-install-progress" class="progress-banner hidden">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px;">
+          <strong id="tx-inst-msg">Preparando instalação...</strong>
+          <span id="tx-inst-pct" class="acf-pct">0%</span>
+        </div>
+        <div class="disk-bar"><div id="tx-inst-fill" class="disk-bar-used" style="width:0%"></div></div>
+      </div>
+
+      <!-- SUB-VIEW 1: JOGO REMOTO (APOLLO / SUNSHINE + PARSEC OFICIAL) -->
+      <section id="tx-remote-view" class="tx-section">
+        <div class="tx-cards-grid">
+          <!-- Card: Apollo (Recomendado — Moonlight + Monitor Virtual) -->
+          <div class="tx-card featured" id="tx-card-apollo">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag">★ RECOMENDADO · MOONLIGHT + TELA VIRTUAL</span>
+                <h3>🚀 Apollo Host</h3>
+              </div>
+              <span id="tx-st-apollo" class="tx-status-pill">○ Verificando...</span>
+            </div>
+            <p class="tx-card-desc">Transmite a tela do PC em baixíssima latência para <strong>Smart TVs, Xbox, Nintendo Switch desbloqueado, Tablets, Celulares e outros PCs</strong> usando o app <strong>Moonlight</strong>. Cria automaticamente um monitor virtual na resolução e taxa de quadros do aparelho remoto.</p>
+            <div class="tx-info-strip">
+              <span>📡 IP para Moonlight: <strong id="tx-apollo-ip">--</strong></span>
+              <button id="btn-tx-copy-ip" class="btn-ghost compact">📋 Copiar IP</button>
+              <span id="tx-lume-reg-badge" class="meta-chip">LumeStation no Moonlight: --</span>
+            </div>
+            <div class="tx-card-actions" id="tx-apollo-actions">
+              <button id="btn-apollo-install" class="btn-primary">⬇ Instalar Apollo (Oficial)</button>
+              <button id="btn-apollo-start" class="btn-primary hidden">▶ Iniciar Host</button>
+              <button id="btn-apollo-stop" class="btn-ghost danger hidden">■ Parar</button>
+              <button id="btn-apollo-autoconfig" class="btn-ghost hidden">⚡ Auto-Configurar GPU/Rede</button>
+              <button id="btn-apollo-pin" class="btn-ghost hidden">🔑 Parear PIN (Moonlight)</button>
+            </div>
+          </div>
+
+          <!-- Card: Parsec (Versão Oficial) -->
+          <div class="tx-card" id="tx-card-parsec">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag alt">🌐 ACESSO FORA DE CASA &amp; CO-OP ONLINE</span>
+                <h3>🎮 Parsec (Versão Oficial)</h3>
+              </div>
+              <span id="tx-st-parsec" class="tx-status-pill">○ Verificando...</span>
+            </div>
+            <p class="tx-card-desc">Ideal para jogar seu PC à distância pela internet sem precisar abrir portas no roteador, ou convidar amigos para jogar <strong>co-op local online</strong> com controle.</p>
+            <div class="tx-card-actions">
+              <button id="btn-parsec-install" class="btn-primary">⬇ Instalar Parsec (Oficial)</button>
+              <button id="btn-parsec-launch" class="btn-primary hidden">▶ Abrir Parsec</button>
+              <button id="btn-parsec-tune" class="btn-ghost hidden">⚡ Calibrar Bitrate / HEVC</button>
+            </div>
+          </div>
+
+          <!-- Card: Sunshine (Opcional / Detectado) -->
+          <div class="tx-card compact-card" id="tx-card-sunshine">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag muted">ALTERNATIVA CLÁSSICA MOONLIGHT</span>
+                <h3>☀ Sunshine Host</h3>
+              </div>
+              <span id="tx-st-sunshine" class="tx-status-pill">○ Verificando...</span>
+            </div>
+            <p class="tx-card-desc">Se você já usa o Sunshine clássico, o LumeStation detecta automaticamente, calibra o encoder de hardware e registra o LumeStation no Moonlight.</p>
+            <div class="tx-card-actions">
+              <button id="btn-sunshine-install" class="btn-ghost">⬇ Instalar Sunshine (Oficial)</button>
+              <button id="btn-sunshine-start" class="btn-primary hidden">▶ Iniciar</button>
+              <button id="btn-sunshine-autoconfig" class="btn-ghost hidden">⚡ Auto-Configurar</button>
+              <button id="btn-sunshine-pin" class="btn-ghost hidden">🔑 PIN Moonlight</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tx-guide-box">
+          <strong>📺 Como jogar na TV, Xbox, Switch desbloqueado, Tablet ou Celular:</strong>
+          <ol>
+            <li>Instale o <strong>Apollo</strong> acima (com seu consentimento) e clique em <strong>⚡ Auto-Configurar</strong> — o LumeStation já ajusta o encoder da sua GPU e se cadastra como app principal.</li>
+            <li>No aparelho remoto (Smart TV, Xbox, Nintendo Switch via homebrew, Android/iOS), abra o app gratuito <strong>Moonlight</strong> e conecte no IP <strong id="tx-guide-ip">--</strong>.</li>
+            <li>Clique em <strong>🔑 Parear PIN</strong> aqui no LumeStation, digite os 4 dígitos exibidos no Moonlight e escolha <strong>LumeStation (Console Mode)</strong>!</li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- SUB-VIEW 2: LIVE / BROADCAST (MODO CONSOLE FFMPEG GPU + MODO ESTÚDIO OBS) -->
+      <section id="tx-live-view" class="tx-section hidden">
+        <!-- Mode Switcher -->
+        <div class="tx-mode-bar">
+          <div class="seg-group" id="bc-mode-picker">
+            <button class="active" data-bc-mode="console">🎮 Modo Console (Integrado — FFmpeg GPU)</button>
+            <button data-bc-mode="obs">🎬 Modo Estúdio (OBS Studio + WebSocket)</button>
+          </div>
+          <div class="tx-live-status-strip" id="bc-live-strip">
+            <span class="tx-live-dot" id="bc-live-dot"></span>
+            <strong id="bc-status-txt">Pronto para transmitir</strong>
+            <span id="bc-stats-meta" class="meta-chip">00:00 · -- FPS · -- kbps</span>
+          </div>
+        </div>
+
+        <!-- Platform Selector (shared across Console Mode & OBS Profile generator) -->
+        <div class="bc-platforms-grid" id="bc-platforms">
+          <button class="bc-plat-btn active" data-bc-plat="twitch" style="--bp-rgb:145,70,255;"><strong>🟣 Twitch</strong><small>rtmp://live.twitch.tv/app</small></button>
+          <button class="bc-plat-btn" data-bc-plat="youtube" style="--bp-rgb:255,0,51;"><strong>🔴 YouTube Live</strong><small>rtmp://a.rtmp.youtube.com/live2</small></button>
+          <button class="bc-plat-btn" data-bc-plat="instagram" style="--bp-rgb:225,48,108;"><strong>📸 Instagram Live</strong><small>Live Producer · 9:16 Vertical</small></button>
+          <button class="bc-plat-btn" data-bc-plat="facebook" style="--bp-rgb:24,119,242;"><strong>🔵 Facebook Gaming</strong><small>rtmps://live-api-s.facebook.com</small></button>
+          <button class="bc-plat-btn" data-bc-plat="kick" style="--bp-rgb:83,252,24;"><strong>🟢 Kick</strong><small>RTMPS Ingest</small></button>
+          <button class="bc-plat-btn" data-bc-plat="custom" style="--bp-rgb:56,189,248;"><strong>⚙ RTMP Personalizado</strong><small>Qualquer servidor RTMP/RTMPS</small></button>
+        </div>
+
+        <!-- MODE 1 PANEL: CONSOLE INTEGRATED (FFMPEG GPU) -->
+        <div id="bc-console-panel" class="tx-card">
+          <div class="tx-card-head">
+            <div>
+              <span class="tx-rec-tag">🎮 TRANSMISSÃO EM 1 CLIQUE · ACELERAÇÃO GPU (NVENC / AMF / QSV)</span>
+              <h3>Modo Console Integrado</h3>
+            </div>
+            <span id="bc-ffmpeg-status" class="tx-status-pill">○ Verificando FFmpeg...</span>
+          </div>
+
+          <div id="bc-ffmpeg-install-box" class="tx-consent-inline hidden">
+            <p>O <strong>Modo Console</strong> usa o motor open-source <strong>FFmpeg</strong> (em <code>Data\tools\ffmpeg</code>) com aceleração da sua GPU para transmitir com impacto mínimo de CPU.</p>
+            <button id="btn-bc-install-ffmpeg" class="btn-primary">⬇ Instalar Motor FFmpeg (Oficial)</button>
+          </div>
+
+          <div class="bc-form-grid">
+            <div class="bc-field wide" id="bc-custom-server-wrap" style="display:none;">
+              <label>URL do Servidor RTMP / RTMPS</label>
+              <input id="bc-server-url" class="search-input" type="text" placeholder="rtmps://servidor.exemplo.com/app/" style="max-width:none;" />
+            </div>
+            <div class="bc-field wide">
+              <label>Chave de Transmissão (Stream Key) <small style="color:var(--muted);">— salva apenas no seu perfil local</small></label>
+              <div style="display:flex; gap:8px;">
+                <input id="bc-stream-key" class="search-input" type="password" placeholder="Cole aqui a chave da Twitch, YouTube, Instagram ou Facebook..." style="flex:1; max-width:none;" />
+                <button id="btn-bc-toggle-key" class="btn-ghost compact" title="Mostrar/Ocultar chave">👁</button>
+              </div>
+            </div>
+
+            <div class="bc-field">
+              <label>Resolução</label>
+              <select id="bc-res" class="mm-select">
+                <option value="1920x1080">1080p (1920×1080 Full HD)</option>
+                <option value="1280x720">720p (1280×720 HD)</option>
+                <option value="2560x1440">1440p (2560×1440 QHD)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>FPS</label>
+              <select id="bc-fps" class="mm-select">
+                <option value="60">60 FPS (Fluido)</option>
+                <option value="30">30 FPS (Leve / Instagram)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Bitrate (kbps)</label>
+              <input id="bc-bitrate" class="search-input compact" type="number" min="1500" max="15000" step="500" value="6000" />
+            </div>
+            <div class="bc-field">
+              <label>Encoder</label>
+              <select id="bc-encoder" class="mm-select">
+                <option value="auto">Automático (Melhor GPU)</option>
+                <option value="nvenc">NVIDIA NVENC</option>
+                <option value="amf">AMD AMF</option>
+                <option value="qsv">Intel QuickSync</option>
+                <option value="x264">CPU x264</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Microfone / Áudio</label>
+              <select id="bc-audio" class="mm-select">
+                <option value="">Sem microfone (Áudio silencioso)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Formato da Tela</label>
+              <button id="bc-vertical-toggle" class="toggle-btn" style="width:100%;">🖥 Horizontal 16:9</button>
+            </div>
+          </div>
+
+          <div class="tx-card-actions" style="margin-top:16px;">
+            <button id="btn-bc-start" class="btn-primary bc-go-live-btn">🔴 Iniciar Transmissão ao Vivo</button>
+            <button id="btn-bc-stop" class="btn-ghost danger hidden">■ Encerrar Transmissão</button>
+            <button id="btn-bc-auto" class="btn-ghost">⚡ Auto-Configurar (GPU + Internet)</button>
+            <button id="btn-bc-save" class="btn-ghost">💾 Salvar Configurações</button>
+          </div>
+        </div>
+
+        <!-- MODE 2 PANEL: STUDIO MODE (OBS STUDIO + WEBSOCKET v5) -->
+        <div id="bc-obs-panel" class="tx-card hidden">
+          <div class="tx-card-head">
+            <div>
+              <span class="tx-rec-tag alt">🎬 CENAS AVANÇADAS, OVERLAYS, WEBCAM &amp; ALERTAS</span>
+              <h3>Modo Estúdio — OBS Studio (WebSocket v5)</h3>
+            </div>
+            <span id="bc-obs-status" class="tx-status-pill">○ Desconectado</span>
+          </div>
+
+          <p class="tx-card-desc">Use o poder completo do <strong>OBS Studio</strong> controlado direto pelo LumeStation: instale ou abra o OBS já com um perfil calibrado para sua GPU e internet, inicie/pare lives, grave clipes, troque cenas e mute o microfone sem sair do console.</p>
+
+          <div class="tx-card-actions" style="margin-bottom:14px;">
+            <button id="btn-obs-install" class="btn-primary">⬇ Instalar OBS Studio (Oficial)</button>
+            <button id="btn-obs-autoconfig" class="btn-ghost">⚡ Criar Perfil Otimizado LumeStation</button>
+            <button id="btn-obs-launch" class="btn-primary hidden">▶ Abrir OBS Studio</button>
+          </div>
+
+          <div class="bc-obs-conn-row">
+            <input id="obs-host" class="search-input compact" type="text" value="127.0.0.1" placeholder="Host (127.0.0.1)" style="width:140px;" />
+            <input id="obs-port" class="search-input compact" type="number" value="4455" placeholder="Porta (4455)" style="width:100px;" />
+            <input id="obs-pass" class="search-input compact" type="password" placeholder="Senha do OBS WebSocket (se houver)" style="flex:1; max-width:280px;" />
+            <button id="btn-obs-connect" class="btn-primary compact">🔌 Conectar ao OBS</button>
+            <button id="btn-obs-disconnect" class="btn-ghost danger compact hidden">Desconectar</button>
+          </div>
+
+          <!-- Live OBS Controls (visible when connected) -->
+          <div id="bc-obs-controls" class="bc-obs-controls hidden">
+            <div class="tx-card-actions">
+              <button id="btn-obs-toggle-stream" class="btn-primary bc-go-live-btn">🔴 Iniciar Live no OBS</button>
+              <button id="btn-obs-toggle-rec" class="btn-ghost">⏺ Iniciar Gravação</button>
+              <button id="btn-obs-refresh" class="btn-ghost">↻ Atualizar Cenas</button>
+            </div>
+            <div class="bc-obs-subblock">
+              <small>CENAS DO OBS (CLIQUE PARA TROCAR AO VIVO)</small>
+              <div id="obs-scenes-list" class="filter-pills"></div>
+            </div>
+            <div class="bc-obs-subblock">
+              <small>ENTRADAS DE ÁUDIO (CLIQUE PARA MUTAR / DESMUTAR)</small>
+              <div id="obs-audio-list" class="filter-pills"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- View: Sistema -->
+    <main id="view-sistema" class="view">
+      <div class="system-layout">
+        <div class="panel">
+          <h3>Ficha Técnica do Hardware</h3>
+          <div id="sys-hardware" class="kv-list"></div>
+          <h4 class="subhead">Armazenamento</h4>
+          <div id="sys-disks" class="disks-list"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Aparência, Skins &amp; Big Picture</h3>
+          <div class="setting-row">
+            <div>
+              <strong>Skin / Layout do Console (F8)</strong>
+              <small>Muda completamente o layout da tela inicial</small>
+            </div>
+            <div class="seg-group" id="skin-picker">
+              <button data-skin-opt="ps5">PS5</button>
+              <button data-skin-opt="orbit">🪐 Orbit</button>
+              <button data-skin-opt="lume">LUME Hub</button>
+              <button data-skin-opt="bigpicture">Big Picture</button>
+              <button data-skin-opt="shelf3d">Shelf 3D</button>
+              <button data-skin-opt="xbox">Xbox Series</button>
+              <button data-skin-opt="switch">Switch</button>
+              <button data-skin-opt="sidebar">Sidebar</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Modo Big Picture (TV / Sofá)</strong>
+              <small>Amplia fontes, cards e botões para leitura à distância</small>
+            </div>
+            <button id="toggle-bigpicture" class="toggle-btn">Desligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Tema Visual</strong>
+              <small>Paleta de destaque do console</small>
+            </div>
+            <div class="seg-group" id="theme-picker">
+              <button data-theme-opt="aurora">Aurora</button>
+              <button data-theme-opt="obsidian">Obsidian</button>
+              <button data-theme-opt="solar">Solar</button>
+              <button data-theme-opt="mint">Mint</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Formato das Capas</strong>
+              <small>Proporção dos cards nas fileiras</small>
+            </div>
+            <div class="seg-group" id="cover-picker">
+              <button data-cover-opt="poster">Poster 2:3</button>
+              <button data-cover-opt="square">Quadrada</button>
+              <button data-cover-opt="wide">Wide 16:9</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Cor Dinâmica da Capa</strong>
+              <small>Extrai a cor dominante da arte para o aro e brilho do fundo</small>
+            </div>
+            <button id="toggle-dynamic-glow" class="toggle-btn">Ligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Perguntar Perfil ao Abrir</strong>
+              <small>Mostrar tela "Quem está jogando?" ao iniciar o LUME</small>
+            </div>
+            <button id="toggle-ask-profile" class="toggle-btn">Desligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Sons da Interface</strong>
+              <small>Feedback sonoro ao navegar e confirmar</small>
+            </div>
+            <button id="toggle-sounds" class="toggle-btn">Ligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Abertura estilo BIOS</strong>
+              <small>Mostrar ficha técnica ao iniciar o LUME</small>
+            </div>
+            <button id="toggle-bios" class="toggle-btn">Ligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Tela Cheia Automática</strong>
+              <small>Modo console sem bordas (atalho F11)</small>
+            </div>
+            <button id="toggle-fullscreen" class="toggle-btn">Ligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Overlay de FPS &amp; Hardware (F9 · Shift+F9 alterna Benchmarks)</strong>
+              <small>HUD transparente click-through por cima dos jogos (suporta layout Benchmarks RTSS)</small>
+            </div>
+            <button id="toggle-fps-overlay" class="toggle-btn">Desligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Estilo &amp; Posição do FPS</strong>
+              <small id="presentmon-status">Intel PresentMon ETW + NVIDIA NVML / RTSS</small>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <div class="seg-group" id="fps-style-picker">
+                <button data-fstyle="lume">LUME</button>
+                <button data-fstyle="benchmarks">📊 Benchmarks</button>
+                <button data-fstyle="bar">Barra</button>
+                <button data-fstyle="classic">Clássico</button>
+                <button data-fstyle="minimal">Mínimo</button>
+              </div>
+              <div class="seg-group" id="fps-corner-picker">
+                <button data-fcorner="tl">↖</button>
+                <button data-fcorner="tr">↗</button>
+                <button data-fcorner="bl">↙</button>
+                <button data-fcorner="br">↘</button>
+              </div>
+              <button id="btn-install-presentmon" class="toggle-btn">⬇ PresentMon</button>
+            </div>
+          </div>
+
+          <div class="setting-row gamemode-setting-box">
+            <div style="min-width:0;">
+              <strong>🚀 Modo Jogo (Boost de FPS &amp; Latência — 100% Reversível)</strong>
+              <small id="sys-gamemode-desc">Pausa apps de fundo, GameDVR, ajusta plano de energia para Desempenho Máximo, ativa timer 1ms e libera RAM. Restaura tudo ao voltar ao Modo Normal.</small>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex-shrink:0;">
+              <button id="btn-sys-gamemode" class="btn-primary compact">🚀 Ativar Modo Jogo</button>
+              <button id="btn-sys-gamemode-admin" class="btn-ghost compact" title="Opcional: eleva o LUME para também pausar serviços do Windows (SysMain, WSearch, DiagTrack)">🛡️ Admin</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Notificações Estilo PS5 por Cima de Jogos</strong>
+              <small>Popups nativos click-through ao abrir jogos ou conectar controle</small>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button id="btn-test-toast" class="toggle-btn">Testar</button>
+              <button id="toggle-native-toasts" class="toggle-btn">Ligado</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Modo Desempenho Automático</strong>
+              <small>Suspende a WebView em segundo plano enquanto você joga</small>
+            </div>
+            <button id="toggle-auto-perf" class="toggle-btn">Ligado</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Formato do Relógio</strong>
+              <small>24 horas ou 12 horas (AM/PM)</small>
+            </div>
+            <button id="toggle-clock" class="toggle-btn">24h</button>
+          </div>
+
+          <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+              <div>
+                <strong>API Key SteamGridDB</strong>
+                <small>Chave gratuita para buscar milhares de capas e fundos HD</small>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-sys-auto-covers" class="toggle-btn on">✨ Baixar Capas Ausentes</button>
+                <button id="btn-sys-sgdb-link" class="toggle-btn">Obter Chave ↗</button>
+              </div>
+            </div>
+            <div class="inline-form">
+              <input id="sys-sgdb-key" class="search-input" type="password" placeholder="Cole sua chave API do SteamGridDB aqui..." />
+              <button id="btn-sys-sgdb-save" class="btn-ghost">Salvar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Console Key Hints (Right-aligned clean bar like console OS) -->
+    <footer class="footer-hints">
+      <div class="hint"><kbd>Enter</kbd> Selecionar</div>
+      <div class="hint"><kbd>Esc</kbd> Voltar</div>
+      <div class="hint"><kbd>Clique Dir.</kbd> Opções</div>
+      <div class="hint"><kbd>/</kbd> Pesquisar</div>
+      <div class="hint"><kbd>Q</kbd><kbd>E</kbd> Seções</div>
+      <div class="hint"><kbd>F5</kbd><kbd>F6</kbd><kbd>F7</kbd> Música</div>
+      <div class="hint"><kbd>F8</kbd> Skin</div>
+      <div class="hint"><kbd>F10</kbd> Player</div>
+      <div class="hint"><kbd>Tab</kbd> / <kbd>Guide</kbd> Central</div>
+    </footer>
+  </div>
+
+  <!-- Central LUME (Quick Overlay Drawer) -->
+  <aside id="central-backdrop" class="central-backdrop hidden">
+    <div class="central-drawer" role="dialog" aria-label="Central LUME">
+      <div class="central-head">
+        <div class="lume-mark">
+          <img class="lume-logo small" src="./lume-icon.svg" alt="LumeStation" />
+          <span>CENTRAL <strong>LumeStation</strong></span>
+        </div>
+        <button id="btn-central-close" class="icon-btn">✕</button>
+      </div>
+
+      <div id="central-running" class="central-card">
+        <span class="central-label">SESSÃO ATUAL</span>
+        <strong id="central-running-title">Nenhum jogo em execução</strong>
+        <p id="central-running-sub">Inicie qualquer título da sua biblioteca para monitorar aqui.</p>
+        <div id="central-running-actions" class="central-btn-row hidden">
+          <button id="btn-close-running" class="btn-ghost danger">Encerrar Jogo</button>
+        </div>
+      </div>
+
+      <div class="central-card">
+        <span class="central-label">MÍDIA &amp; ENTRETENIMENTO</span>
+        <div class="media-bar">
+          <button class="quick-tile" data-media="prev" title="Faixa anterior"><span>⏮</span></button>
+          <button class="quick-tile" data-media="playpause" title="Play / Pause"><span>⏯</span></button>
+          <button class="quick-tile" data-media="next" title="Próxima faixa"><span>⏭</span></button>
+          <button class="quick-tile" data-media="mute" title="Mudo"><span>🔇</span></button>
+          <button id="q-youtube" class="quick-tile" title="Abrir YouTube TV"><span>📺</span><small>YouTube TV</small></button>
+        </div>
+      </div>
+
+      <div class="central-card">
+        <span class="central-label">CONTROLES RÁPIDOS</span>
+        <div class="quick-grid">
+          <button id="q-gamemode" class="quick-tile"><span>🚀</span><small id="q-gamemode-lbl">Modo Jogo</small></button>
+          <button id="q-transmitir" class="quick-tile"><span>📡</span><small>Transmitir</small></button>
+          <button id="q-fps" class="quick-tile"><span>📊</span><small>FPS (F9)</small></button>
+          <button id="q-benchmarks" class="quick-tile"><span>📈</span><small>Benchmarks</small></button>
+          <button id="q-bigpicture" class="quick-tile"><span>🖥</span><small>Big Picture</small></button>
+          <button id="q-skin" class="quick-tile"><span>🎨</span><small>Skin</small></button>
+          <button id="q-perf" class="quick-tile"><span>⚡</span><small>Desempenho</small></button>
+          <button id="q-profiles" class="quick-tile"><span>👤</span><small>Perfis</small></button>
+          <button id="q-fullscreen" class="quick-tile"><span>⛶</span><small>Tela Cheia</small></button>
+          <button id="q-sounds" class="quick-tile"><span>🔊</span><small>Sons UI</small></button>
+          <button id="q-theme" class="quick-tile"><span>✦</span><small>Tema</small></button>
+          <button id="q-add" class="quick-tile"><span>＋</span><small>Add Jogo</small></button>
+        </div>
+      </div>
+
+      <div class="central-card">
+        <span class="central-label">SISTEMA</span>
+        <div id="central-sys" class="central-sys"></div>
+      </div>
+
+      <div class="central-power">
+        <button id="btn-minimize" class="btn-ghost">Minimizar</button>
+        <button id="btn-quit" class="btn-ghost danger">Sair do LumeStation</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Modal: Perfis (Quem está jogando?) -->
+  <div id="profile-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-label="Perfis do LUME CONSOLE">
+      <div class="modal-head">
+        <div>
+          <h3>👤 Quem está jogando?</h3>
+          <p>Cada perfil mantém histórico, favoritos, contas das lojas e troféus totalmente separados.</p>
+        </div>
+        <button id="btn-profile-close" class="icon-btn">✕</button>
+      </div>
+
+      <div id="profiles-grid" class="profiles-grid"></div>
+
+      <div class="profile-create-box">
+        <h4>Criar Novo Perfil</h4>
+        <div class="profile-create-form">
+          <input id="new-profile-name" class="search-input" type="text" maxlength="28" placeholder="Nome do jogador (ex: Lucas, Ana)..." />
+          <div id="new-profile-icons" class="mini-picker">
+            <button type="button" class="mini-opt active" data-icon="🎮">🎮</button>
+            <button type="button" class="mini-opt" data-icon="⚡">⚡</button>
+            <button type="button" class="mini-opt" data-icon="🚀">🚀</button>
+            <button type="button" class="mini-opt" data-icon="🦊">🦊</button>
+            <button type="button" class="mini-opt" data-icon="👾">👾</button>
+            <button type="button" class="mini-opt" data-icon="🏆">🏆</button>
+          </div>
+          <div id="new-profile-colors" class="mini-picker">
+            <button type="button" class="color-opt active" data-color="#7c5cff" style="background:#7c5cff"></button>
+            <button type="button" class="color-opt" data-color="#38bdf8" style="background:#38bdf8"></button>
+            <button type="button" class="color-opt" data-color="#10b981" style="background:#10b981"></button>
+            <button type="button" class="color-opt" data-color="#f59e0b" style="background:#f59e0b"></button>
+            <button type="button" class="color-opt" data-color="#f43f5e" style="background:#f43f5e"></button>
+            <button type="button" class="color-opt" data-color="#ec4899" style="background:#ec4899"></button>
+          </div>
+          <button id="btn-create-profile" class="btn-primary">＋ Criar &amp; Entrar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Varrer PC por Jogos -->
+  <div id="scan-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-label="Varrer PC por Jogos">
+      <div class="modal-head">
+        <div>
+          <h3>🔍 Varrer PC por Jogos</h3>
+          <p id="scan-subtitle">Descubra jogos instalados em pastas do PC e importe para o LUME CONSOLE.</p>
+        </div>
+        <button id="btn-scan-close" class="icon-btn">✕</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <button id="btn-scan-auto" class="btn-primary">Varredura Automática (Drives)</button>
+        <button id="btn-scan-pick" class="btn-ghost">📂 Escolher Pasta...</button>
+        <button id="btn-scan-select-all" class="btn-ghost hidden">Selecionar Todos</button>
+      </div>
+
+      <div id="scan-progress" class="progress-banner hidden">
+        <div class="progress-top">
+          <strong id="scan-progress-label">Iniciando varredura...</strong>
+          <span id="scan-progress-pct">0%</span>
+        </div>
+        <div class="disk-bar"><div id="scan-progress-fill" class="disk-bar-used" style="width:0%"></div></div>
+      </div>
+
+      <div id="scan-results" class="scan-results">
+        <div class="empty-state">Clique em <strong>Varredura Automática</strong> ou escolha uma pasta (ex: D:\Jogos) para localizar seus jogos.</div>
+      </div>
+
+      <div class="modal-foot">
+        <span id="scan-count" class="meta-chip">0 selecionado(s)</span>
+        <div style="display:flex; gap:10px;">
+          <button id="btn-scan-cancel" class="btn-ghost">Fechar</button>
+          <button id="btn-scan-import" class="btn-primary" disabled>Importar Selecionados</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Buscar Capas (SteamGridDB) -->
+  <div id="covers-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide" role="dialog" aria-label="Buscar Capas SteamGridDB">
+      <div class="modal-head">
+        <div>
+          <h3>🎨 Buscar Capas &amp; Fundos — SteamGridDB</h3>
+          <p id="covers-target-label">Jogo selecionado</p>
+        </div>
+        <button id="btn-covers-close" class="icon-btn">✕</button>
+      </div>
+
+      <div class="sgdb-key-bar">
+        <span id="covers-source-badge" class="badge">MODO PÚBLICO</span>
+        <input id="covers-api-key" class="search-input compact" type="password" placeholder="API Key SteamGridDB (opcional, gratuita em steamgriddb.com/preferences/api)" />
+        <button id="btn-covers-save-key" class="btn-ghost compact">Salvar Chave</button>
+        <button id="btn-covers-get-key" class="btn-ghost compact">Obter Chave ↗</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <input id="covers-query" class="search-input" type="search" placeholder="Nome do jogo para buscar capas..." />
+        <button id="btn-covers-search" class="btn-primary">Buscar</button>
+        <div class="seg-group" id="covers-kind-picker">
+          <button class="active" data-kind="grid">Capas (Grid)</button>
+          <button data-kind="hero">Fundos (Hero)</button>
+        </div>
+        <button id="btn-covers-local" class="btn-primary">📂 Escolher do PC</button>
+      </div>
+
+      <div id="covers-games-row" class="covers-games-row"></div>
+      <div id="covers-assets-grid" class="covers-assets-grid">
+        <div class="empty-state" style="grid-column: 1 / -1;">Busque o nome do jogo acima para ver capas e fundos disponíveis.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Detalhes Cinematográficos do Jogo (Big Picture / Playnite Details) -->
+  <div id="details-modal" class="details-backdrop hidden">
+    <div id="details-bg" class="details-bg"></div>
+    <div class="details-vignette"></div>
+    <div class="details-shell">
+      <div class="details-topbar">
+        <div class="details-user-trophies">
+          <span id="det-avatar" class="avatar-circle">⚡</span>
+          <span id="det-trophy-bar" class="det-trophy-bar">🏆 0 · 🥇 0 · 🥈 0 · 🥉 0</span>
+        </div>
+        <strong id="det-top-title" class="det-top-title">TÍTULO DO JOGO</strong>
+        <div style="display:flex; align-items:center; gap:12px;">
+          <span id="det-platform" class="badge">STEAM</span>
+          <button id="btn-details-close" class="icon-btn">✕ Voltar (Esc)</button>
+        </div>
+      </div>
+
+      <div class="details-body">
+        <aside class="details-sidebar">
+          <div class="det-cover-box">
+            <img id="det-cover-img" src="" alt="" />
+          </div>
+          <div class="det-studio-row">
+            <span id="det-source-label">Biblioteca PC</span>
+            <span id="det-status-badge" class="badge-good">INSTALADO</span>
+          </div>
+          <button id="det-btn-play" class="btn-primary det-play-btn">▶ Jogar</button>
+          <div class="det-icon-actions">
+            <button id="det-btn-trophies" class="det-circle-btn" title="Ver Troféus">🏆</button>
+            <button id="det-btn-covers" class="det-circle-btn" title="Capas SteamGridDB">🎨</button>
+            <button id="det-btn-hero" class="det-circle-btn" title="Fundo Hero SteamGridDB">🖼</button>
+            <button id="det-btn-rename" class="det-circle-btn hidden" title="Renomear Jogo">✏️</button>
+            <button id="det-btn-folder" class="det-circle-btn" title="Abrir Pasta">📁</button>
+            <button id="det-btn-fav" class="det-circle-btn" title="Favoritar">♡</button>
+          </div>
+          <div id="det-meta-list" class="det-meta-list"></div>
+        </aside>
+
+        <div class="details-stage">
+          <h1 id="det-hero-title" class="det-hero-title"></h1>
+          <p id="det-hero-path" class="det-hero-path"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Inspetor 3D de Estojo Físico (Estilo Boxshelf — Abre Estojo, Disco Holográfico & Contracapa) -->
+  <div id="s3d-inspect-modal" class="s3d-inspect-backdrop hidden">
+    <div class="s3d-inspect-head">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <span id="s3d-ins-plat" class="badge">STEAM</span>
+        <strong id="s3d-ins-title" style="font-size:1.15rem; letter-spacing:0.4px;">TÍTULO</strong>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <button id="s3d-btn-toggle-open" class="btn-ghost">💿 Abrir / Fechar Estojo (X)</button>
+        <button id="s3d-btn-flip" class="btn-ghost">🔄 Virar Contracapa (R)</button>
+        <button id="s3d-btn-close" class="icon-btn">✕ Fechar (Esc)</button>
+      </div>
+    </div>
+
+    <div class="s3d-inspect-arena" id="s3d-inspect-arena">
+      <div class="s3d-inspect-case" id="s3d-inspect-case">
+        <!-- Back & Inside Right (Disc Tray) -->
+        <div class="s3d-tray-base">
+          <div class="s3d-tray-inner">
+            <div class="s3d-disc-well">
+              <div class="s3d-disc" id="s3d-disc" title="Clique para iniciar o jogo">
+                <img id="s3d-disc-art" src="" alt="" />
+                <div class="s3d-disc-holo"></div>
+                <div class="s3d-disc-ring"></div>
+                <div class="s3d-disc-hole"></div>
+              </div>
+            </div>
+            <div class="s3d-tray-footer">
+              <button id="s3d-disc-play" class="btn-primary">▶ Carregar Disco &amp; Jogar</button>
+            </div>
+          </div>
+
+          <!-- Physical Back Cover (shown when flipped 180deg) -->
+          <div class="s3d-back-cover">
+            <div class="s3d-back-hero" id="s3d-back-hero"></div>
+            <div class="s3d-back-body">
+              <div class="s3d-back-badge" id="s3d-back-plat">PC EDITION</div>
+              <h3 id="s3d-back-title"></h3>
+              <div id="s3d-back-meta" class="s3d-back-meta"></div>
+              <div class="s3d-back-barcode">
+                <div class="s3d-bars"></div>
+                <span id="s3d-back-code">LUME-3D-EDITION</span>
+              </div>
+            </div>
+            <div class="s3d-gloss"></div>
+          </div>
+        </div>
+
+        <!-- 3D Left Spine -->
+        <div class="s3d-inspect-spine">
+          <span id="s3d-ins-spine-title"></span>
+        </div>
+
+        <!-- Hinged Front Flap (Front Cover + Inside Manual/Booklet) -->
+        <div class="s3d-front-flap" id="s3d-front-flap">
+          <div class="s3d-front-face">
+            <div class="s3d-case-header"><span id="s3d-front-plat">STEAM</span></div>
+            <img id="s3d-front-img" src="" alt="" />
+            <div class="s3d-gloss"></div>
+            <div class="s3d-edge-sheen"></div>
+          </div>
+          <div class="s3d-manual-face">
+            <div class="s3d-manual-card">
+              <span class="s3d-manual-tag">MANUAL &amp; FICHA</span>
+              <h3 id="s3d-man-title"></h3>
+              <div id="s3d-man-stats" class="s3d-man-stats"></div>
+              <div class="s3d-man-actions">
+                <button id="s3d-man-covers" class="btn-ghost">🎨 Trocar Capa</button>
+                <button id="s3d-man-folder" class="btn-ghost">📁 Abrir Pasta</button>
+                <button id="s3d-man-fav" class="btn-ghost">♡ Favoritar</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="s3d-inspect-floor-glow"></div>
+    </div>
+
+    <div class="s3d-inspect-hints">
+      <span><kbd>Enter / A</kbd> Jogar / Instalar</span>
+      <span><kbd>X</kbd> Abrir / Fechar Estojo</span>
+      <span><kbd>R</kbd> Virar Contracapa</span>
+      <span><kbd>Esc / B</kbd> Voltar à Estante</span>
+    </div>
+  </div>
+
+  <!-- Custom Right-Click Context Menu for Game Cards -->
+  <div id="game-context-menu" class="context-menu hidden" role="menu">
+    <div id="ctx-header" class="ctx-header">Jogo</div>
+    <button class="ctx-item" data-ctx="primary" id="ctx-primary">▶ Jogar</button>
+    <button class="ctx-item" data-ctx="details">ℹ Detalhes do Jogo</button>
+    <button class="ctx-item" data-ctx="inspect3d">💿 Inspecionar Estojo 3D</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-ctx="cover-grid">🎨 Escolher Capa no SteamGridDB</button>
+    <button class="ctx-item" data-ctx="cover-hero">🖼 Escolher Fundo (Hero) no SteamGridDB</button>
+    <button class="ctx-item" data-ctx="cover-local-grid">📂 Escolher Capa Manualmente do PC</button>
+    <button class="ctx-item" data-ctx="cover-local-hero">🖼 Escolher Fundo (Hero) do PC</button>
+    <button class="ctx-item hidden" data-ctx="rename" id="ctx-rename">✏️ Renomear Jogo</button>
+    <button class="ctx-item" data-ctx="folder" id="ctx-folder">📁 Abrir Pasta de Instalação</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-ctx="fav" id="ctx-fav">♡ Favoritar</button>
+    <button class="ctx-item danger hidden" data-ctx="remove" id="ctx-remove">✕ Remover da Biblioteca</button>
+  </div>
+
+  <!-- TV Icon Choice Popover (YouTube + Streamings Oficiais PIP + Multimídia IPTV) -->
+  <div id="tv-menu-popover" class="context-menu hidden" role="menu">
+    <div class="ctx-header">📺 Entretenimento &amp; PIP Sem Bordas</div>
+    <button class="ctx-item" id="tv-opt-yt-pip">🪟 YouTube Miniplayer (PIP)</button>
+    <button class="ctx-item" id="tv-opt-yt-tv">📺 YouTube TV (Tela Cheia)</button>
+    <div class="ctx-sep"></div>
+    <div id="tv-pinned-streamings"></div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" id="tv-opt-streamings">🍿 Configurar Streamings (Netflix, Disney+...)</button>
+    <button class="ctx-item" id="tv-opt-mm">🎬 Multimídia &amp; IPTV (TV / Filmes / Séries)</button>
+  </div>
+
+  <!-- Modal: Gerenciar Listas IPTV (Xtream Codes DNS+Login+Senha & M3U8) -->
+  <div id="iptv-config-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide" role="dialog" aria-label="Listas IPTV">
+      <div class="modal-head">
+        <div>
+          <h3>📡 Gerenciar Listas IPTV (Xtream Codes &amp; M3U8)</h3>
+          <p>Insira seu servidor DNS + login + senha ou cole/importe uma lista M3U/M3U8.</p>
+        </div>
+        <button id="btn-iptv-cfg-close" class="icon-btn">✕</button>
+      </div>
+
+      <div class="seg-group" id="iptv-type-picker" style="margin-bottom:14px;">
+        <button class="active" data-itype="xtream">🔐 Xtream Codes (DNS + Login + Senha)</button>
+        <button data-itype="m3u">📄 Lista M3U / M3U8 (Link ou Arquivo)</button>
+      </div>
+
+      <div class="iptv-form-grid">
+        <input id="iptv-name" class="search-input" type="text" placeholder="Nome da lista (ex: Minha TV IPTV)" />
+        <input id="iptv-server" class="search-input" type="text" placeholder="Endereço / DNS (ex: http://servidor.com:8080)" />
+        <div id="iptv-xtream-fields" class="iptv-xtream-fields">
+          <input id="iptv-user" class="search-input" type="text" placeholder="Usuário / Login" />
+          <input id="iptv-pass" class="search-input" type="password" placeholder="Senha" />
+        </div>
+        <div id="iptv-m3u-actions" class="hidden" style="display:flex; gap:10px;">
+          <button id="btn-iptv-pick-file" class="btn-ghost">📂 Escolher arquivo .m3u / .m3u8 do PC</button>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button id="btn-iptv-save" class="btn-primary">✓ Conectar e Carregar Lista</button>
+          <span id="iptv-form-status" style="color:var(--muted); font-size:0.84rem;"></span>
+        </div>
+      </div>
+
+      <h4 class="subhead" style="margin-top:18px;">Listas Salvas neste Perfil</h4>
+      <div id="iptv-sources-list" class="iptv-sources-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Episódios de Série (IPTV Xtream) -->
+  <div id="iptv-series-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide" role="dialog" aria-label="Episódios da Série">
+      <div class="modal-head">
+        <div>
+          <h3 id="ser-modal-title">Série</h3>
+          <p id="ser-modal-plot" style="max-width:680px;"></p>
+        </div>
+        <button id="btn-ser-close" class="icon-btn">✕</button>
+      </div>
+      <div id="ser-seasons-bar" class="filter-pills" style="margin-bottom:14px;"></div>
+      <div id="ser-episodes-list" class="ser-episodes-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Player Integrado Multimídia (com botão 1-clique para jogar para PIP flutuante) -->
+  <div id="iptv-player-modal" class="modal-backdrop hidden">
+    <div class="iptv-player-shell">
+      <div class="iptv-player-head">
+        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+          <span id="ip-badge" class="badge">AO VIVO</span>
+          <strong id="ip-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Reproduzindo</strong>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <div style="display:flex; align-items:center; gap:6px; background:rgba(255,255,255,0.06); padding:4px 10px; border-radius:999px;">
+            <span style="font-size:0.85rem;">🔊</span>
+            <input id="ip-vol" class="mp-range" type="range" min="0" max="100" value="85" style="width:76px;" title="Volume apenas deste vídeo/TV" />
+          </div>
+          <button id="btn-ip-mode" class="btn-ghost compact" title="Alternar motor HLS / MPEG-TS se travar">↻ TS/HLS</button>
+          <button id="btn-ip-external" class="btn-ghost compact" title="Abrir canal em player externo (VLC) — ideal para H.265/AC3">🎬 VLC</button>
+          <button id="btn-ip-to-pip" class="btn-primary compact">🪟 Abrir em PIP (Assistir jogando)</button>
+          <button id="btn-ip-close" class="icon-btn">✕ Fechar (Esc)</button>
+        </div>
+      </div>
+      <div class="iptv-video-wrap">
+        <video id="iptv-video" controls autoplay playsinline></video>
+        <div id="ip-status" class="ip-status hidden">Conectando ao stream...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Universal Floating Crystal Audio Player (Draggable + Live Timeline Seek + Real Windows Volume) -->
+  <div id="lume-music-player" class="lume-music-player" data-source="app">
+    <div class="mp-main-row" id="mp-drag-handle" title="Arraste para mover o player pela tela">
+      <div id="mp-art" class="mp-art" title="Clique para expandir / minimizar (F10)">
+        <span id="mp-art-fallback">🎵</span>
+        <img id="mp-art-img" class="hidden" src="" alt="" />
+        <div class="mp-eq"><i></i><i></i><i></i></div>
+      </div>
+      <div class="mp-info">
+        <div class="mp-source-row">
+          <span class="mp-grip" title="Arrastar player">⠿</span>
+          <button id="mp-source-pill" class="mp-source-pill" title="Clique para alternar entre apps de áudio ativos">ÁUDIO PC</button>
+          <div id="mp-quick-apps" class="mp-quick-apps">
+            <button id="mp-open-spotify" class="mp-app-chip" title="Abrir Spotify">Spotify</button>
+            <button id="mp-open-ytm" class="mp-app-chip" title="Abrir YouTube Music">YT Music</button>
+          </div>
+        </div>
+        <div id="mp-title" class="mp-title">Nenhuma música tocando</div>
+        <div id="mp-artist" class="mp-artist">Toque no Spotify, YouTube Music ou navegador · F5/F6/F7</div>
+      </div>
+      <div class="mp-controls">
+        <button id="mp-prev" class="mp-btn" title="Faixa Anterior (F5)">⏮</button>
+        <button id="mp-playpause" class="mp-btn play-main" title="Play / Pause (F6)">▶</button>
+        <button id="mp-next" class="mp-btn" title="Próxima Faixa (F7)">⏭</button>
+      </div>
+      <button id="mp-min-btn" class="mp-min-btn" title="Minimizar / Expandir Player (F10)">▾</button>
+    </div>
+
+    <div class="mp-extras" id="mp-extras">
+      <div class="mp-timeline-row">
+        <span id="mp-time-cur" class="mp-time">0:00</span>
+        <input id="mp-seek" class="mp-range" type="range" min="0" max="100" value="0" step="1" title="Barra de tempo da música" />
+        <span id="mp-time-dur" class="mp-time">0:00</span>
+      </div>
+      <div class="mp-vol-row">
+        <button id="mp-mute-btn" class="mp-vol-icon" title="Silenciar apenas o player de música">🔊</button>
+        <input id="mp-volume" class="mp-range vol" type="range" min="0" max="100" value="100" step="1" title="Volume apenas do app de música (sem alterar jogos)" />
+        <span id="mp-vol-pct" class="mp-time">100%</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Auto-Covers Organizer Progress Card -->
+  <div id="auto-covers-float" class="auto-covers-float hidden">
+    <div class="acf-top">
+      <div>
+        <strong id="acf-title">✨ Organizando capas e fundos HD...</strong>
+        <small id="acf-sub">Preparando biblioteca...</small>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <span id="acf-pct" class="acf-pct">0%</span>
+        <button id="btn-auto-covers-cancel" class="btn-ghost danger" style="padding:5px 11px; font-size:0.76rem;">Cancelar</button>
+      </div>
+    </div>
+    <div class="disk-bar"><div id="acf-fill" class="disk-bar-used" style="width:0%"></div></div>
+  </div>
+
+  <!-- Modal: Comparador de Preços & Compra no App (Estilo Orbit) -->
+  <div id="deal-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide" role="dialog" aria-label="Oferta e Lojas">
+      <div class="modal-head">
+        <div>
+          <h3 id="deal-modal-title">Oferta</h3>
+          <p id="deal-modal-sub">Comparando preços entre lojas oficiais — clique em Comprar para abrir direto no LumeStation.</p>
+        </div>
+        <button id="btn-deal-close" class="icon-btn">✕</button>
+      </div>
+      <div class="deal-modal-hero">
+        <img id="deal-modal-img" src="" alt="" />
+        <div class="deal-modal-hero-grad">
+          <div>
+            <span style="font-size:0.72rem;color:#76ff26;font-weight:800;letter-spacing:0.08em;">MELHOR PREÇO ENCONTRADO</span>
+            <div id="deal-modal-best" style="font-size:1.75rem;font-weight:900;color:#fff;">--</div>
+          </div>
+          <button id="btn-deal-buy-best" class="btn-primary">🛒 Comprar na Loja (No App)</button>
+        </div>
+      </div>
+      <div id="deal-offers-list" class="deal-offers-list"></div>
+    </div>
+  </div>
+
+  <!-- Orbit Cinematic Game Launch Splash (09:50 & 11:20 in video) -->
+  <div id="orbit-launch-overlay" class="orbit-launch-overlay hidden">
+    <div id="orbit-launch-bg" class="orbit-launch-bg"></div>
+    <div class="orbit-launch-art"><img id="orbit-launch-img" src="" alt="" /></div>
+    <h2 id="orbit-launch-title" style="font-size:1.85rem;font-weight:900;">Iniciando...</h2>
+    <div id="orbit-launch-pill" class="orbit-launch-pill">🚀 Iniciando pelo LumeStation...</div>
+  </div>
+
+  <!-- Modal: Renomear Jogo (Jogos Manuais, Recomps, Varredura PC & Emuladores) -->
+  <div id="rename-game-modal" class="modal-backdrop hidden">
+    <div class="modal-card rename-modal-card" role="dialog" aria-label="Renomear Jogo">
+      <div class="modal-head">
+        <div>
+          <h3>✏️ Renomear Jogo</h3>
+          <p id="rename-modal-sub">Defina o nome de exibição na sua biblioteca do LumeStation.</p>
+        </div>
+        <button id="btn-rename-close" class="icon-btn">✕</button>
+      </div>
+      <div class="rename-modal-body">
+        <label for="rename-game-input" class="rename-label">Novo nome do jogo</label>
+        <input id="rename-game-input" class="search-input rename-input" type="text" maxlength="120" placeholder="Digite o nome do jogo..." autocomplete="off" />
+        <div class="rename-modal-actions">
+          <button id="btn-rename-cancel" class="btn-ghost">Cancelar</button>
+          <button id="btn-rename-save" class="btn-primary">✓ Salvar Nome</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Consentimento Explícito para Instalação de Aplicativos de Terceiros -->
+  <div id="thirdparty-consent-modal" class="modal-backdrop hidden">
+    <div class="modal-card rename-modal-card" style="max-width:560px;" role="dialog" aria-label="Consentimento de Instalação">
+      <div class="modal-head">
+        <div>
+          <h3 id="consent-title">📦 Instalar Aplicativo de Terceiros</h3>
+          <p id="consent-publisher">Fonte oficial verificada</p>
+        </div>
+        <button id="btn-consent-close" class="icon-btn">✕</button>
+      </div>
+      <div class="tx-consent-body">
+        <div class="tx-consent-alert">
+          <strong>⚠ Aviso de Consentimento</strong>
+          <p id="consent-desc">Para habilitar este recurso, o LumeStation fará o download e a instalação de um aplicativo externo oficial e aplicará automaticamente a melhor configuração para o seu hardware e internet.</p>
+        </div>
+        <div class="tx-consent-meta">
+          <div><small>APLICATIVO</small><strong id="consent-app-name">--</strong></div>
+          <div><small>ORIGEM OFICIAL</small><code id="consent-url">--</code></div>
+        </div>
+        <div class="rename-modal-actions" style="margin-top:14px;">
+          <button id="btn-consent-cancel" class="btn-ghost">Não autorizar</button>
+          <button id="btn-consent-accept" class="btn-primary">✓ Concordo — Baixar e Instalar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discreet Version & Author Credit Badge -->
+  <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
+    <span class="acb-name">LumeStation</span>
+    <span id="app-credit-ver" class="acb-ver">v2.6.0</span>
+    <span class="acb-dot">·</span>
+    <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
+  </div>
+
+  <!-- Console Toast Container -->
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

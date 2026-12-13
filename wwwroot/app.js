@@ -1,0 +1,5699 @@
+// LUME CONSOLE — Renderer & Native Bridge
+(() => {
+  const pending = new Map();
+  let reqSeq = 0;
+
+  // WebView2 IPC Bridge (mirrors Electron preload/contextBridge pattern)
+  const hasNative = !!(window.chrome && window.chrome.webview);
+
+  const LONG_CMDS = new Set([
+    'store:login', 'store:sync', 'scan:pc', 'recomp:download', 'recomp:link',
+    'trophies:sync', 'game:add-custom', 'covers:pick-local', 'covers:auto-fetch',
+    'fps:install-presentmon', 'emu:pick-exe', 'emu:pick-roms',
+    'iptv:add-source', 'iptv:load', 'iptv:pick-m3u', 'iptv:series-info',
+    'gamemode:enable', 'gamemode:disable', 'store:deals', 'store:deals-br', 'store:deal-detail'
+  ]);
+
+  function invoke(cmd, payload = {}) {
+    if (!hasNative) return Promise.resolve({ ok: false, error: 'Preview mode' });
+    const id = `r${++reqSeq}`;
+    return new Promise((resolve) => {
+      pending.set(id, resolve);
+      window.chrome.webview.postMessage({ id, cmd, payload });
+      if (!LONG_CMDS.has(cmd)) {
+        setTimeout(() => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            resolve({ ok: false, error: 'timeout' });
+          }
+        }, 20000);
+      }
+    });
+  }
+
+  const eventListeners = new Map();
+  function onEvent(name, cb) {
+    if (!eventListeners.has(name)) eventListeners.set(name, new Set());
+    eventListeners.get(name).add(cb);
+  }
+
+  if (hasNative) {
+    window.chrome.webview.addEventListener('message', (ev) => {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === 'response' && msg.id && pending.has(msg.id)) {
+        const fn = pending.get(msg.id);
+        pending.delete(msg.id);
+        fn(msg.data);
+      } else if (msg.type === 'event' && msg.name) {
+        const set = eventListeners.get(msg.name);
+        if (set) set.forEach((cb) => cb(msg.data));
+      }
+    });
+  }
+
+  // Procedural Web Audio Console SFX
+  const SFX = (() => {
+    let ctx = null;
+    const ensure = () => {
+      if (!state.prefs.sounds) return null;
+      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      return ctx;
+    };
+    const tone = (freq, dur, type = 'sine', gain = 0.04, slideTo = null) => {
+      const c = ensure();
+      if (!c) return;
+      const now = c.currentTime;
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+      g.gain.setValueAtTime(gain, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(g).connect(c.destination);
+      osc.start(now);
+      osc.stop(now + dur);
+    };
+    return {
+      move: () => tone(420, 0.055, 'triangle', 0.032, 520),
+      confirm: () => { tone(523.25, 0.09, 'sine', 0.05, 659.25); setTimeout(() => tone(783.99, 0.14, 'sine', 0.045), 60); },
+      back: () => tone(360, 0.09, 'sine', 0.04, 210),
+      drawer: () => tone(290, 0.12, 'triangle', 0.045, 520),
+    };
+  })();
+
+  // State
+  const TABS = ['inicio', 'trofeus', 'consoles', 'recomps', 'lojas', 'biblioteca', 'multimidia', 'transmitir', 'sistema'];
+  const THEMES = ['aurora', 'obsidian', 'solar', 'mint'];
+  const SKINS = ['ps5', 'orbit', 'lume', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar'];
+  const CUSTOM_HOME_SKINS = new Set(['orbit', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar']);
+
+  const state = {
+    games: [],
+    emulators: [],
+    fps: { enabled: false, style: 'lume', corner: 'tl', presentMonInstalled: false },
+    padFocusIdx: -1,
+    skinIndex: 0,
+    bpWideFirst: false,
+    orbitFilter: 'all',
+    sidebarFilter: 'all',
+    shelfFilter: 'all',
+    detailsGame: null,
+    inspect3DGame: null,
+    inspect3DOpened: false,
+    inspect3DFlipped: false,
+    rows: [],
+    dockGames: [],
+    dockIndex: 0, // 0 = Welcome Hub, 1..N = dock game tiles
+    homeZone: 'dock', // 'dock' | 'rows'
+    rowIndex: 0,
+    colIndex: 0,
+    selectedGame: null,
+    activeTab: 'inicio',
+    libFilter: 'all',
+    searchQuery: '',
+    centralOpen: false,
+    biosOpen: true,
+    fullscreen: true,
+    running: { running: false },
+    gameMode: { active: false, isAdmin: false },
+    portable: false,
+    sysinfo: null,
+    storage: null,
+    trophies: { totalPlatinum: 0, totalGold: 0, totalSilver: 0, totalBronze: 0, totalUnlocked: 0, totalAvailable: 0, completionPct: 0, games: [] },
+    selectedTrophyGameId: null,
+    activeProfile: { id: 'default', name: 'Jogador 1', avatarColor: '#7c5cff', avatarIcon: '⚡' },
+    profiles: [],
+    askProfileOnStartup: false,
+    newProfileIcon: '🎮',
+    newProfileColor: '#7c5cff',
+    artColors: {},
+    backdropSlot: 'a',
+    backdropUrl: '',
+    recompLoaded: false,
+    recompOrigin: 'all',
+    recompSort: 'popular',
+    recompSearch: '',
+    recompItems: [],
+    recompOrigins: [],
+    recompTotal: 0,
+    scanCandidates: [],
+    scanSelected: new Set(),
+    coversGame: null,
+    coversKind: 'grid',
+    coversSearchResults: [],
+    coversSelectedProvider: null,
+    accounts: {},
+    selectedStorePanel: 'all',
+    storesTab: 'deals',
+    dealsStore: 'all',
+    dealsSort: 'dealrating',
+    dealsSearch: '',
+    dealsLoaded: false,
+    dealsItems: [],
+    brDealsLoaded: false,
+    brDealsItems: [],
+    currentDealBestUrl: '',
+    currentDealBestTab: 'steam',
+    storeLibFilter: 'all',
+    storeLibSearch: '',
+    ctxGame: null,
+    prefs: {
+      theme: 'aurora',
+      skin: 'ps5',
+      bigPicture: false,
+      coverStyle: 'poster',
+      sounds: true,
+      fullscreen: true,
+      bootBios: true,
+      dynamicCoverGlow: true,
+      clock24h: true,
+      fpsOverlayEnabled: false,
+      fpsOverlayStyle: 'lume',
+      fpsOverlayCorner: 'tl',
+      nativeToastsEnabled: true,
+      autoPerformanceMode: true,
+      steamGridDbApiKey: '',
+      favorites: [],
+      recent: [],
+      playCounts: {},
+      lastPlayed: {}
+    }
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  function formatBytes(b) {
+    if (!b || b <= 0) return '';
+    const gb = b / (1024 ** 3);
+    return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(b / (1024 ** 2))} MB`;
+  }
+
+  function showToast(title, body = '') {
+    const stack = $('#toast-stack');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = `<strong>${escapeHtml(title)}</strong>${body ? `<span>${escapeHtml(body)}</span>` : ''}`;
+    stack.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateX(24px)';
+      el.style.transition = 'all 0.25s ease';
+      setTimeout(() => el.remove(), 260);
+    }, 3200);
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // Clock & Date
+  function updateClock() {
+    const now = new Date();
+    const opts = state.prefs.clock24h
+      ? { hour: '2-digit', minute: '2-digit', hour12: false }
+      : { hour: 'numeric', minute: '2-digit', hour12: true };
+    $('#clock').textContent = now.toLocaleTimeString('pt-BR', opts);
+    const dateEl = $('#date-label');
+    if (dateEl) {
+      const wd = now.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+      const dm = now.toLocaleDateString('pt-BR', { day: 'numeric', month: 'short' }).replace('.', '');
+      dateEl.textContent = `${wd}, ${dm}`;
+    }
+    const skinClock = $('#skin-clock');
+    if (skinClock) skinClock.textContent = $('#clock').textContent;
+  }
+  setInterval(() => {
+    if (document.hidden || window.__lumeHibernated) return;
+    updateClock();
+  }, 5000);
+
+  function fmtCompactNum(n) {
+    const num = Number(n || 0);
+    if (num >= 1000) return `${(num / 1000).toFixed(1).replace('.', ',')}k`;
+    return String(num);
+  }
+
+  // Apply Visual Preferences
+  function applyPrefs() {
+    document.body.dataset.theme = state.prefs.theme || 'aurora';
+    document.body.dataset.skin = state.prefs.skin || 'lume';
+    document.body.dataset.bigpicture = state.prefs.bigPicture ? 'true' : 'false';
+    document.body.dataset.cover = state.prefs.coverStyle || 'poster';
+
+    $$('#skin-picker button').forEach((b) => b.classList.toggle('active', b.dataset.skinOpt === (state.prefs.skin || 'lume')));
+    $$('#theme-picker button').forEach((b) => b.classList.toggle('active', b.dataset.themeOpt === state.prefs.theme));
+    $$('#cover-picker button').forEach((b) => b.classList.toggle('active', b.dataset.coverOpt === state.prefs.coverStyle));
+    $$('#fps-style-picker button').forEach((b) => b.classList.toggle('active', b.dataset.fstyle === (state.prefs.fpsOverlayStyle || 'lume')));
+    $$('#fps-corner-picker button').forEach((b) => b.classList.toggle('active', b.dataset.fcorner === (state.prefs.fpsOverlayCorner || 'tl')));
+
+    const setToggle = (id, on, onTxt = 'Ligado', offTxt = 'Desligado') => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.classList.toggle('on', !!on);
+      btn.textContent = on ? onTxt : offTxt;
+    };
+
+    setToggle('#toggle-bigpicture', state.prefs.bigPicture);
+    setToggle('#toggle-dynamic-glow', state.prefs.dynamicCoverGlow !== false);
+    setToggle('#toggle-ask-profile', state.askProfileOnStartup);
+    setToggle('#toggle-fps-overlay', state.fps.enabled);
+    setToggle('#toggle-native-toasts', state.prefs.nativeToastsEnabled !== false);
+    setToggle('#toggle-auto-perf', state.prefs.autoPerformanceMode !== false);
+    setToggle('#toggle-sounds', state.prefs.sounds);
+    setToggle('#toggle-bios', state.prefs.bootBios);
+    setToggle('#toggle-fullscreen', state.fullscreen);
+    setToggle('#toggle-clock', state.prefs.clock24h, '24h', '12h');
+    $('#q-sounds')?.classList.toggle('active', state.prefs.sounds);
+    $('#q-fullscreen')?.classList.toggle('active', state.fullscreen);
+    $('#q-fps')?.classList.toggle('active', state.fps.enabled);
+    $('#q-benchmarks')?.classList.toggle('active', state.fps.enabled && state.fps.style === 'benchmarks');
+    $('#q-bigpicture')?.classList.toggle('active', !!state.prefs.bigPicture);
+
+    if ($('#presentmon-status')) {
+      $('#presentmon-status').textContent = state.fps.presentMonInstalled
+        ? '● Intel PresentMon 2.6.0 (ETW) instalado e ativo'
+        : 'Intel PresentMon ETW não baixado (exibindo CPU/RAM; clique para ativar FPS real)';
+    }
+    if ($('#btn-install-presentmon')) {
+      $('#btn-install-presentmon').textContent = state.fps.presentMonInstalled ? '✓ PresentMon OK' : '⬇ PresentMon';
+      $('#btn-install-presentmon').classList.toggle('on', !!state.fps.presentMonInstalled);
+    }
+
+    if ($('#sys-sgdb-key')) $('#sys-sgdb-key').value = state.prefs.steamGridDbApiKey || '';
+    if ($('#covers-api-key')) $('#covers-api-key').value = state.prefs.steamGridDbApiKey || '';
+    updateCoverSourceBadge();
+    renderHeaderProfile();
+    syncCustomHomeChrome();
+    applyDynamicAccent(state.selectedGame);
+    updateClock();
+  }
+
+  function isCustomHomeSkinActive() {
+    return state.activeTab === 'inicio' && CUSTOM_HOME_SKINS.has(state.prefs.skin || 'lume');
+  }
+
+  function syncCustomHomeChrome() {
+    const active = isCustomHomeSkinActive();
+    document.body.classList.toggle('custom-home-active', active);
+    $('#skin-stage')?.classList.toggle('hidden', !active);
+    $('#default-home-wrap')?.classList.toggle('hidden', active);
+  }
+
+  function renderGamepadStatus(connected, slot, battery) {
+    const ind = $('#pad-indicator');
+    if (!ind) return;
+    ind.classList.toggle('connected', !!connected);
+    $('#pad-label').textContent = connected ? `Controle #${(slot ?? 0) + 1}` : 'Teclado';
+    const batEl = $('#pad-battery');
+    if (batEl) {
+      if (!connected) batEl.textContent = '';
+      else {
+        const iconMap = { wired: '🔌', full: '🔋100%', medium: '🔋65%', low: '🪫25%', empty: '🪫!' };
+        batEl.textContent = iconMap[battery] || '';
+      }
+    }
+  }
+
+  function renderHeaderProfile() {
+    const p = state.activeProfile || { name: 'Perfil', avatarColor: '#7c5cff', avatarIcon: '⚡' };
+    const av = $('#hdr-avatar');
+    if (av) {
+      av.textContent = p.avatarIcon || '⚡';
+      av.style.background = p.avatarColor || '#7c5cff';
+    }
+    if ($('#hdr-profile-name')) $('#hdr-profile-name').textContent = p.name || 'Perfil';
+    if ($('#stores-profile-label')) $('#stores-profile-label').textContent = p.name || 'Perfil';
+  }
+
+  function updateCoverSourceBadge() {
+    const b = $('#covers-source-badge');
+    if (!b) return;
+    const hasKey = !!(state.prefs.steamGridDbApiKey && state.prefs.steamGridDbApiKey.trim());
+    b.textContent = hasKey ? 'STEAMGRIDDB API v2' : 'MODO PÚBLICO (STEAM)';
+  }
+
+  function hexToRgbStr(hex) {
+    const clean = String(hex || '').replace('#', '');
+    if (clean.length !== 6) return '124, 92, 255';
+    const n = parseInt(clean, 16);
+    return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+  }
+
+  function getGameColor(game) {
+    if (!game) return null;
+    const cached = state.artColors[game.id];
+    if (cached && cached.hex) return cached;
+    if (game.accentHue) {
+      return {
+        hex: game.accentHue,
+        secondaryHex: game.accentHue,
+        rgb: hexToRgbStr(game.accentHue)
+      };
+    }
+    return null;
+  }
+
+  function applyCardColor(gameId, color) {
+    if (!color || !color.hex) return;
+    $$(`.game-card[data-game-id="${CSS.escape(gameId)}"]`).forEach((card) => {
+      card.style.setProperty('--card-accent', color.hex);
+      card.style.setProperty('--card-rgb', color.rgb || hexToRgbStr(color.hex));
+    });
+  }
+
+  function applyDynamicAccent(game) {
+    const root = document.body.style;
+    if (state.prefs.dynamicCoverGlow === false || !game) {
+      root.removeProperty('--active-accent');
+      root.removeProperty('--active-accent-2');
+      root.removeProperty('--active-rgb');
+      return;
+    }
+    const color = getGameColor(game);
+    if (!color) return;
+    root.setProperty('--active-accent', color.hex);
+    root.setProperty('--active-accent-2', color.secondaryHex || color.hex);
+    root.setProperty('--active-rgb', color.rgb || hexToRgbStr(color.hex));
+  }
+
+  async function ensureGameColor(game) {
+    if (!game || state.artColors[game.id]) return;
+    const artUrl = game.coverUrl || game.headerUrl || game.heroUrl;
+    if (!artUrl) return;
+    const res = await invoke('art:color', { id: game.id, url: artUrl });
+    if (res && res.ok && res.color) {
+      state.artColors[game.id] = res.color;
+      applyCardColor(game.id, res.color);
+      if (state.selectedGame && state.selectedGame.id === game.id) {
+        applyDynamicAccent(game);
+      }
+    }
+  }
+
+  function setBackdropImage(url) {
+    const nextUrl = url || '';
+    if (nextUrl === state.backdropUrl) return;
+    state.backdropUrl = nextUrl;
+
+    const layerA = $('#backdrop-a');
+    const layerB = $('#backdrop-b');
+    if (!layerA || !layerB) return;
+
+    if (!nextUrl) {
+      layerA.classList.remove('visible');
+      layerB.classList.remove('visible');
+      return;
+    }
+
+    const incoming = state.backdropSlot === 'a' ? layerB : layerA;
+    const outgoing = state.backdropSlot === 'a' ? layerA : layerB;
+    state.backdropSlot = state.backdropSlot === 'a' ? 'b' : 'a';
+
+    const probe = new Image();
+    probe.onload = () => {
+      if (state.backdropUrl !== nextUrl) return;
+      incoming.style.backgroundImage = `url("${nextUrl}")`;
+      requestAnimationFrame(() => {
+        incoming.classList.add('visible');
+        outgoing.classList.remove('visible');
+      });
+    };
+    probe.onerror = () => {
+      if (state.backdropUrl !== nextUrl) return;
+      outgoing.classList.remove('visible');
+    };
+    probe.src = nextUrl;
+  }
+
+  async function savePrefs() {
+    applyPrefs();
+    await invoke('prefs:save', state.prefs);
+  }
+
+  // Build Home Rows
+  function buildRows() {
+    // Home screen displays ONLY installed games; non-installed games remain organized in Biblioteca & Lojas
+    const installedGames = state.games.filter((g) => g.installed !== false);
+    const byId = new Map(installedGames.map((g) => [g.id, g]));
+    const favGames = (state.prefs.favorites || []).map((id) => byId.get(id)).filter(Boolean);
+    const recentGames = (state.prefs.recent || []).map((id) => byId.get(id)).filter(Boolean);
+    const steamGames = installedGames.filter((g) => g.platform === 'steam');
+    const xboxGames = installedGames.filter((g) => g.platform === 'xbox');
+    const epicGames = installedGames.filter((g) => g.platform === 'epic');
+    const gogGames = installedGames.filter((g) => g.platform === 'gog');
+    const primeGames = installedGames.filter((g) => g.platform === 'prime');
+    const recompGames = installedGames.filter((g) => g.platform === 'recomp');
+    const emuGames = installedGames.filter((g) => g.platform === 'emulator');
+    const eaGames = installedGames.filter((g) => g.platform === 'ea');
+    const customGames = installedGames.filter((g) => g.platform === 'custom');
+
+    const rows = [];
+    if (favGames.length) rows.push({ id: 'favs', title: 'Favoritos', games: favGames });
+    if (recentGames.length) rows.push({ id: 'recent', title: 'Jogados Recentemente', games: recentGames });
+    if (installedGames.length) rows.push({ id: 'installed', title: 'Instalados no PC', games: installedGames });
+    if (emuGames.length) rows.push({ id: 'emulator', title: 'Consoles Clássicos (Emuladores)', games: emuGames });
+    if (recompGames.length) rows.push({ id: 'recomp', title: 'Recompilações Nativas (RecompLauncher)', games: recompGames });
+    if (steamGames.length && steamGames.length !== installedGames.length) rows.push({ id: 'steam', title: 'Steam', games: steamGames });
+    if (xboxGames.length) rows.push({ id: 'xbox', title: 'Xbox PC / Game Pass', games: xboxGames });
+    if (epicGames.length) rows.push({ id: 'epic', title: 'Epic Games', games: epicGames });
+    if (gogGames.length) rows.push({ id: 'gog', title: 'GOG Galaxy', games: gogGames });
+    if (primeGames.length) rows.push({ id: 'prime', title: 'Prime Gaming / Amazon Luna', games: primeGames });
+    if (eaGames.length) rows.push({ id: 'ea', title: 'EA App', games: eaGames });
+    if (customGames.length) rows.push({ id: 'custom', title: 'Adicionados Localmente', games: customGames });
+
+    state.rows = rows;
+    if (state.rowIndex >= rows.length) state.rowIndex = Math.max(0, rows.length - 1);
+    const curRow = rows[state.rowIndex];
+    if (curRow && state.colIndex >= curRow.games.length) state.colIndex = Math.max(0, curRow.games.length - 1);
+  }
+
+  function createGameCard(game, onFocus, onLaunch) {
+    const card = document.createElement('div');
+    const isInstalled = game.installed !== false;
+    card.className = 'game-card ' + (isInstalled ? 'is-installed' : 'not-installed');
+    card.dataset.gameId = game.id;
+
+    const initColor = getGameColor(game);
+    if (initColor) {
+      card.style.setProperty('--card-accent', initColor.hex);
+      card.style.setProperty('--card-rgb', initColor.rgb || hexToRgbStr(initColor.hex));
+    }
+
+    const monogram = (game.name || 'L').split(/\s+/).slice(0, 2).map((w) => w[0] || '').join('').toUpperCase();
+    const isFav = (state.prefs.favorites || []).includes(game.id);
+
+    card.innerHTML = `
+      <div class="card-fallback" style="background: linear-gradient(155deg, ${game.accentHue}38 0%, #0d1018 75%);">
+        <span class="card-fallback-monogram">${escapeHtml(monogram)}</span>
+      </div>
+      ${game.coverUrl ? `<img src="${escapeHtml(game.coverUrl)}" alt="${escapeHtml(game.name)}" loading="lazy" />` : ''}
+      <div class="card-overlay">
+        <div class="card-top">
+          <span class="card-plat">${escapeHtml(game.platformLabel)}</span>
+          ${!isInstalled
+            ? '<span class="card-cloud-badge">☁ INSTALAR</span>'
+            : `<span class="card-installed-badge">${isFav ? '♥ ' : '● '}PRONTO</span>`}
+        </div>
+        <div class="card-name">${escapeHtml(game.name)}</div>
+      </div>
+    `;
+
+    const img = card.querySelector('img');
+    if (img) {
+      img.addEventListener('error', () => {
+        if (!img.dataset.fallbackTried && game.platform === 'steam' && game.appId) {
+          img.dataset.fallbackTried = '1';
+          img.src = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appId}/header.jpg`;
+          return;
+        }
+        img.remove();
+      });
+    }
+
+    card.addEventListener('mouseenter', () => onFocus(card));
+    card.addEventListener('click', () => {
+      closeContextMenu();
+      if (state.selectedGame && state.selectedGame.id === game.id) {
+        onLaunch(game);
+      } else {
+        onFocus(card);
+        SFX.move();
+      }
+    });
+    card.addEventListener('dblclick', () => onLaunch(game));
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onFocus(card);
+      openContextMenu(e, game);
+    });
+    return card;
+  }
+
+  function renderHome() {
+    syncCustomHomeChrome();
+    if (isCustomHomeSkinActive()) {
+      renderCustomSkinHome();
+      return;
+    }
+
+    buildRows();
+    renderHomeDock();
+    renderWelcomeHub();
+
+    const container = $('#rows-container');
+    container.innerHTML = '';
+
+    if (!state.rows.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>Nenhum jogo detectado automaticamente</h3>
+          <p style="margin: 10px 0 18px;">Clique em <strong>Adicionar jogos</strong> ou <strong>Varrer PC</strong> acima para trazer sua biblioteca para o LUME CONSOLE.</p>
+          <button class="btn-primary" id="empty-add-btn">＋ Adicionar Primeiro Jogo</button>
+        </div>
+      `;
+      $('#empty-add-btn')?.addEventListener('click', addCustomGame);
+    } else {
+      state.rows.forEach((row, rIdx) => {
+        const sec = document.createElement('div');
+        sec.className = 'row-section';
+        sec.dataset.row = String(rIdx);
+        sec.innerHTML = `
+          <div class="row-header">
+            <h3 class="row-title">${escapeHtml(row.title)}</h3>
+            <span class="row-count">${row.games.length} ${row.games.length === 1 ? 'título' : 'títulos'}</span>
+          </div>
+          <div class="row-track"></div>
+        `;
+        const track = sec.querySelector('.row-track');
+        row.games.forEach((game, cIdx) => {
+          const card = createGameCard(
+            game,
+            () => { state.homeZone = 'rows'; setHomeFocus(rIdx, cIdx, false); },
+            (g) => launchGame(g)
+          );
+          track.appendChild(card);
+        });
+        container.appendChild(sec);
+      });
+    }
+
+    if (state.homeZone === 'dock') {
+      setDockFocus(state.dockIndex, false);
+    } else {
+      setHomeFocus(state.rowIndex, state.colIndex, false);
+    }
+  }
+
+  function renderHomeDock() {
+    const dock = $('#home-dock');
+    if (!dock) return;
+
+    // Home top dock shows ONLY installed games (recent -> favorites -> installed)
+    const installedOnly = state.games.filter((g) => g.installed !== false);
+    const byId = new Map(installedOnly.map((g) => [g.id, g]));
+    const ordered = [];
+    const seen = new Set();
+    const pushIf = (g) => { if (g && g.installed !== false && !seen.has(g.id)) { seen.add(g.id); ordered.push(g); } };
+
+    (state.prefs.recent || []).forEach((id) => pushIf(byId.get(id)));
+    (state.prefs.favorites || []).forEach((id) => pushIf(byId.get(id)));
+    installedOnly.forEach(pushIf);
+    state.dockGames = ordered.slice(0, 14);
+
+    if (state.dockIndex > state.dockGames.length) state.dockIndex = 0;
+
+    dock.innerHTML = '';
+
+    // Tile #0: LUME Welcome Hub
+    const wWrap = document.createElement('div');
+    wWrap.className = 'dock-tile-wrap';
+    wWrap.dataset.dockIdx = '0';
+    wWrap.innerHTML = `
+      <div class="dock-tile welcome-tile" title="Bem-vindo ao LUME CONSOLE">
+        <img src="./lume-icon.svg" alt="LUME" />
+      </div>
+      <span class="dock-label">Bem-vindo, ${escapeHtml(state.activeProfile?.name || 'Jogador')}</span>
+    `;
+    wWrap.addEventListener('click', () => { state.homeZone = 'dock'; setDockFocus(0, true); });
+    dock.appendChild(wWrap);
+
+    // Tiles #1..N: Game Icons
+    state.dockGames.forEach((game, i) => {
+      const idx = i + 1;
+      const wrap = document.createElement('div');
+      wrap.className = 'dock-tile-wrap';
+      wrap.dataset.dockIdx = String(idx);
+      const col = getGameColor(game);
+      const monogram = (game.name || 'L').slice(0, 2).toUpperCase();
+      wrap.innerHTML = `
+        <div class="dock-tile" style="${col ? `--card-accent:${col.hex};--card-rgb:${col.rgb};` : ''}">
+          ${game.coverUrl
+            ? `<img src="${escapeHtml(game.coverUrl)}" alt="${escapeHtml(game.name)}" />`
+            : `<span style="font-weight:800;font-size:1.1rem;opacity:.65;">${escapeHtml(monogram)}</span>`}
+        </div>
+        <span class="dock-label">${escapeHtml(game.name)}</span>
+      `;
+      const img = wrap.querySelector('img');
+      if (img) img.addEventListener('error', () => img.remove());
+
+      wrap.addEventListener('click', () => {
+        closeContextMenu();
+        if (state.homeZone === 'dock' && state.dockIndex === idx) {
+          launchGame(game);
+        } else {
+          state.homeZone = 'dock';
+          setDockFocus(idx, true);
+        }
+      });
+      wrap.addEventListener('dblclick', () => launchGame(game));
+      wrap.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.homeZone = 'dock';
+        setDockFocus(idx, false);
+        openContextMenu(e, game);
+      });
+      dock.appendChild(wrap);
+    });
+  }
+
+  function setDockFocus(idx, playSound = true) {
+    const maxIdx = state.dockGames.length;
+    idx = Math.max(0, Math.min(maxIdx, idx));
+    state.dockIndex = idx;
+    state.homeZone = 'dock';
+
+    $$('#rows-container .game-card.focused').forEach((el) => el.classList.remove('focused'));
+    $$('#home-dock .dock-tile-wrap').forEach((w) => {
+      const isMe = Number(w.dataset.dockIdx) === idx;
+      w.classList.toggle('focused', isMe);
+      w.querySelector('.dock-tile')?.classList.toggle('focused', isMe);
+      if (isMe) w.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    });
+
+    if (playSound) SFX.move();
+
+    if (idx === 0) {
+      $('#welcome-hub')?.classList.remove('hidden');
+      $('#hero-panel')?.classList.add('hidden');
+      // Ambient backdrop from most recent game or first game with hero art
+      const bgGame = getPrimaryRecentGame() || state.games.find((g) => g.heroUrl || g.coverUrl) || null;
+      state.selectedGame = bgGame;
+      setBackdropImage(bgGame ? (bgGame.heroUrl || bgGame.headerUrl || bgGame.coverUrl) : '');
+      applyDynamicAccent(bgGame);
+    } else {
+      $('#welcome-hub')?.classList.add('hidden');
+      $('#hero-panel')?.classList.remove('hidden');
+      updateHero(state.dockGames[idx - 1]);
+    }
+  }
+
+  function getPrimaryRecentGame() {
+    const byId = new Map(state.games.map((g) => [g.id, g]));
+    for (const id of (state.prefs.recent || [])) {
+      if (byId.has(id)) return byId.get(id);
+    }
+    return state.games.find((g) => g.installed !== false) || state.games[0] || null;
+  }
+
+  function renderWelcomeHub() {
+    // 1. Trophies Widget
+    const t = state.trophies || {};
+    $('#w-trophy-pct').textContent = `${t.completionPct ?? 0}%`;
+    $('#w-plat').textContent = fmtCompactNum(t.totalPlatinum || 0);
+    $('#w-gold').textContent = fmtCompactNum(t.totalGold || 0);
+    $('#w-silver').textContent = fmtCompactNum(t.totalSilver || 0);
+    $('#w-bronze').textContent = fmtCompactNum(t.totalBronze || 0);
+
+    // 2. Storage Widget
+    const st = state.storage;
+    if (st) {
+      if (st.totalFreeTb >= 1) {
+        $('#w-storage-free').textContent = Number(st.totalFreeTb).toFixed(2).replace('.', ',');
+        $('#w-storage-unit').textContent = 'TB livres';
+      } else {
+        $('#w-storage-free').textContent = Math.round(st.totalFreeGb || 0);
+        $('#w-storage-unit').textContent = 'GB livres';
+      }
+
+      const drivesBox = $('#w-storage-drives');
+      drivesBox.innerHTML = (st.drives || []).slice(0, 4).map((d) => {
+        const gPct = Math.max(0, Math.min(100, d.gamesPct || 0));
+        const lumePct = d.letter === 'C:' ? 1.5 : 0;
+        const oPct = Math.max(0, Math.min(100 - gPct - lumePct, d.otherPct || 0));
+        const freeLabel = d.freeGb >= 1000 ? `${(d.freeGb / 1024).toFixed(2).replace('.', ',')} TB` : `${Math.round(d.freeGb)} GB`;
+        return `
+          <div class="sdrive-row">
+            <strong>${escapeHtml(d.letter)}</strong>
+            <div class="sdrive-track">
+              <div class="sdrive-seg-games" style="width:${gPct}%"></div>
+              <div class="sdrive-seg-lume" style="width:${lumePct}%"></div>
+              <div class="sdrive-seg-other" style="width:${oPct}%"></div>
+            </div>
+            <span>${freeLabel}</span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // 3. Featured Widget
+    const featGame = state.games.find((g) => g.heroUrl && g.id !== getPrimaryRecentGame()?.id) || state.games[0];
+    if (featGame) {
+      $('#w-feat-sub').textContent = `Destaque na sua biblioteca · ${featGame.platformLabel}`;
+      $('#w-feat-title').textContent = featGame.name;
+      const fArt = featGame.heroUrl || featGame.headerUrl || featGame.coverUrl;
+      $('#w-feat-bg').style.backgroundImage = fArt ? `url("${fArt}")` : 'none';
+    }
+
+    // 4. Recently Played Widget
+    const recent = getPrimaryRecentGame();
+    if (recent) {
+      const tr = (state.trophies?.games || []).find((x) => x.GameId === recent.id || x.gameId === recent.id);
+      const lastTs = state.prefs.lastPlayed?.[recent.id];
+      const when = lastTs
+        ? new Date(lastTs).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+        : (recent.installed === false ? 'Na conta' : 'Pronto');
+      const plays = state.prefs.playCounts?.[recent.id] || 0;
+      const mins = recent.playtimeMinutes || 0;
+      const timeTxt = mins >= 60
+        ? `⏱ ${(mins / 60).toFixed(1)} h`
+        : mins > 0
+          ? `⏱ ${mins} min`
+          : plays > 0 ? `▶ ${plays}x jogado` : 'Pronto para iniciar';
+
+      $('#w-recent-when').textContent = when;
+      $('#w-recent-title').textContent = recent.name;
+      $('#w-recent-time').textContent = timeTxt;
+      $('#w-recent-trophy').textContent = tr ? `🏆 ${tr.unlocked}/${tr.total}` : `🏷 ${recent.platformLabel}`;
+      $('#w-recent-bar').style.width = `${tr ? tr.percent : (plays > 0 ? 18 : 0)}%`;
+      $('#w-recent-play').textContent = recent.installed === false ? '⬇ Instalar' : '▶ Jogar';
+      $('#w-recent-play').onclick = () => launchGame(recent);
+
+      const rArt = recent.heroUrl || recent.headerUrl || recent.coverUrl;
+      $('#w-recent-bg').style.backgroundImage = rArt ? `url("${rArt}")` : 'none';
+
+      const thumbs = $('#w-recent-thumbs');
+      const byId = new Map(state.games.map((g) => [g.id, g]));
+      const others = (state.prefs.recent || []).map((id) => byId.get(id)).filter((g) => g && g.id !== recent.id).slice(0, 3);
+      thumbs.innerHTML = '';
+      others.forEach((og) => {
+        const div = document.createElement('div');
+        div.className = 'recent-thumb';
+        div.title = og.name;
+        div.innerHTML = og.coverUrl ? `<img src="${escapeHtml(og.coverUrl)}" alt="${escapeHtml(og.name)}" />` : '';
+        div.addEventListener('click', () => launchGame(og));
+        thumbs.appendChild(div);
+      });
+    }
+  }
+
+  function setHomeFocus(rIdx, cIdx, playSound = true) {
+    if (!state.rows.length) return;
+    rIdx = Math.max(0, Math.min(state.rows.length - 1, rIdx));
+    const row = state.rows[rIdx];
+    cIdx = Math.max(0, Math.min(row.games.length - 1, cIdx));
+
+    state.homeZone = 'rows';
+    state.rowIndex = rIdx;
+    state.colIndex = cIdx;
+    const game = row.games[cIdx];
+
+    $$('#home-dock .dock-tile-wrap.focused').forEach((w) => {
+      w.classList.remove('focused');
+      w.querySelector('.dock-tile')?.classList.remove('focused');
+    });
+    $('#welcome-hub')?.classList.add('hidden');
+    $('#hero-panel')?.classList.remove('hidden');
+
+    $$('#rows-container .game-card.focused').forEach((el) => el.classList.remove('focused'));
+    const sec = $(`#rows-container .row-section[data-row="${rIdx}"]`);
+    const card = sec?.querySelectorAll('.game-card')[cIdx];
+    if (card) {
+      card.classList.add('focused');
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+
+    if (playSound) SFX.move();
+    updateHero(game);
+  }
+
+  function updateHero(game) {
+    const changed = state.selectedGame?.id !== game?.id;
+    state.selectedGame = game;
+    if (!game) {
+      $('#hero-platform').textContent = 'LUME';
+      $('#hero-size').textContent = '';
+      $('#hero-plays').textContent = '';
+      $('#hero-title').textContent = 'Sua Central de Jogos no PC';
+      $('#hero-sub').textContent = 'Adicione jogos locais ou instale títulos na Steam/Epic para aparecerem automaticamente.';
+      setBackdropImage('');
+      applyDynamicAccent(null);
+      $('#btn-remove').classList.add('hidden');
+      return;
+    }
+
+    if (changed) {
+      const hero = $('#hero-panel');
+      hero.classList.remove('swapping');
+      void hero.offsetWidth;
+      hero.classList.add('swapping');
+    }
+
+    const plays = state.prefs.playCounts?.[game.id] || 0;
+    const isFav = (state.prefs.favorites || []).includes(game.id);
+    const isInstalled = game.installed !== false;
+    const hrs = game.playtimeMinutes ? `${(game.playtimeMinutes / 60).toFixed(1)}h jogadas` : '';
+
+    $('#hero-platform').textContent = game.platformLabel + (isInstalled ? '' : ' · NA CONTA');
+    $('#hero-size').textContent = isInstalled ? formatBytes(game.sizeBytes) : 'Não instalado no PC';
+    $('#hero-plays').textContent = hrs || (plays > 0 ? `${plays}x iniciado` : (isInstalled ? 'Pronto para jogar' : 'Disponível para instalar'));
+    const tr = (state.trophies?.games || []).find((x) => x.gameId === game.id);
+    if ($('#hero-trophy-chip')) {
+      $('#hero-trophy-chip').textContent = tr ? `🏆 ${tr.unlocked}/${tr.total} (${tr.percent}%)` : '';
+    }
+    $('#hero-title').textContent = game.name;
+    $('#hero-sub').textContent = isInstalled
+      ? (game.installDir || game.exePath || game.launchUri || 'Biblioteca detectada automaticamente')
+      : `Jogo presente na sua conta ${game.platformLabel}. Clique em Instalar para baixar direto pelo LUME CONSOLE.`;
+    $('#btn-play').textContent = isInstalled ? '▶ Jogar' : '⬇ Instalar';
+    $('#btn-fav').textContent = isFav ? '♥ Favorito' : '♡ Favoritar';
+    $('#btn-folder').classList.toggle('hidden', !isInstalled || (!game.installDir && !game.exePath));
+    $('#btn-remove').classList.toggle('hidden', !game.isCustom);
+
+    const art = game.heroUrl || game.headerUrl || game.coverUrl;
+    setBackdropImage(art);
+    applyDynamicAccent(game);
+    ensureGameColor(game);
+  }
+
+  function renderLibStorePills() {
+    const bar = $('#lib-store-pills');
+    if (!bar) return;
+    const countOf = (id) => id === 'all' ? state.games.length : state.games.filter((g) => g.platform === id).length;
+    const defs = [
+      { id: 'all', icon: '✦', label: 'Todos' },
+      { id: 'steam', icon: '🎮', label: 'Steam' },
+      { id: 'epic', icon: '⬛', label: 'Epic' },
+      { id: 'gog', icon: '🟣', label: 'GOG' },
+      { id: 'xbox', icon: '🟢', label: 'Xbox' },
+      { id: 'prime', icon: '👑', label: 'Prime' },
+      { id: 'ea', icon: '🔺', label: 'EA' },
+      { id: 'emulator', icon: '🕹', label: 'Emuladores' },
+      { id: 'recomp', icon: '⚡', label: 'Recomps' },
+      { id: 'custom', icon: '💻', label: 'PC Local' }
+    ];
+    bar.innerHTML = defs.map((d) => `
+      <button class="orbit-store-pill ${state.libFilter === d.id ? 'active' : ''}" data-lsp="${d.id}">
+        <span>${d.icon}</span>
+        <span>${d.label}</span>
+        <span class="osp-cnt">${countOf(d.id)}</span>
+      </button>
+    `).join('');
+    bar.querySelectorAll('[data-lsp]').forEach((b) => b.addEventListener('click', () => {
+      state.libFilter = b.dataset.lsp;
+      $$('#filter-pills .pill').forEach((p) => p.classList.toggle('active', p.dataset.filter === state.libFilter));
+      SFX.move();
+      renderLibrary();
+    }));
+  }
+
+  const gridObservers = new WeakMap();
+  function renderCardGridChunked(grid, list, onFocus, onLaunch, batchSize = 60) {
+    const prevObs = gridObservers.get(grid);
+    if (prevObs) { try { prevObs.disconnect(); } catch {} gridObservers.delete(grid); }
+
+    grid.innerHTML = '';
+    let rendered = 0;
+
+    function appendNextBatch() {
+      const sentinel = grid.querySelector('.grid-load-sentinel');
+      if (sentinel) sentinel.remove();
+
+      const frag = document.createDocumentFragment();
+      const end = Math.min(list.length, rendered + batchSize);
+      for (let i = rendered; i < end; i++) {
+        const game = list[i];
+        frag.appendChild(createGameCard(game, (el) => onFocus(el, game), onLaunch));
+      }
+      rendered = end;
+      grid.appendChild(frag);
+
+      if (rendered < list.length) {
+        const s = document.createElement('div');
+        s.className = 'grid-load-sentinel';
+        s.style.cssText = 'grid-column:1/-1;height:28px;text-align:center;font-size:0.78rem;color:var(--muted);padding:4px;';
+        s.textContent = `Mostrando ${rendered} de ${list.length} jogos...`;
+        grid.appendChild(s);
+
+        if ('IntersectionObserver' in window) {
+          const obs = new IntersectionObserver((entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              obs.disconnect();
+              appendNextBatch();
+            }
+          }, { rootMargin: '400px' });
+          obs.observe(s);
+          gridObservers.set(grid, obs);
+        }
+      }
+    }
+
+    appendNextBatch();
+  }
+
+  function renderLibrary() {
+    renderLibStorePills();
+    const grid = $('#library-grid');
+    $('#lib-recomp-bar')?.classList.toggle('hidden', state.libFilter !== 'recomp');
+    const q = state.searchQuery.trim().toLowerCase();
+    const favSet = new Set(state.prefs.favorites || []);
+
+    const filtered = state.games.filter((g) => {
+      if (state.libFilter === 'favs' && !favSet.has(g.id)) return false;
+      if (state.libFilter === 'installed' && g.installed === false) return false;
+      if (state.libFilter === 'not-installed' && g.installed !== false) return false;
+      if (!['all', 'favs', 'installed', 'not-installed'].includes(state.libFilter) && g.platform !== state.libFilter) return false;
+      if (q && !g.name.toLowerCase().includes(q) && !g.platformLabel.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">Nenhum jogo encontrado com o filtro atual.</div>`;
+      return;
+    }
+
+    renderCardGridChunked(
+      grid,
+      filtered,
+      (el, game) => {
+        $$('#library-grid .game-card.focused').forEach((c) => c.classList.remove('focused'));
+        el.classList.add('focused');
+        updateHero(game);
+      },
+      (g) => launchGame(g)
+    );
+  }
+
+  function renderStores() {
+    const defs = [
+      { id: 'steam', name: 'Steam', supportsLogin: true, supportsQuickSync: true, desc: 'Leitura local (VDF/ACF) + login para sincronizar toda a biblioteca da conta e instalar via steam://install.' },
+      { id: 'xbox', name: 'Xbox PC / Game Pass', supportsLogin: true, supportsQuickSync: false, desc: 'Detecção via .GamingRoot / MicrosoftGame.config + login da conta Microsoft/Xbox PC.' },
+      { id: 'epic', name: 'Epic Games', supportsLogin: true, supportsQuickSync: true, desc: 'Manifestos locais + catálogo da conta (catcache) para visualizar e instalar jogos Epic.' },
+      { id: 'gog', name: 'GOG Galaxy', supportsLogin: true, supportsQuickSync: false, desc: 'Jogos instalados no Registro + login GOG para puxar todos os jogos da sua conta e instalar.' },
+      { id: 'prime', name: 'Prime Gaming / Luna', supportsLogin: true, supportsQuickSync: false, desc: 'Biblioteca Amazon Games local + login Prime Gaming e acesso rápido ao Amazon Luna.' },
+      { id: 'recomp', name: 'Recomps (RecompLauncher)', supportsLogin: false, supportsQuickSync: false, desc: 'Base viva de +2.400 recompilações e ports nativos de PC vindos de recomplauncher.com.' },
+      { id: 'ea', name: 'EA App', supportsLogin: true, supportsQuickSync: false, desc: 'Detecção de instalações locais + login na conta EA para sincronizar e instalar seus jogos.' },
+      { id: 'custom', name: 'PC Local (+ Jogos)', supportsLogin: false, supportsQuickSync: false, desc: 'Executáveis (.exe), atalhos ou jogos descobertos pela varredura do PC.' }
+    ];
+
+    const grid = $('#stores-grid');
+    grid.innerHTML = defs.map((d) => {
+      const storeGames = state.games.filter((g) => g.platform === d.id);
+      const installedCount = storeGames.filter((g) => g.installed !== false).length;
+      const cloudCount = storeGames.filter((g) => g.installed === false).length;
+      const acc = state.accounts?.[d.id];
+      const connected = !!(acc && acc.connected);
+
+      const statusHtml = d.supportsLogin
+        ? `<div class="store-status ${connected ? 'connected' : ''}">${connected ? `● ${escapeHtml(acc.displayName || 'Conectado')}` : '○ Não conectado'}</div>`
+        : '';
+
+      const primaryBtn = d.id === 'custom'
+        ? `<button class="btn-ghost" data-open-store="custom">＋ Adicionar .exe</button>`
+        : d.id === 'recomp'
+          ? `<button class="btn-ghost" data-open-store="recomp">Abrir Catálogo Recomps</button>`
+          : `<button class="btn-ghost" data-open-store="${d.id}">Ver Biblioteca</button>`;
+
+      const shoppableStores = new Set(['steam', 'epic', 'gog', 'xbox', 'prime', 'ea']);
+      const shopBtn = shoppableStores.has(d.id)
+        ? `<button class="btn-ghost" style="padding:8px 12px; font-size:0.82rem;" data-store-shop="${d.id}" title="Abrir loja dentro do app para comprar ou resgatar jogos">🛒 Loja</button>`
+        : '';
+
+      const loginBtns = d.supportsLogin ? `
+        <button class="btn-primary" style="padding:8px 14px; font-size:0.82rem;" data-store-login="${d.id}">${connected ? '🔑 Conta / Sincronizar' : '🔑 Fazer Login'}</button>
+        ${shopBtn}
+        ${d.supportsQuickSync ? `<button class="btn-ghost" style="padding:8px 12px; font-size:0.82rem;" data-store-sync="${d.id}" title="Sincronizar biblioteca agora">↻</button>` : ''}
+        ${connected ? `<button class="btn-ghost danger" style="padding:8px 12px; font-size:0.82rem;" data-store-disconnect="${d.id}">Sair</button>` : ''}
+      ` : `${shopBtn}`;
+
+      return `
+        <div class="store-card ${state.selectedStorePanel === d.id ? 'active-store' : ''}" data-select-store="${d.id}" style="cursor:pointer;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3>${d.name}</h3>
+            ${statusHtml}
+          </div>
+          <div class="store-stats-row">
+            <div class="store-count">${installedCount}</div>
+            <span class="store-subcount">instalado(s)${cloudCount > 0 ? ` · <strong>+${cloudCount} não instalado(s)</strong>` : ''}</span>
+          </div>
+          <p style="color: var(--muted); font-size: 0.85rem;">${d.desc}</p>
+          <div style="margin-top: auto; padding-top: 10px; display:flex; gap:8px; flex-wrap:wrap;">
+            ${loginBtns}
+            ${primaryBtn}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.store-card').forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        const id = card.dataset.selectStore;
+        if (id && id !== 'recomp') {
+          state.selectedStorePanel = state.selectedStorePanel === id ? 'all' : id;
+          renderStores();
+        }
+      });
+    });
+
+    grid.querySelectorAll('[data-open-store]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.openStore;
+        if (id === 'custom') addCustomGame();
+        else if (id === 'recomp') switchTab('recomps');
+        else {
+          state.selectedStorePanel = id;
+          state.storeLibFilter = 'all';
+          $$('#store-lib-status-pills .pill').forEach((p) => p.classList.toggle('active', p.dataset.stFilter === 'all'));
+          renderStores();
+          $('#store-library-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    });
+
+    grid.querySelectorAll('[data-store-login]').forEach((btn) => {
+      btn.addEventListener('click', () => loginStore(btn.dataset.storeLogin));
+    });
+    grid.querySelectorAll('[data-store-shop]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        SFX.confirm();
+        invoke('store:open-browser', { store: btn.dataset.storeShop });
+        showToast('Loja Integrada 🛒', `Abrindo ${btn.dataset.storeShop.toUpperCase()} dentro do launcher...`);
+      });
+    });
+    grid.querySelectorAll('[data-store-sync]').forEach((btn) => {
+      btn.addEventListener('click', () => syncStore(btn.dataset.storeSync));
+    });
+    grid.querySelectorAll('[data-store-disconnect]').forEach((btn) => {
+      btn.addEventListener('click', () => disconnectStore(btn.dataset.storeDisconnect));
+    });
+
+    renderStoreLibraryGrid();
+  }
+
+  function renderStoreLibraryGrid() {
+    const grid = $('#store-library-grid');
+    if (!grid) return;
+
+    const storeNames = {
+      all: 'Todas as Lojas Conectadas',
+      steam: 'Steam',
+      xbox: 'Xbox PC / Game Pass',
+      epic: 'Epic Games',
+      gog: 'GOG Galaxy',
+      prime: 'Prime Gaming / Luna',
+      ea: 'EA App',
+      custom: 'PC Local'
+    };
+
+    const q = (state.storeLibSearch || '').trim().toLowerCase();
+    const list = state.games.filter((g) => {
+      if (state.selectedStorePanel !== 'all' && g.platform !== state.selectedStorePanel) return false;
+      if (state.storeLibFilter === 'installed' && g.installed === false) return false;
+      if (state.storeLibFilter === 'not-installed' && g.installed !== false) return false;
+      if (q && !g.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const inst = list.filter((g) => g.installed !== false).length;
+    const cloud = list.filter((g) => g.installed === false).length;
+    $('#store-lib-title').textContent = `📚 ${storeNames[state.selectedStorePanel] || state.selectedStorePanel.toUpperCase()} (${list.length})`;
+    $('#store-lib-sub').textContent = `${inst} instalado(s) · ${cloud} não instalado(s) disponíveis para instalar direto pelo LUME CONSOLE.`;
+
+    grid.innerHTML = '';
+    if (!list.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum jogo listado nesta seleção. Clique em <strong>🔑 Fazer Login</strong> na loja desejada e depois em <strong>✓ Sincronizar Biblioteca</strong> para carregar seus jogos instalados e não instalados.</div>`;
+      return;
+    }
+
+    renderCardGridChunked(
+      grid,
+      list,
+      (el, game) => {
+        $$('#store-library-grid .game-card.focused').forEach((c) => c.classList.remove('focused'));
+        el.classList.add('focused');
+        state.selectedGame = game;
+      },
+      (g) => launchGame(g)
+    );
+  }
+
+  async function loginStore(store) {
+    SFX.confirm();
+    showToast(`Login ${store.toUpperCase()}`, 'Abrindo janela de login — clique em "Sincronizar Biblioteca" ao concluir.');
+    const res = await invoke('store:login', { store });
+    if (res) {
+      if (res.accounts) state.accounts = res.accounts;
+      if (res.storage) state.storage = res.storage;
+      if (res.games) state.games = res.games;
+      state.selectedStorePanel = store;
+      state.storeLibFilter = 'all';
+      $$('#store-lib-status-pills .pill').forEach((p) => p.classList.toggle('active', p.dataset.stFilter === 'all'));
+      renderHome();
+      renderLibrary();
+      renderStores();
+      if (res.ok) {
+        SFX.confirm();
+        $('#store-library-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      showToast(res.ok ? 'Biblioteca sincronizada!' : 'Login da loja', res.message || '');
+    }
+  }
+
+  async function syncStore(store) {
+    showToast(`Sincronizando ${store.toUpperCase()}...`, 'Buscando jogos da sua conta.');
+    const res = await invoke('store:sync', { store });
+    if (res) {
+      if (res.accounts) state.accounts = res.accounts;
+      if (res.games) state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      if (res.ok) SFX.confirm();
+      showToast(res.ok ? 'Biblioteca sincronizada!' : 'Sincronização', res.message || '');
+    }
+  }
+
+  async function disconnectStore(store) {
+    const res = await invoke('store:disconnect', { store });
+    if (res && res.ok) {
+      if (res.accounts) state.accounts = res.accounts;
+      if (res.games) state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      SFX.back();
+      showToast('Conta desconectada', res.message || '');
+    }
+  }
+
+  // ── Non-Store Game Check (manual, PC deep-scan, recomps, emulators/ROMs) ──
+  const STORE_PLATFORMS = new Set(['steam', 'xbox', 'epic', 'gog', 'prime', 'ea']);
+  function isNonStoreGame(game) {
+    if (!game) return false;
+    const plat = (game.platform || '').toLowerCase();
+    return !!game.isCustom || !STORE_PLATFORMS.has(plat);
+  }
+
+  function openRenameGameModal(game) {
+    if (!game || !isNonStoreGame(game)) return;
+    state.renameGame = game;
+    const modal = $('#rename-game-modal');
+    const input = $('#rename-game-input');
+    const sub = $('#rename-modal-sub');
+    if (!modal || !input) return;
+    if (sub) sub.textContent = `${game.platformLabel || 'Jogo Local'} · Alterar nome de exibição na biblioteca.`;
+    input.value = game.name || '';
+    modal.classList.remove('hidden');
+    SFX.drawer();
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 30);
+  }
+
+  function closeRenameGameModal() {
+    $('#rename-game-modal')?.classList.add('hidden');
+    state.renameGame = null;
+  }
+
+  async function saveRenameGame() {
+    const game = state.renameGame;
+    const input = $('#rename-game-input');
+    if (!game || !input) return;
+    const newName = (input.value || '').trim();
+    if (!newName) {
+      showToast('Nome inválido', 'Digite um nome para o jogo.');
+      input.focus();
+      return;
+    }
+    const res = await invoke('game:rename', { id: game.id, name: newName });
+    if (res && res.ok) {
+      if (Array.isArray(res.games)) state.games = res.games;
+      const updated = state.games.find((x) => x.id === game.id) || { ...game, name: newName };
+      if (state.selectedGame?.id === game.id) state.selectedGame = updated;
+      closeRenameGameModal();
+      renderHome();
+      renderLibrary();
+      renderStores();
+      renderConsolesView();
+      if (state.detailsGame?.id === game.id && !$('#details-modal')?.classList.contains('hidden')) {
+        openDetailsModal(updated);
+      }
+      SFX.confirm();
+      showToast('Jogo renomeado', updated.name);
+    } else {
+      showToast('Erro ao renomear', res?.message || 'Não foi possível salvar o novo nome.');
+    }
+  }
+
+  // ── Right-Click Context Menu for Game Cards ──
+  function openContextMenu(ev, game) {
+    const menu = $('#game-context-menu');
+    if (!menu || !game) return;
+    state.ctxGame = game;
+
+    const isInstalled = game.installed !== false;
+    const isFav = (state.prefs.favorites || []).includes(game.id);
+    const hasFolder = isInstalled && !!(game.installDir || game.exePath);
+    const canRename = isNonStoreGame(game);
+
+    $('#ctx-header').textContent = game.name;
+    $('#ctx-primary').textContent = isInstalled ? '▶ Jogar' : '⬇ Instalar pelo LUME';
+    const renameBtn = $('#ctx-rename');
+    if (renameBtn) renameBtn.classList.toggle('hidden', !canRename);
+    const folderBtn = $('#ctx-folder');
+    folderBtn.disabled = !hasFolder;
+    folderBtn.textContent = hasFolder ? '📁 Abrir Pasta de Instalação' : '📁 Pasta indisponível (não instalado)';
+    $('#ctx-fav').textContent = isFav ? '♥ Remover dos Favoritos' : '♡ Favoritar';
+    $('#ctx-remove').classList.toggle('hidden', !game.isCustom);
+
+    menu.classList.remove('hidden');
+    const rect = menu.getBoundingClientRect();
+    const x = Math.min(ev.clientX, window.innerWidth - rect.width - 12);
+    const y = Math.min(ev.clientY, window.innerHeight - rect.height - 12);
+    menu.style.left = `${Math.max(8, x)}px`;
+    menu.style.top = `${Math.max(8, y)}px`;
+    SFX.move();
+  }
+
+  function closeContextMenu() {
+    $('#game-context-menu')?.classList.add('hidden');
+    state.ctxGame = null;
+  }
+
+  // ── RecompLauncher Catalog ──
+  async function loadRecompCatalog(force = false) {
+    const grid = $('#recomp-grid');
+    if (!state.recompLoaded || force) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Carregando base de dados oficial do RecompLauncher...</div>`;
+    }
+    const res = await invoke('recomp:catalog', {
+      force,
+      search: state.recompSearch,
+      origin: state.recompOrigin,
+      sort: state.recompSort,
+      limit: 72
+    });
+    if (!res || !res.ok) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Não foi possível carregar o catálogo: ${escapeHtml(res?.error || 'sem conexão')}.</div>`;
+      return;
+    }
+    state.recompLoaded = true;
+    state.recompItems = res.items || [];
+    state.recompOrigins = res.origins || [];
+    state.recompTotal = res.total || state.recompItems.length;
+    $('#recomp-meta').textContent = `Base oficial RecompLauncher · ${state.recompTotal} recompilações/ports Windows catalogados${res.updated ? ` (atualizado em ${res.updated.slice(0, 10)})` : ''}.`;
+    renderRecompOrigins();
+    renderRecomps();
+  }
+
+  function renderRecompOrigins() {
+    const bar = $('#recomp-origins');
+    if (!bar) return;
+    const basePills = [
+      { id: 'all', label: 'Todos' },
+      { id: 'installed', label: 'Instalados' },
+      ...state.recompOrigins.map((o) => ({ id: o, label: o.toUpperCase() }))
+    ];
+    bar.innerHTML = basePills
+      .map((p) => `<button class="pill ${state.recompOrigin === p.id ? 'active' : ''}" data-origin="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`)
+      .join('');
+    bar.querySelectorAll('.pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.recompOrigin = btn.dataset.origin;
+        SFX.move();
+        loadRecompCatalog(false);
+      });
+    });
+  }
+
+  function renderRecomps() {
+    const grid = $('#recomp-grid');
+    if (!state.recompItems.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhuma recompilação encontrada para esse filtro.</div>`;
+      return;
+    }
+
+    grid.innerHTML = state.recompItems.map((r) => `
+      <div class="recomp-card" data-recomp-id="${escapeHtml(r.id)}">
+        <div class="recomp-media">
+          ${r.hero || r.cover ? `<img src="${escapeHtml(r.hero || r.cover)}" alt="${escapeHtml(r.name)}" loading="lazy" />` : ''}
+          <div class="recomp-media-overlay">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <span class="card-plat">${escapeHtml((r.origin || 'PC').toUpperCase())}</span>
+              ${r.isNew ? '<span class="card-cloud-badge">✨ NOVO</span>' : ''}
+              ${r.rating > 0 ? `<span class="card-plat" style="color:#fbbf24;">★ ${Math.round(r.rating)}</span>` : ''}
+            </div>
+            ${r.installed ? '<span class="badge-good">INSTALADO</span>' : (r.version ? `<span class="card-plat">v${escapeHtml(r.version)}</span>` : '')}
+          </div>
+        </div>
+        <div class="recomp-body">
+          <div class="recomp-title">${escapeHtml(r.name)}</div>
+          <div class="recomp-sub">${escapeHtml(r.game)}${r.downloads ? ` · ${Number(r.downloads).toLocaleString('pt-BR')} downloads` : ''}${r.added && state.recompSort === 'new' ? ` · Adicionado ${escapeHtml(r.added)}` : (r.size ? ` · ${escapeHtml(r.size)}` : '')}</div>
+          <div class="recomp-blurb">${escapeHtml(r.blurb || r.needs || 'Port/recompilação nativa para PC.')}</div>
+          <div class="recomp-actions">
+            ${r.installed
+              ? `<button class="btn-primary" data-rc-play="${escapeHtml(r.installedGameId)}">▶ Jogar</button>`
+              : `<button class="btn-primary" data-rc-dl="${escapeHtml(r.id)}">⬇ Instalar</button>`}
+            <button class="btn-ghost" data-rc-link="${escapeHtml(r.id)}">🔗 Vincular .exe</button>
+            <button class="btn-ghost" data-rc-gh="${escapeHtml(r.id)}">↗ GitHub</button>
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('img').forEach((img) => img.addEventListener('error', () => img.remove()));
+    grid.querySelectorAll('[data-rc-play]').forEach((b) => b.addEventListener('click', () => {
+      const g = state.games.find((x) => x.id === b.dataset.rcPlay);
+      if (g) launchGame(g);
+    }));
+    grid.querySelectorAll('[data-rc-dl]').forEach((b) => b.addEventListener('click', () => downloadRecomp(b.dataset.rcDl)));
+    grid.querySelectorAll('[data-rc-link]').forEach((b) => b.addEventListener('click', () => linkRecomp(b.dataset.rcLink)));
+    grid.querySelectorAll('[data-rc-gh]').forEach((b) => b.addEventListener('click', () => invoke('recomp:open-releases', { id: b.dataset.rcGh })));
+  }
+
+  async function downloadRecomp(recompId) {
+    const bar = $('#recomp-progress');
+    bar.classList.remove('hidden');
+    $('#recomp-progress-label').textContent = 'Iniciando download do GitHub Releases...';
+    $('#recomp-progress-pct').textContent = '5%';
+    $('#recomp-progress-fill').style.width = '5%';
+
+    const res = await invoke('recomp:download', { id: recompId });
+    setTimeout(() => bar.classList.add('hidden'), 1800);
+
+    if (res && res.ok) {
+      if (res.games) {
+        state.games = res.games;
+        renderHome();
+        renderLibrary();
+        renderStores();
+      }
+      SFX.confirm();
+      showToast('Recomp instalado!', res.message || '');
+      loadRecompCatalog(false);
+    } else {
+      showToast('RecompLauncher', res?.message || 'Não foi possível instalar automaticamente.');
+    }
+  }
+
+  async function linkRecomp(recompId) {
+    const res = await invoke('recomp:link', { id: recompId });
+    if (res && res.ok) {
+      if (res.games) {
+        state.games = res.games;
+        renderHome();
+        renderLibrary();
+        renderStores();
+      }
+      SFX.confirm();
+      showToast('Recomp vinculado!', res.message || '');
+      loadRecompCatalog(false);
+    }
+  }
+
+  // ── Deep PC Game Scanner Modal ──
+  function openScanModal(autoStart = false, pickFolder = false) {
+    $('#scan-modal').classList.remove('hidden');
+    SFX.drawer();
+    if (autoStart || pickFolder) runPcScan(pickFolder);
+  }
+
+  function closeScanModal() {
+    $('#scan-modal').classList.add('hidden');
+  }
+
+  async function runPcScan(pickFolder) {
+    const bar = $('#scan-progress');
+    const box = $('#scan-results');
+    bar.classList.remove('hidden');
+    $('#scan-progress-label').textContent = pickFolder ? 'Escolha a pasta para varrer...' : 'Varrendo discos fixos...';
+    $('#scan-progress-pct').textContent = '10%';
+    $('#scan-progress-fill').style.width = '10%';
+
+    const res = await invoke('scan:pc', { pickFolder });
+    if (res?.cancelled) {
+      bar.classList.add('hidden');
+      return;
+    }
+
+    setTimeout(() => bar.classList.add('hidden'), 1200);
+    state.scanCandidates = res?.candidates || [];
+    state.scanSelected = new Set(state.scanCandidates.map((c) => c.exePath));
+    renderScanResults();
+  }
+
+  function renderScanResults() {
+    const box = $('#scan-results');
+    const selBtn = $('#btn-scan-select-all');
+    if (!state.scanCandidates.length) {
+      box.innerHTML = `<div class="empty-state">Nenhum jogo novo encontrado nessa varredura. Tente clicar em <strong>📂 Escolher Pasta...</strong> e selecionar diretamente a pasta dos seus jogos.</div>`;
+      selBtn.classList.add('hidden');
+      updateScanFooter();
+      return;
+    }
+
+    selBtn.classList.remove('hidden');
+    box.innerHTML = state.scanCandidates.map((c, idx) => `
+      <label class="scan-row">
+        <input type="checkbox" data-scan-idx="${idx}" ${state.scanSelected.has(c.exePath) ? 'checked' : ''} />
+        <div class="scan-row-info">
+          <strong>${escapeHtml(c.name)}</strong>
+          <small>${escapeHtml(c.exePath)}</small>
+        </div>
+        <span class="meta-chip">${formatBytes(c.exeSizeBytes)}</span>
+      </label>
+    `).join('');
+
+    box.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const item = state.scanCandidates[Number(chk.dataset.scanIdx)];
+        if (!item) return;
+        if (chk.checked) state.scanSelected.add(item.exePath);
+        else state.scanSelected.delete(item.exePath);
+        updateScanFooter();
+      });
+    });
+    updateScanFooter();
+  }
+
+  function updateScanFooter() {
+    const count = state.scanSelected.size;
+    $('#scan-count').textContent = `${count} selecionado(s)`;
+    $('#btn-scan-import').disabled = count === 0;
+  }
+
+  async function importScannedGames() {
+    const items = state.scanCandidates.filter((c) => state.scanSelected.has(c.exePath));
+    if (!items.length) return;
+    const res = await invoke('scan:import', { items });
+    if (res && res.ok) {
+      if (res.games) {
+        state.games = res.games;
+        renderHome();
+        renderLibrary();
+        renderStores();
+      }
+      SFX.confirm();
+      showToast('Jogos importados!', `${res.addedCount} jogo(s) adicionado(s) à biblioteca.`);
+      closeScanModal();
+    }
+  }
+
+  // ── SteamGridDB Cover Finder Modal ──
+  function openCoversModal(game, initialKind = 'grid') {
+    if (!game) {
+      showToast('Selecione um jogo primeiro', 'Foque um jogo para trocar a capa ou o fundo.');
+      return;
+    }
+    state.coversGame = game;
+    state.coversKind = initialKind === 'hero' ? 'hero' : 'grid';
+    state.coversSearchResults = [];
+    state.coversSelectedProvider = null;
+
+    $('#covers-target-label').textContent = `Editando arte de: ${game.name}`;
+    $('#covers-query').value = game.name;
+    $('#covers-api-key').value = state.prefs.steamGridDbApiKey || '';
+    updateCoverSourceBadge();
+    $$('#covers-kind-picker button').forEach((b) => b.classList.toggle('active', b.dataset.kind === state.coversKind));
+    $('#covers-assets-grid').classList.toggle('hero-mode', state.coversKind === 'hero');
+    $('#covers-modal').classList.remove('hidden');
+    SFX.drawer();
+    searchCovers();
+  }
+
+  function closeCoversModal() {
+    $('#covers-modal').classList.add('hidden');
+  }
+
+  async function saveSteamGridDbKey(key) {
+    const res = await invoke('covers:save-key', { apiKey: key });
+    if (res && res.ok) {
+      state.prefs.steamGridDbApiKey = key.trim();
+      applyPrefs();
+      SFX.confirm();
+      showToast('SteamGridDB atualizado', res.hasKey ? 'API Key salva! Buscando direto na SteamGridDB v2.' : 'Chave removida (usando modo público).');
+      if (!$('#covers-modal').classList.contains('hidden')) searchCovers();
+    }
+  }
+
+  async function searchCovers() {
+    const query = $('#covers-query').value.trim();
+    if (!query) return;
+    const row = $('#covers-games-row');
+    const grid = $('#covers-assets-grid');
+    row.innerHTML = '';
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Buscando "${escapeHtml(query)}"...</div>`;
+
+    const res = await invoke('covers:search', { query });
+    if (!res || !res.ok) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Erro ao buscar capas.')}</div>`;
+      return;
+    }
+
+    state.coversSearchResults = res.games || [];
+    if (!state.coversSearchResults.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum jogo encontrado para "${escapeHtml(query)}". Tente simplificar o nome ou usar <strong>📁 Imagem do PC</strong>.</div>`;
+      return;
+    }
+
+    row.innerHTML = state.coversSearchResults.map((g, i) => `
+      <button class="cover-game-chip ${i === 0 ? 'active' : ''}" data-cg-idx="${i}">${escapeHtml(g.name)}</button>
+    `).join('');
+
+    row.querySelectorAll('.cover-game-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        row.querySelectorAll('.cover-game-chip').forEach((x) => x.classList.remove('active'));
+        btn.classList.add('active');
+        loadCoverAssets(state.coversSearchResults[Number(btn.dataset.cgIdx)]);
+      });
+    });
+
+    loadCoverAssets(state.coversSearchResults[0]);
+  }
+
+  async function loadCoverAssets(providerGame) {
+    if (!providerGame) return;
+    state.coversSelectedProvider = providerGame;
+    const grid = $('#covers-assets-grid');
+    grid.classList.toggle('hero-mode', state.coversKind === 'hero');
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Carregando ${state.coversKind === 'hero' ? 'fundos (Hero)' : 'capas (Grid)'} de ${escapeHtml(providerGame.name)}...</div>`;
+
+    const res = await invoke('covers:assets', {
+      providerId: providerGame.id,
+      source: providerGame.source,
+      kind: state.coversKind
+    });
+
+    if (!res || !res.ok || !(res.assets || []).length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhuma arte encontrada nesta categoria.</div>`;
+      return;
+    }
+
+    grid.innerHTML = res.assets.map((a, i) => `
+      <div class="cover-asset-tile" data-asset-idx="${i}" title="Clique para aplicar">
+        <img src="${escapeHtml(a.thumb || a.url)}" alt="Arte ${i + 1}" loading="lazy" />
+        <div class="cover-asset-meta">
+          <span>${a.width && a.height ? `${a.width}×${a.height}` : escapeHtml(a.style || 'HD')}</span>
+          <span>${escapeHtml(a.author || a.style || '')}</span>
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.cover-asset-tile').forEach((tile) => {
+      tile.addEventListener('click', () => applyCoverAsset(res.assets[Number(tile.dataset.assetIdx)]));
+    });
+  }
+
+  async function applyCoverAsset(asset) {
+    if (!asset || !state.coversGame) return;
+    showToast('Aplicando arte...', state.coversGame.name);
+    const res = await invoke('covers:apply', {
+      gameId: state.coversGame.id,
+      kind: state.coversKind,
+      url: asset.url
+    });
+    handleCoverApplied(res);
+  }
+
+  async function pickLocalCover() {
+    if (!state.coversGame) return;
+    const res = await invoke('covers:pick-local', {
+      gameId: state.coversGame.id,
+      kind: state.coversKind
+    });
+    if (!res?.cancelled) handleCoverApplied(res);
+  }
+
+  function handleCoverApplied(res) {
+    if (!res || !res.ok) {
+      showToast('Erro ao aplicar arte', res?.error || 'Tente outra imagem.');
+      return;
+    }
+    if (res.color && state.coversGame) {
+      state.artColors[state.coversGame.id] = res.color;
+    }
+    if (res.games) {
+      state.games = res.games;
+      const updated = state.games.find((g) => g.id === state.coversGame.id);
+      renderHome();
+      renderLibrary();
+      renderStores();
+      if (updated) updateHero(updated);
+    }
+    SFX.confirm();
+    showToast('Arte aplicada!', state.coversKind === 'hero' ? 'Fundo (Hero) atualizado.' : 'Capa e cor do aro atualizadas!');
+    closeCoversModal();
+  }
+
+  let autoCoversRunning = false;
+  async function runAutoCoversDownload() {
+    if (autoCoversRunning) {
+      showToast('Download de capas em andamento', 'Acompanhe o progresso na barra inferior.');
+      return;
+    }
+    autoCoversRunning = true;
+    SFX.confirm();
+
+    const banner = $('#auto-covers-float');
+    banner?.classList.remove('hidden');
+    if ($('#acf-title')) $('#acf-title').textContent = '✨ Baixando capas ausentes...';
+    if ($('#acf-sub')) $('#acf-sub').textContent = 'Mantendo capas existentes e buscando apenas as faltantes...';
+    if ($('#acf-pct')) $('#acf-pct').textContent = '0%';
+    if ($('#acf-fill')) $('#acf-fill').style.width = '0%';
+
+    const res = await invoke('covers:auto-fetch', {});
+    autoCoversRunning = false;
+    banner?.classList.add('hidden');
+
+    if (!res || !res.ok) {
+      showToast('Capas automáticas', res?.message || 'Não foi possível concluir o download.');
+      return;
+    }
+
+    if (res.artColors) state.artColors = { ...state.artColors, ...res.artColors };
+    if (res.games) {
+      state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      if (state.activeTab === 'consoles') renderConsolesView();
+    }
+
+    SFX.confirm();
+    if (res.total === 0) {
+      showToast('Tudo já organizado! ✨', 'Todos os seus jogos já possuem capa e fundo.');
+    } else if (res.cancelled) {
+      showToast('Download cancelado', `${res.updated || 0} capa(s) salva(s) até o momento.`);
+    } else {
+      showToast('Biblioteca organizada! ✨', `${res.updated || 0} capa(s)/fundo(s) HD baixados e cores atualizadas!`);
+    }
+  }
+
+  function cancelAutoCoversDownload() {
+    invoke('covers:auto-cancel', {});
+    if ($('#acf-title')) $('#acf-title').textContent = 'Cancelando download...';
+  }
+
+  function renderSysInfo(info) {
+    if (!info) return;
+    state.sysinfo = info;
+
+    $('#bios-cpu').textContent = info.cores ? `${info.cpu} (${info.cores}C / ${info.threads}T)` : info.cpu;
+    $('#bios-gpu').textContent = info.gpu || 'Não detectada';
+    $('#bios-ram').textContent = info.ramGb ? `${info.ramGb} GB` : 'Detectando...';
+    $('#bios-board').textContent = info.board || info.machineName;
+    $('#bios-disks').textContent = (info.disks || []).map((d) => `${d.letter} ${d.freeGb}GB livres`).join(' · ') || '--';
+
+    $('#sys-hardware').innerHTML = [
+      ['Computador', info.machineName],
+      ['Sistema Operacional', info.os],
+      ['Processador', info.cores ? `${info.cpu} (${info.cores} núcleos / ${info.threads} threads)` : info.cpu],
+      ['Placa de Vídeo', info.gpu],
+      ['Memória RAM', info.ramGb ? `${info.ramGb} GB` : 'Consultando...'],
+      ['Placa-Mãe', info.board || 'N/D']
+    ].map(([k, v]) => `<div class="kv-item"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join('');
+
+    $('#sys-disks').innerHTML = (info.disks || []).map((d) => {
+      const used = Math.max(0, d.totalGb - d.freeGb);
+      const pct = d.totalGb > 0 ? Math.min(100, Math.round((used / d.totalGb) * 100)) : 0;
+      return `
+        <div class="disk-item">
+          <div class="disk-top">
+            <strong>${escapeHtml(d.letter)} ${escapeHtml(d.label)}</strong>
+            <span style="color:var(--muted)">${d.freeGb} GB livres de ${d.totalGb} GB (${pct}%)</span>
+          </div>
+          <div class="disk-bar"><div class="disk-bar-used" style="width:${pct}%"></div></div>
+        </div>
+      `;
+    }).join('');
+
+    $('#central-sys').innerHTML = `
+      <div><strong>CPU:</strong> ${escapeHtml(info.cpu)}</div>
+      <div><strong>GPU:</strong> ${escapeHtml(info.gpu)}</div>
+      <div><strong>RAM:</strong> ${info.ramGb ? `${info.ramGb} GB` : '--'} · <strong>Jogos:</strong> ${state.games.length}</div>
+    `;
+  }
+
+  function renderRunning(info) {
+    state.running = info || { running: false };
+    const pill = $('#running-pill');
+    const actions = $('#central-running-actions');
+    if (state.running.running) {
+      pill.classList.remove('hidden');
+      $('#running-pill-name').textContent = state.running.name || 'Jogando';
+      $('#central-running-title').textContent = state.running.name || 'Jogo em execução';
+      $('#central-running-sub').textContent = `Plataforma: ${state.running.platform || 'PC'}${state.running.pid ? ` · PID ${state.running.pid}` : ''}`;
+      actions.classList.toggle('hidden', !state.running.pid);
+    } else {
+      pill.classList.add('hidden');
+      $('#central-running-title').textContent = 'Nenhum jogo em execução';
+      $('#central-running-sub').textContent = 'Inicie qualquer título da sua biblioteca para monitorar aqui.';
+      actions.classList.add('hidden');
+    }
+  }
+
+  // ═══════════════════ MULTI-LAYOUT SKIN RENDERERS (v1.6) ═══════════════════
+  function getSkinOrderedGames(filterPlatform = 'all') {
+    // Home screen skins display ONLY installed games (uninstalled remain in Biblioteca & Lojas)
+    const installedOnly = state.games.filter((g) => g.installed !== false);
+    const byId = new Map(installedOnly.map((g) => [g.id, g]));
+    const ordered = [];
+    const seen = new Set();
+    const pushIf = (g) => {
+      if (!g || g.installed === false || seen.has(g.id)) return;
+      if (filterPlatform !== 'all' && g.platform !== filterPlatform) return;
+      seen.add(g.id);
+      ordered.push(g);
+    };
+    (state.prefs.recent || []).forEach((id) => pushIf(byId.get(id)));
+    (state.prefs.favorites || []).forEach((id) => pushIf(byId.get(id)));
+    installedOnly.forEach(pushIf);
+    return ordered;
+  }
+
+  function formatPlaytime(game) {
+    if (!game) return '0 min';
+    const mins = game.playtimeMinutes || 0;
+    if (mins >= 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+    if (mins > 0) return `${mins} min`;
+    const plays = state.prefs.playCounts?.[game.id] || 0;
+    return plays > 0 ? `${plays}x iniciado` : 'Novo';
+  }
+
+  function renderCustomSkinHome() {
+    const skin = state.prefs.skin || 'lume';
+    if (skin === 'orbit') renderOrbitSkin();
+    else if (skin === 'bigpicture') renderBigPictureSkin();
+    else if (skin === 'shelf3d') renderShelf3DSkin();
+    else if (skin === 'xbox') renderXboxSkin();
+    else if (skin === 'switch') renderSwitchSkin();
+    else if (skin === 'sidebar') renderSidebarSkin();
+  }
+
+  // 0) ORBIT CONSOLE SKIN (Faithful 08:36 - 11:35 Video Design + LumeStation Identity)
+  function getOrbitFilteredGames() {
+    const base = getSkinOrderedGames('all');
+    const f = state.orbitFilter || 'all';
+    if (f === 'favs') return base.filter((g) => (state.prefs.favorites || []).includes(g.id));
+    if (f === 'recent') return base.filter((g) => (state.prefs.recent || []).includes(g.id)).concat(base.filter((g) => !(state.prefs.recent || []).includes(g.id))).slice(0, 14);
+    if (f === 'steam' || f === 'recomp' || f === 'emulator') return base.filter((g) => g.platform === f);
+    return base;
+  }
+
+  function renderOrbitSkin() {
+    const stage = $('#skin-stage');
+    let games = getOrbitFilteredGames();
+    if (!games.length && state.orbitFilter !== 'all') {
+      games = getSkinOrderedGames('all');
+    }
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const tr = cur ? (state.trophies?.games || []).find((x) => x.gameId === cur.id) : null;
+    const isFav = cur && (state.prefs.favorites || []).includes(cur.id);
+    const clockTxt = $('#clock')?.textContent || '';
+    const batTxt = $('#pad-battery')?.textContent || '🎮';
+    const gmOn = !!state.gameMode?.active;
+    const curCover = cur?.coverUrl || cur?.headerUrl || cur?.heroUrl || '';
+    const lastTs = cur ? state.prefs.lastPlayed?.[cur.id] : 0;
+    const lastTxt = lastTs ? new Date(lastTs).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }) : 'Pronto';
+
+    stage.innerHTML = `
+      <div class="orbit-layout">
+        <div class="orbit-topbar">
+          <div class="orbit-brand-pill" id="orb-profile" title="LumeStation · Trocar perfil">
+            <img class="lume-logo small" src="./lume-icon.svg" alt="LumeStation" style="width:26px;height:26px;" />
+            <strong style="font-size:0.88rem;letter-spacing:-0.01em;">Lume<span style="color:#65e817;">Station</span></strong>
+            <span style="font-size:0.74rem;color:rgba(255,255,255,0.65);">· ${escapeHtml(state.activeProfile?.name || 'Jogador')}</span>
+          </div>
+
+          <div class="orbit-nav-pills">
+            <button class="orbit-nav-btn active" data-onav="inicio">🏠 Início</button>
+            <button class="orbit-nav-btn" data-onav="biblioteca">▤ Biblioteca</button>
+            <button class="orbit-nav-btn" data-onav="consoles">🕹 Emuladores</button>
+            <button class="orbit-nav-btn" data-onav="recomps">⚡ Recomps</button>
+            <button class="orbit-nav-btn" data-onav="lojas">🛒 Lojas &amp; Ofertas</button>
+            <button class="orbit-nav-btn" data-onav="multimidia">📺 Multimídia</button>
+            <button class="orbit-nav-btn" data-onav="trofeus">🏆 Troféus</button>
+            <button class="orbit-nav-btn" data-onav="sistema">⚙</button>
+          </div>
+
+          <div class="orbit-top-actions">
+            <button class="gamemode-hdr-btn ${gmOn ? 'active' : ''}" id="orb-gm" title="Ativar/Desativar Modo Jogo (100% reversível)">
+              <span class="gm-dot"></span>
+              <span>${gmOn ? '⚡ Modo Jogo ON' : '🚀 Modo Jogo'}</span>
+            </button>
+            <button class="util-icon-btn" id="orb-pip" title="YouTube / Streamings / IPTV em PIP sem bordas">📺</button>
+            <button class="util-icon-btn" id="orb-skin" title="Alternar Skin (F8)">🎨</button>
+            <button class="util-icon-btn" id="orb-central" title="Central LumeStation (Tab)">🖥</button>
+            <span style="font-size:0.84rem;opacity:0.8;">${escapeHtml(batTxt)}</span>
+            <span id="skin-clock" style="font-weight:800;font-size:0.96rem;">${escapeHtml(clockTxt)}</span>
+          </div>
+        </div>
+
+        <!-- Center-Left Floating Translucent Game Info Card (08:36 - 11:35) -->
+        <div class="orbit-stage-mid">
+          <div class="orbit-info-card">
+            <div class="orbit-info-head">
+              <div class="orbit-mini-thumb">
+                ${curCover ? `<img src="${escapeHtml(curCover)}" alt="${escapeHtml(cur?.name || '')}" />` : `<div style="height:100%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#65e817;">LS</div>`}
+              </div>
+              <div style="min-width:0;flex:1;">
+                <div class="orbit-plat-row" style="margin-bottom:6px;">
+                  <span class="orbit-installed-pill">● INSTALLED</span>
+                  <span class="orbit-plat-tag">${escapeHtml(cur ? cur.platformLabel : 'PC CONSOLE')}</span>
+                </div>
+                <h1 class="orbit-info-title">${escapeHtml(cur ? cur.name : 'Sua Biblioteca LumeStation')}</h1>
+              </div>
+            </div>
+
+            <div class="orbit-stats-grid">
+              <div class="orbit-stat-box"><span>Tempo Jogado</span><strong>${escapeHtml(formatPlaytime(cur))}</strong></div>
+              <div class="orbit-stat-box"><span>Troféus</span><strong>${tr ? `${tr.percent}% (${tr.unlocked}/${tr.total})` : '--'}</strong></div>
+              <div class="orbit-stat-box"><span>Tamanho</span><strong>${escapeHtml(cur?.sizeBytes ? formatBytes(cur.sizeBytes) : 'Instalado')}</strong></div>
+              <div class="orbit-stat-box"><span>Última Sessão</span><strong>${escapeHtml(lastTxt)}</strong></div>
+            </div>
+
+            <div class="orbit-info-actions">
+              <button class="orbit-play-btn" id="orb-play">▶ JOGAR</button>
+              <button class="btn-ghost compact" id="orb-details">ℹ Detalhes</button>
+              <button class="btn-ghost compact" id="orb-cover">🎨 Capa</button>
+              <button class="btn-ghost compact" id="orb-fav">${isFav ? '♥ Favorito' : '♡ Favoritar'}</button>
+              <button class="btn-ghost compact" id="orb-shop-direct" title="Abrir lojas integradas para comprar jogos">🛒 Comprar Jogos</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Horizontal 2:3 Crystal Covers Row (08:36 - 11:35) -->
+        <div class="orbit-shelf" id="orb-shelf"></div>
+
+        <div class="orbit-footer">
+          <span>LumeStation · Skin Orbit · ${state.skinIndex + 1} / ${Math.max(1, games.length)} jogos instalados</span>
+          <div style="display:flex;gap:14px;">
+            <span><kbd>←/→</kbd> Navegar</span>
+            <span><kbd>Enter / A</kbd> Jogar</span>
+            <span><kbd>X</kbd> Detalhes</span>
+            <span><kbd>F8</kbd> Trocar Skin</span>
+            <span><kbd>Shift+F9</kbd> Benchmarks</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $('#orb-profile')?.addEventListener('click', openProfileModal);
+    $$('.orbit-nav-btn').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.onav && b.dataset.onav !== 'inicio') switchTab(b.dataset.onav);
+    }));
+    $('#orb-gm')?.addEventListener('click', () => toggleGameMode().then(() => { if (state.prefs.skin === 'orbit') renderOrbitSkin(); }));
+    $('#orb-pip')?.addEventListener('click', () => {
+      mmState.subTab = 'streamings';
+      $$('#mm-subtabs .mm-tab').forEach((x) => x.classList.toggle('active', x.dataset.mmTab === 'streamings'));
+      switchTab('multimidia');
+    });
+    $('#orb-skin')?.addEventListener('click', cycleSkin);
+    $('#orb-central')?.addEventListener('click', () => toggleCentral(true));
+    $('#orb-play')?.addEventListener('click', () => cur && launchGame(cur));
+    $('#orb-details')?.addEventListener('click', () => cur && openDetailsModal(cur));
+    $('#orb-cover')?.addEventListener('click', () => cur && openCoversModal(cur, 'grid'));
+    $('#orb-fav')?.addEventListener('click', () => { if (cur) { toggleFavorite(cur); renderOrbitSkin(); } });
+    $('#orb-shop-direct')?.addEventListener('click', () => { state.storesTab = 'deals'; switchTab('lojas'); });
+
+    const shelf = $('#orb-shelf');
+    games.slice(0, 36).forEach((g, idx) => {
+      const card = document.createElement('div');
+      card.className = `orbit-card ${idx === state.skinIndex ? 'focused' : ''}`;
+      const cover = g.coverUrl || g.headerUrl || g.heroUrl || '';
+      card.innerHTML = `
+        <span class="orbit-card-badge">INSTALLED</span>
+        ${cover ? `<img src="${escapeHtml(cover)}" alt="${escapeHtml(g.name)}" loading="lazy" />` : `<div style="padding:14px;font-weight:800;">${escapeHtml(g.name)}</div>`}
+        <div class="orbit-card-tag">${escapeHtml(g.name)}</div>
+      `;
+      card.addEventListener('click', () => {
+        if (state.skinIndex === idx) launchGame(g);
+        else { state.skinIndex = idx; SFX.move(); renderOrbitSkin(); }
+      });
+      card.addEventListener('dblclick', () => launchGame(g));
+      card.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        state.skinIndex = idx;
+        focusSkinGame(games, idx, false);
+        openContextMenu(e, g);
+      });
+      shelf.appendChild(card);
+    });
+
+    shelf.onwheel = (ev) => {
+      ev.preventDefault();
+      const dir = ev.deltaY > 0 ? 1 : -1;
+      const next = Math.max(0, Math.min(games.length - 1, state.skinIndex + dir));
+      if (next !== state.skinIndex) {
+        state.skinIndex = next;
+        SFX.move();
+        renderOrbitSkin();
+      }
+    };
+    shelf.querySelector('.orbit-card.focused')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+
+  function focusSkinGame(games, idx, playSound = false) {
+    if (!games.length) {
+      state.selectedGame = null;
+      setBackdropImage('');
+      return;
+    }
+    state.skinIndex = Math.max(0, Math.min(games.length - 1, idx));
+    const g = games[state.skinIndex];
+    state.selectedGame = g;
+    if (playSound) SFX.move();
+
+    const art = g.heroUrl || g.headerUrl || g.coverUrl || '';
+    setBackdropImage(art);
+    applyDynamicAccent(g);
+    ensureGameColor(g);
+  }
+
+  // 1) BIG PICTURE CINEMATIC (Imgs 1-4: Hades II + FFVII Rebirth)
+  function renderBigPictureSkin() {
+    const stage = $('#skin-stage');
+    const games = getSkinOrderedGames('all');
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const tr = cur ? (state.trophies?.games || []).find((x) => x.gameId === cur.id) : null;
+    const clockTxt = $('#clock')?.textContent || '';
+    const batTxt = $('#pad-battery')?.textContent || '🔋';
+
+    stage.innerHTML = `
+      <div class="bp-layout">
+        <div class="bp-topbar">
+          <div class="bp-store-mark">
+            <img class="lume-logo small" src="./lume-icon.svg" alt="LUME" />
+            <span>${escapeHtml(cur ? cur.platformLabel : 'LUME BIG PICTURE')}</span>
+          </div>
+          <div class="bp-top-right">
+            <span>${escapeHtml(batTxt)}</span>
+            <span id="skin-clock">${escapeHtml(clockTxt)}</span>
+            <button class="profile-chip" id="bp-prof-btn">
+              <span class="avatar-circle" style="background:${escapeHtml(state.activeProfile?.avatarColor || '#7c5cff')}">${escapeHtml(state.activeProfile?.avatarIcon || '⚡')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bp-mid">
+          <div class="bp-title-block">
+            <h1>${escapeHtml(cur ? cur.name : 'LUME BIG PICTURE')}</h1>
+            <p>${escapeHtml(cur ? (cur.installed === false ? `Disponível na sua conta ${cur.platformLabel} · Pressione Enter para instalar` : `${cur.platformLabel} · ${formatPlaytime(cur)}`) : 'Adicione ou conecte lojas para ver seus jogos.')}</p>
+          </div>
+
+          ${cur ? `
+          <div class="bp-stats-card">
+            <div class="bp-stat-row"><span>🏆</span><span>${tr ? `${tr.unlocked}/${tr.total}` : '--'}</span></div>
+            <div class="bp-stat-row"><span>◎</span><span>${tr ? `${tr.percent}%` : (cur.installed === false ? 'Na conta' : 'Pronto')}</span></div>
+            <div class="bp-stat-row"><span>⏱</span><span>${escapeHtml(formatPlaytime(cur))}</span></div>
+            <div class="bp-stat-row"><span>💾</span><span>${escapeHtml(formatBytes(cur.sizeBytes) || (cur.installed === false ? 'Não instalado' : 'Local'))}</span></div>
+            <div class="bp-stat-row"><span>🎮</span><span>${escapeHtml(cur.platformLabel)}</span></div>
+          </div>` : ''}
+        </div>
+
+        <div>
+          <div class="bp-action-strip">
+            <button class="bp-strip-btn" id="bp-settings">⚙ Configurações</button>
+            <button class="bp-strip-btn" id="bp-central">🖥 Central LUME</button>
+            <button class="bp-strip-btn" id="bp-toggle-wide">◫ ${state.bpWideFirst ? 'Cards Quadrados' : 'Card Wide (SteamOS)'}</button>
+            <button class="bp-strip-btn" id="bp-details">ℹ Detalhes (X)</button>
+            <button class="bp-strip-btn" id="bp-play">${cur?.installed === false ? '⬇ Instalar (Enter)' : '▶ Jogar (Enter)'}</button>
+            <button class="bp-strip-btn" id="bp-covers">🎨 Capas</button>
+            <button class="bp-strip-btn" id="bp-search">🔍 Buscar (/)</button>
+            <button class="bp-strip-btn" id="bp-skin">✦ Skin (F8)</button>
+          </div>
+
+          <div class="bp-shelf ${state.bpWideFirst ? 'wide-first' : ''}" id="bp-shelf"></div>
+        </div>
+      </div>
+    `;
+
+    $('#bp-prof-btn')?.addEventListener('click', openProfileModal);
+    $('#bp-settings')?.addEventListener('click', () => switchTab('sistema'));
+    $('#bp-central')?.addEventListener('click', () => toggleCentral(true));
+    $('#bp-toggle-wide')?.addEventListener('click', () => { state.bpWideFirst = !state.bpWideFirst; SFX.move(); renderBigPictureSkin(); });
+    $('#bp-details')?.addEventListener('click', () => cur && openDetailsModal(cur));
+    $('#bp-play')?.addEventListener('click', () => cur && launchGame(cur));
+    $('#bp-covers')?.addEventListener('click', () => cur && openCoversModal(cur, 'grid'));
+    $('#bp-search')?.addEventListener('click', () => { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); });
+    $('#bp-skin')?.addEventListener('click', cycleSkin);
+
+    const shelf = $('#bp-shelf');
+    games.slice(0, 40).forEach((g, idx) => {
+      const card = document.createElement('div');
+      card.className = `bp-card ${idx === state.skinIndex ? 'focused' : ''} ${g.installed === false ? 'not-installed' : ''}`;
+      const imgSrc = (state.bpWideFirst && idx === state.skinIndex) ? (g.headerUrl || g.heroUrl || g.coverUrl) : (g.coverUrl || g.headerUrl);
+      card.innerHTML = `
+        ${imgSrc ? `<img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(g.name)}" loading="lazy" />` : `<div style="padding:14px;font-weight:800;">${escapeHtml(g.name)}</div>`}
+        ${g.installed === false ? '<span class="bp-dl-badge" title="Disponível para instalar">⬇</span>' : ''}
+      `;
+      card.addEventListener('click', () => {
+        if (state.skinIndex === idx) openDetailsModal(g);
+        else { state.skinIndex = idx; SFX.move(); renderBigPictureSkin(); }
+      });
+      card.addEventListener('dblclick', () => launchGame(g));
+      card.addEventListener('contextmenu', (e) => { e.preventDefault(); state.skinIndex = idx; focusSkinGame(games, idx, false); openContextMenu(e, g); });
+      shelf.appendChild(card);
+    });
+    shelf.querySelector('.bp-card.focused')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+
+  // 2) XBOX SERIES DASHBOARD (Img 6: Green bokeh particles + Big Hero Tile + 4 Action Blocks)
+  function renderXboxSkin() {
+    const stage = $('#skin-stage');
+    const games = getSkinOrderedGames('all');
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const t = state.trophies || {};
+    const gamerscore = (t.totalPlatinum || 0) * 100 + (t.totalGold || 0) * 50 + (t.totalSilver || 0) * 25 + (t.totalBronze || 0) * 10;
+    const clockTxt = $('#clock')?.textContent || '';
+    const batTxt = $('#pad-battery')?.textContent || '🔋';
+
+    stage.innerHTML = `
+      <div class="xbox-layout">
+        <div class="xbox-topbar">
+          <div class="xbox-profile" id="xb-profile-btn" title="Trocar perfil">
+            <span class="avatar-circle" style="width:42px;height:42px;font-size:1.25rem;background:${escapeHtml(state.activeProfile?.avatarColor || '#107c10')}">${escapeHtml(state.activeProfile?.avatarIcon || '⚡')}</span>
+            <div>
+              <div style="font-weight:700;font-size:1rem;">${escapeHtml(state.activeProfile?.name || 'Jogador')}<span class="xbox-ult-tag">LUME</span></div>
+              <div class="xbox-gamerscore"><span class="xbox-g-pill">G</span> ${gamerscore.toLocaleString('pt-BR')}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:16px;font-size:1.15rem;">
+            <button class="util-icon-btn" id="xb-central" title="Central LUME">🖥</button>
+            <button class="util-icon-btn" id="xb-skin" title="Trocar Skin (F8)">🎨</button>
+            <span>${escapeHtml(batTxt)}</span>
+            <span id="skin-clock">${escapeHtml(clockTxt)}</span>
+          </div>
+        </div>
+
+        <div class="xbox-main">
+          <div class="xbox-hero-row" id="xb-games-row"></div>
+          <div class="xbox-action-blocks">
+            <button class="xbox-block" id="xb-my-games">
+              <span style="font-size:1.75rem;">▤</span>
+              <div><strong>Meus jogos e apps</strong><small>${state.games.length} títulos na biblioteca</small></div>
+            </button>
+            <button class="xbox-block" id="xb-trophies">
+              <span style="font-size:1.5rem;">🏆</span>
+              <div><strong>Troféus &amp; Conquistas</strong><small>${t.totalUnlocked || 0} desbloqueadas · ${t.completionPct || 0}%</small></div>
+            </button>
+            <button class="xbox-block" id="xb-recomps">
+              <span style="font-size:1.5rem;">⚡</span>
+              <div><strong>Recomps &amp; Consoles</strong><small>+2.400 ports nativos e emuladores</small></div>
+            </button>
+            <button class="xbox-block green-card" id="xb-stores">
+              <span style="font-size:1.5rem;">🛍</span>
+              <div><strong>Lojas &amp; Personalizar</strong><small>Steam, Xbox, Epic, GOG, Prime, EA</small></div>
+            </button>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.86rem;color:rgba(255,255,255,0.78);">
+          <span>${cur ? `Selecionado: <strong>${escapeHtml(cur.name)}</strong> (${escapeHtml(cur.platformLabel)})` : 'Xbox Series Skin'}</span>
+          <div style="display:flex;gap:16px;">
+            <span><kbd>Enter</kbd> Jogar</span>
+            <span><kbd>X</kbd> Detalhes</span>
+            <span><kbd>Y</kbd> Buscar</span>
+            <span><kbd>F8</kbd> Skin</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $('#xb-profile-btn')?.addEventListener('click', openProfileModal);
+    $('#xb-central')?.addEventListener('click', () => toggleCentral(true));
+    $('#xb-skin')?.addEventListener('click', cycleSkin);
+    $('#xb-my-games')?.addEventListener('click', () => switchTab('biblioteca'));
+    $('#xb-trophies')?.addEventListener('click', () => switchTab('trofeus'));
+    $('#xb-recomps')?.addEventListener('click', () => switchTab('recomps'));
+    $('#xb-stores')?.addEventListener('click', () => switchTab('lojas'));
+
+    const row = $('#xb-games-row');
+    games.slice(0, 20).forEach((g, idx) => {
+      const tile = document.createElement('div');
+      tile.className = `xbox-tile ${idx === 0 ? 'hero-big' : ''} ${idx === state.skinIndex ? 'focused' : ''}`;
+      tile.innerHTML = `
+        ${g.coverUrl ? `<img src="${escapeHtml(g.coverUrl)}" alt="${escapeHtml(g.name)}" loading="lazy" />` : `<div style="padding:14px;font-weight:800;">${escapeHtml(g.name)}</div>`}
+        <span class="xbox-tile-badge">${escapeHtml(g.platformLabel)}</span>
+      `;
+      tile.addEventListener('click', () => {
+        if (state.skinIndex === idx) launchGame(g);
+        else { state.skinIndex = idx; SFX.move(); renderXboxSkin(); }
+      });
+      tile.addEventListener('dblclick', () => launchGame(g));
+      tile.addEventListener('contextmenu', (e) => { e.preventDefault(); state.skinIndex = idx; focusSkinGame(games, idx, false); openContextMenu(e, g); });
+      row.appendChild(tile);
+    });
+    row.querySelector('.xbox-tile.focused')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+
+  // 3) NINTENDO SWITCH DARK HOME (Img 7: Profiles top-left, Square Games Row, 7 Circular Icons)
+  function renderSwitchSkin() {
+    const stage = $('#skin-stage');
+    const games = getSkinOrderedGames('all');
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const clockTxt = $('#clock')?.textContent || '';
+    const batTxt = $('#pad-battery')?.textContent || '🔋';
+
+    stage.innerHTML = `
+      <div class="switch-layout">
+        <div class="switch-topbar">
+          <div class="switch-profiles" id="sw-profiles"></div>
+          <div class="switch-status">
+            <button class="util-icon-btn" id="sw-fps-btn" title="Ligar / Desligar Overlay FPS (F9)">📊</button>
+            <button class="util-icon-btn" id="sw-skin-btn" title="Trocar Skin (F8)">🎨</button>
+            <span id="skin-clock">${escapeHtml(clockTxt)}</span>
+            <span>📶</span>
+            <span>${escapeHtml(batTxt)}</span>
+          </div>
+        </div>
+
+        <div class="switch-center">
+          <div class="switch-title-bar">${escapeHtml(cur ? cur.name : 'LumeStation')}</div>
+          <div class="switch-shelf" id="sw-shelf"></div>
+
+          <div class="switch-circles">
+            <div class="switch-circle-wrap"><button class="switch-circle-btn red" data-sw-act="lojas">🛍</button><small>Lojas</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="recomps" style="color:#fb923c;">⚡</button><small>Recomps</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="trofeus" style="color:#fbbf24;">🏆</button><small>Troféus</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="biblioteca" style="color:#38bdf8;">▦</button><small>Biblioteca</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="consoles">🕹</button><small>Consoles</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="multimidia" style="color:#4ade80;">📺</button><small>Multimídia</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="sistema">⚙</button><small>Ajustes</small></div>
+            <div class="switch-circle-wrap"><button class="switch-circle-btn" data-sw-act="central">⏻</button><small>Central</small></div>
+          </div>
+        </div>
+
+        <div class="switch-footer">
+          <span>🎮 LumeStation Switch Mode · <kbd>F8</kbd> Trocar Skin</span>
+          <span><kbd>X</kbd> Detalhes · <kbd>A / Enter</kbd> OK</span>
+        </div>
+      </div>
+    `;
+
+    // Profiles circles top-left
+    const profBox = $('#sw-profiles');
+    (state.profiles || []).forEach((p) => {
+      const btn = document.createElement('button');
+      btn.className = `switch-avatar-btn ${p.id === state.activeProfile?.id ? 'active' : ''}`;
+      btn.style.background = p.avatarColor || '#7c5cff';
+      btn.title = p.name;
+      btn.textContent = p.avatarIcon || '🎮';
+      btn.addEventListener('click', () => {
+        if (p.id === state.activeProfile?.id) openProfileModal();
+        else switchProfile(p.id);
+      });
+      profBox.appendChild(btn);
+    });
+    const addProf = document.createElement('button');
+    addProf.className = 'switch-avatar-btn';
+    addProf.style.background = '#46494e';
+    addProf.title = 'Gerenciar / Criar Perfil';
+    addProf.textContent = '+';
+    addProf.addEventListener('click', openProfileModal);
+    profBox.appendChild(addProf);
+
+    $('#sw-skin-btn')?.addEventListener('click', cycleSkin);
+    $('#sw-fps-btn')?.addEventListener('click', () => {
+      applyFpsConfig({ enabled: !state.fps.enabled });
+      showToast('Overlay de FPS', !state.fps.enabled ? 'Ativado (F9)' : 'Desativado');
+    });
+
+    const shelf = $('#sw-shelf');
+    games.slice(0, 30).forEach((g, idx) => {
+      const isFoc = idx === state.skinIndex;
+      const wrap = document.createElement('div');
+      wrap.className = `switch-case-wrap ${isFoc ? 'is-focused' : ''}`;
+
+      const tile = document.createElement('div');
+      tile.className = `switch-tile ${isFoc ? 'focused' : ''}`;
+      tile.innerHTML = `
+        ${g.coverUrl
+          ? `<img src="${escapeHtml(g.coverUrl)}" alt="${escapeHtml(g.name)}" loading="lazy" />`
+          : `<div style="padding:18px;font-weight:800;font-size:1.05rem;display:flex;align-items:center;justify-content:center;height:100%;text-align:center;">${escapeHtml(g.name)}</div>`}
+        <div class="sw-gloss"></div>
+        <div class="sw-ridge"></div>
+      `;
+      tile.addEventListener('click', () => {
+        if (state.skinIndex === idx) launchGame(g);
+        else { state.skinIndex = idx; SFX.move(); renderSwitchSkin(); }
+      });
+      tile.addEventListener('dblclick', () => launchGame(g));
+      tile.addEventListener('contextmenu', (e) => { e.preventDefault(); state.skinIndex = idx; focusSkinGame(games, idx, false); openContextMenu(e, g); });
+      wrap.appendChild(tile);
+
+      if (g.coverUrl) {
+        const refl = document.createElement('div');
+        refl.className = 'sw-reflection';
+        refl.innerHTML = `<img src="${escapeHtml(g.coverUrl)}" alt="" loading="lazy" />`;
+        wrap.appendChild(refl);
+      }
+
+      shelf.appendChild(wrap);
+    });
+    shelf.querySelector('.switch-tile.focused')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+
+    stage.querySelectorAll('[data-sw-act]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const a = b.dataset.swAct;
+        if (a === 'central') toggleCentral(true);
+        else switchTab(a);
+      });
+    });
+  }
+
+  // 4) SIDEBAR SHOWCASE (Img 5: Assassin's Creed Valhalla left rail + large 2:3 posters)
+  function renderSidebarSkin() {
+    const stage = $('#skin-stage');
+    const games = getSkinOrderedGames(state.sidebarFilter);
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const clockTxt = $('#clock')?.textContent || '';
+
+    const railItems = [
+      { id: 'all', icon: '▦', tip: 'Todos os Jogos' },
+      { id: 'steam', icon: 'S', tip: 'Steam' },
+      { id: 'xbox', icon: 'X', tip: 'Xbox PC' },
+      { id: 'epic', icon: 'E', tip: 'Epic Games' },
+      { id: 'gog', icon: 'G', tip: 'GOG Galaxy' },
+      { id: 'prime', icon: 'P', tip: 'Prime / Luna' },
+      { id: 'recomp', icon: '⚡', tip: 'Recomps' },
+      { id: 'emulator', icon: '🕹', tip: 'Consoles' },
+      { id: 'ea', icon: 'EA', tip: 'EA App' },
+      { id: 'custom', icon: '💻', tip: 'PC Local' }
+    ];
+
+    stage.innerHTML = `
+      <div class="sb-layout">
+        <aside class="sb-rail" id="sb-rail">
+          ${railItems.map((r) => `<button class="sb-rail-btn ${state.sidebarFilter === r.id ? 'active' : ''}" data-sb-plat="${r.id}" title="${r.tip}">${r.icon}</button>`).join('')}
+        </aside>
+        <div class="sb-content">
+          <div class="sb-header">
+            <span class="sb-header-title">Jogos ${state.sidebarFilter !== 'all' ? `· ${state.sidebarFilter.toUpperCase()}` : ''}</span>
+            <div style="display:flex;align-items:center;gap:14px;">
+              <span id="skin-clock" style="font-size:1.15rem;">${escapeHtml(clockTxt)}</span>
+              <button class="util-icon-btn" id="sb-all-tabs" title="Biblioteca">▦</button>
+              <button class="util-icon-btn" id="sb-central" title="Central LUME">🖥</button>
+              <button class="util-icon-btn" id="sb-settings" title="Configurações">⚙</button>
+            </div>
+          </div>
+
+          <div class="sb-hero-info">
+            <h1>${escapeHtml(cur ? cur.name : 'LUME CONSOLE')}</h1>
+            <p>${escapeHtml(cur ? `★ ${cur.platformLabel} · ${formatPlaytime(cur)} · ${cur.installed === false ? 'Disponível na sua conta para instalar' : (cur.installDir || 'Pronto para jogar')}` : 'Nenhum jogo nesta plataforma.')}</p>
+          </div>
+
+          <div class="sb-poster-shelf" id="sb-shelf"></div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:rgba(255,255,255,0.75);padding-top:6px;">
+            <span>${games.length} título(s)</span>
+            <div style="display:flex;gap:16px;">
+              <span><kbd>Enter</kbd> Jogar</span>
+              <span><kbd>X</kbd> Detalhes</span>
+              <span><kbd>Clique Dir.</kbd> Capas / Pasta</span>
+              <span><kbd>F8</kbd> Skin</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $('#sb-all-tabs')?.addEventListener('click', () => switchTab('biblioteca'));
+    $('#sb-central')?.addEventListener('click', () => toggleCentral(true));
+    $('#sb-settings')?.addEventListener('click', () => switchTab('sistema'));
+    stage.querySelectorAll('[data-sb-plat]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.sidebarFilter = b.dataset.sbPlat;
+        state.skinIndex = 0;
+        SFX.move();
+        renderSidebarSkin();
+      });
+    });
+
+    const shelf = $('#sb-shelf');
+    games.slice(0, 40).forEach((g, idx) => {
+      const card = document.createElement('div');
+      card.className = `sb-poster ${idx === state.skinIndex ? 'focused' : ''}`;
+      card.innerHTML = g.coverUrl
+        ? `<img src="${escapeHtml(g.coverUrl)}" alt="${escapeHtml(g.name)}" loading="lazy" />`
+        : `<div style="padding:16px;font-weight:800;">${escapeHtml(g.name)}</div>`;
+      card.addEventListener('click', () => {
+        if (state.skinIndex === idx) openDetailsModal(g);
+        else { state.skinIndex = idx; SFX.move(); renderSidebarSkin(); }
+      });
+      card.addEventListener('dblclick', () => launchGame(g));
+      card.addEventListener('contextmenu', (e) => { e.preventDefault(); state.skinIndex = idx; focusSkinGame(games, idx, false); openContextMenu(e, g); });
+      shelf.appendChild(card);
+    });
+    shelf.querySelector('.sb-poster.focused')?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+
+  // 5) SHELF 3D SHOWROOM (Boxshelf-inspired: 3D physical game cases + gloss sheen + shelf reflection + openable disc case)
+  function getCaseColorForPlatform(plat) {
+    const map = {
+      steam: '#0ea5e9',
+      xbox: '#16a34a',
+      epic: '#334155',
+      gog: '#9333ea',
+      prime: '#06b6d4',
+      recomp: '#7c5cff',
+      emulator: '#e11d48',
+      ea: '#ea580c',
+      custom: '#2563eb'
+    };
+    return map[plat] || '#0ea5e9';
+  }
+
+  function renderShelf3DSkin() {
+    const stage = $('#skin-stage');
+    const games = getSkinOrderedGames(state.shelfFilter);
+    focusSkinGame(games, state.skinIndex, false);
+    const cur = state.selectedGame;
+    const tr = cur ? (state.trophies?.games || []).find((x) => x.gameId === cur.id) : null;
+    const clockTxt = $('#clock')?.textContent || '';
+    const batTxt = $('#pad-battery')?.textContent || '🔋';
+
+    const filters = [
+      { id: 'all', label: 'Todos' },
+      { id: 'steam', label: 'Steam' },
+      { id: 'xbox', label: 'Xbox' },
+      { id: 'epic', label: 'Epic' },
+      { id: 'gog', label: 'GOG' },
+      { id: 'recomp', label: 'Recomps' },
+      { id: 'emulator', label: 'Consoles' }
+    ];
+
+    stage.innerHTML = `
+      <div class="s3d-layout">
+        <div class="s3d-topbar">
+          <div class="s3d-brand">
+            <img class="lume-logo small" src="./lume-icon.svg" alt="LUME" />
+            <span>ESTANTE 3D</span>
+          </div>
+
+          <div class="s3d-pills">
+            ${filters.map((f) => `<button class="s3d-pill ${state.shelfFilter === f.id ? 'active' : ''}" data-s3d-plat="${f.id}">${f.label}</button>`).join('')}
+          </div>
+
+          <div style="display:flex;align-items:center;gap:12px;">
+            <button class="util-icon-btn" id="s3d-central" title="Central LUME">🖥</button>
+            <button class="util-icon-btn" id="s3d-settings" title="Configurações">⚙</button>
+            <button class="util-icon-btn" id="s3d-skin" title="Trocar Skin (F8)">🎨</button>
+            <span>${escapeHtml(batTxt)}</span>
+            <span id="skin-clock" style="font-weight:700;">${escapeHtml(clockTxt)}</span>
+          </div>
+        </div>
+
+        <div class="s3d-stage" id="s3d-stage">
+          <div class="s3d-spotlight"></div>
+          <div class="s3d-carousel" id="s3d-carousel"></div>
+          <div class="s3d-shelf-deck"></div>
+        </div>
+
+        <div class="s3d-bottom">
+          <div class="s3d-info">
+            <h1>${escapeHtml(cur ? cur.name : 'Sua Estante 3D')}</h1>
+            <div class="s3d-meta-row">
+              <span>${escapeHtml(cur ? cur.platformLabel : 'LUME CONSOLE')}</span>
+              <span>·</span>
+              <span>⏱ ${escapeHtml(formatPlaytime(cur))}</span>
+              ${tr ? `<span>·</span><span>🏆 ${tr.unlocked}/${tr.total} (${tr.percent}%)</span>` : ''}
+              ${cur?.sizeBytes ? `<span>·</span><span>💾 ${escapeHtml(formatBytes(cur.sizeBytes))}</span>` : ''}
+              <span>·</span>
+              <span>${games.length ? `${state.skinIndex + 1} / ${games.length}` : '0 jogos'}</span>
+            </div>
+          </div>
+
+          <div class="s3d-actions">
+            <button class="btn-primary" id="s3d-play">${cur?.installed === false ? '⬇ Instalar (Enter)' : '▶ Jogar (Enter)'}</button>
+            <button class="btn-ghost" id="s3d-open-case">💿 Abrir Estojo (X)</button>
+            <button class="btn-ghost" id="s3d-covers">🎨 Capas</button>
+            <button class="btn-ghost" id="s3d-lib">▦ Biblioteca</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $('#s3d-central')?.addEventListener('click', () => toggleCentral(true));
+    $('#s3d-settings')?.addEventListener('click', () => switchTab('sistema'));
+    $('#s3d-skin')?.addEventListener('click', cycleSkin);
+    $('#s3d-play')?.addEventListener('click', () => cur && launchGame(cur));
+    $('#s3d-open-case')?.addEventListener('click', () => cur && openShelf3DInspect(cur, true));
+    $('#s3d-covers')?.addEventListener('click', () => cur && openCoversModal(cur, 'grid'));
+    $('#s3d-lib')?.addEventListener('click', () => switchTab('biblioteca'));
+
+    stage.querySelectorAll('[data-s3d-plat]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.shelfFilter = b.dataset.s3dPlat;
+        state.skinIndex = 0;
+        SFX.move();
+        renderShelf3DSkin();
+      });
+    });
+
+    const carousel = $('#s3d-carousel');
+    if (!games.length) {
+      carousel.innerHTML = `<div class="empty-state">Nenhum jogo nesta prateleira. Conecte lojas ou escolha "Todos".</div>`;
+      return;
+    }
+
+    const start = Math.max(0, state.skinIndex - 4);
+    const end = Math.min(games.length - 1, state.skinIndex + 4);
+
+    for (let idx = start; idx <= end; idx++) {
+      const g = games[idx];
+      const d = idx - state.skinIndex;
+      const abs = Math.abs(d);
+      const sign = Math.sign(d);
+      const isFocused = d === 0;
+      const caseColor = getCaseColorForPlatform(g.platform);
+      const imgSrc = g.coverUrl || g.headerUrl || '';
+
+      const tx = isFocused ? 0 : sign * (186 + (abs - 1) * 116);
+      const tz = isFocused ? 115 : -68 - (abs - 1) * 58;
+      const ry = isFocused ? 0 : -sign * Math.min(56, 36 + (abs - 1) * 8);
+      const sc = isFocused ? 1.08 : Math.max(0.74, 0.94 - (abs - 1) * 0.06);
+      const op = isFocused ? 1 : Math.max(0.32, 1 - abs * 0.16);
+
+      const item = document.createElement('div');
+      item.className = `s3d-item ${isFocused ? 'focused' : ''}`;
+      item.style.setProperty('--case-color', caseColor);
+      item.style.transform = `translateX(${tx}px) translateZ(${tz}px) rotateY(${ry}deg) scale(${sc})`;
+      item.style.opacity = String(op);
+      item.style.zIndex = String(20 - abs);
+
+      item.innerHTML = `
+        <div class="s3d-case">
+          <div class="s3d-spine"><span>${escapeHtml(g.name)}</span></div>
+          <div class="s3d-right-edge"></div>
+          <div class="s3d-cover">
+            <div class="s3d-case-header">
+              <span>${escapeHtml(g.platformLabel)}</span>
+              <span>${g.installed === false ? '☁' : '●'}</span>
+            </div>
+            ${imgSrc
+              ? `<img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(g.name)}" loading="lazy" />`
+              : `<div class="s3d-cover-fallback">${escapeHtml(g.name)}</div>`}
+            <div class="s3d-gloss"></div>
+            <div class="s3d-edge-sheen"></div>
+          </div>
+        </div>
+        ${imgSrc ? `<div class="s3d-reflection"><img src="${escapeHtml(imgSrc)}" alt="" /></div>` : ''}
+      `;
+
+      // Live glossy 3D tilt following pointer on the centered physical case
+      if (isFocused) {
+        const box = item.querySelector('.s3d-case');
+        item.addEventListener('mousemove', (ev) => {
+          const rect = item.getBoundingClientRect();
+          const px = (ev.clientX - rect.left) / rect.width;
+          const py = (ev.clientY - rect.top) / rect.height;
+          box.style.setProperty('--tilt-y', `${((px - 0.5) * 22).toFixed(1)}deg`);
+          box.style.setProperty('--tilt-x', `${((0.5 - py) * 16).toFixed(1)}deg`);
+          box.style.setProperty('--glare-x', `${Math.round(px * 100)}%`);
+          box.style.setProperty('--glare-y', `${Math.round(py * 100)}%`);
+        });
+        item.addEventListener('mouseleave', () => {
+          box.style.setProperty('--tilt-y', '0deg');
+          box.style.setProperty('--tilt-x', '0deg');
+          box.style.setProperty('--glare-x', '30%');
+          box.style.setProperty('--glare-y', '22%');
+        });
+      }
+
+      item.addEventListener('click', () => {
+        if (isFocused) openShelf3DInspect(g, true);
+        else { state.skinIndex = idx; SFX.move(); renderShelf3DSkin(); }
+      });
+      item.addEventListener('dblclick', () => launchGame(g));
+      item.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        state.skinIndex = idx;
+        focusSkinGame(games, idx, false);
+        openContextMenu(e, g);
+      });
+      carousel.appendChild(item);
+    }
+
+    // Mouse wheel slides through the 3D shelf smoothly
+    const s3dStage = $('#s3d-stage');
+    s3dStage.onwheel = (ev) => {
+      ev.preventDefault();
+      const dir = ev.deltaY > 0 ? 1 : -1;
+      const next = Math.max(0, Math.min(games.length - 1, state.skinIndex + dir));
+      if (next !== state.skinIndex) {
+        state.skinIndex = next;
+        SFX.move();
+        renderShelf3DSkin();
+      }
+    };
+  }
+
+  // ─── 3D PHYSICAL CASE INSPECTOR (OPEN HINGED CASE + HOLOGRAPHIC DISC + BACK FLIP) ───
+  function openShelf3DInspect(game, openImmediately = true) {
+    if (!game) return;
+    state.inspect3DGame = game;
+    state.inspect3DOpened = false;
+    state.inspect3DFlipped = false;
+
+    const modal = $('#s3d-inspect-modal');
+    const caseEl = $('#s3d-inspect-case');
+    const discEl = $('#s3d-disc');
+    const caseColor = getCaseColorForPlatform(game.platform);
+    const tr = (state.trophies?.games || []).find((x) => x.gameId === game.id);
+    const isFav = (state.prefs.favorites || []).includes(game.id);
+    const isInst = game.installed !== false;
+    const cover = game.coverUrl || game.headerUrl || '';
+    const hero = game.heroUrl || game.headerUrl || cover;
+
+    caseEl.style.setProperty('--case-color', caseColor);
+    caseEl.classList.remove('opened', 'flipped');
+    discEl.classList.remove('launching');
+
+    $('#s3d-ins-plat').textContent = game.platformLabel;
+    $('#s3d-ins-title').textContent = game.name;
+    $('#s3d-ins-spine-title').textContent = game.name;
+    $('#s3d-front-plat').textContent = game.platformLabel;
+    $('#s3d-front-img').src = cover;
+    $('#s3d-disc-art').src = cover || hero;
+    $('#s3d-disc-play').textContent = isInst ? '▶ Carregar Disco & Jogar' : '⬇ Instalar na Loja';
+
+    $('#s3d-man-title').textContent = game.name;
+    $('#s3d-man-stats').innerHTML = [
+      `🎮 Plataforma: <strong>${escapeHtml(game.platformLabel)}</strong>`,
+      `📌 Status: <strong>${isInst ? 'Instalado no PC' : 'Na conta (para instalar)'}</strong>`,
+      `⏱ Tempo jogado: <strong>${escapeHtml(formatPlaytime(game))}</strong>`,
+      `💾 Tamanho: <strong>${escapeHtml(formatBytes(game.sizeBytes) || 'N/D')}</strong>`,
+      `🏆 Troféus: <strong>${tr ? `${tr.unlocked}/${tr.total} (${tr.percent}%)` : 'Nenhum sincronizado'}</strong>`
+    ].map((line) => `<div>${line}</div>`).join('');
+    $('#s3d-man-fav').textContent = isFav ? '♥ Favoritado' : '♡ Favoritar';
+    $('#s3d-man-folder').disabled = !isInst || (!game.installDir && !game.exePath);
+
+    $('#s3d-back-hero').style.backgroundImage = hero ? `url("${hero}")` : 'none';
+    $('#s3d-back-plat').textContent = `${game.platformLabel} · EDIÇÃO COLECIONADOR`;
+    $('#s3d-back-title').textContent = game.name;
+    $('#s3d-back-meta').innerHTML = [
+      `• Tempo de jogo registrado: ${escapeHtml(formatPlaytime(game))}`,
+      `• Troféus: ${tr ? `${tr.unlocked} de ${tr.total} conquistas (${tr.percent}%)` : 'Compatível com LUME Trophies'}`,
+      `• Local: ${escapeHtml(game.installDir || game.launchUri || 'Biblioteca Digital')}`
+    ].map((l) => `<div>${l}</div>`).join('');
+    $('#s3d-back-code').textContent = `LUME-${String(game.appId || game.platform || 'PC').toUpperCase().slice(0, 12)}`;
+
+    modal.classList.remove('hidden');
+    SFX.drawer();
+
+    if (openImmediately) {
+      setTimeout(() => {
+        if (state.inspect3DGame === game && !modal.classList.contains('hidden')) {
+          state.inspect3DOpened = true;
+          caseEl.classList.add('opened');
+        }
+      }, 120);
+    }
+  }
+
+  function closeShelf3DInspect() {
+    $('#s3d-inspect-modal')?.classList.add('hidden');
+    $('#s3d-inspect-case')?.classList.remove('opened', 'flipped');
+    state.inspect3DGame = null;
+    state.inspect3DOpened = false;
+    state.inspect3DFlipped = false;
+  }
+
+  function toggleShelf3DOpen() {
+    const caseEl = $('#s3d-inspect-case');
+    if (!caseEl || !state.inspect3DGame) return;
+    if (state.inspect3DFlipped) {
+      state.inspect3DFlipped = false;
+      caseEl.classList.remove('flipped');
+    }
+    state.inspect3DOpened = !state.inspect3DOpened;
+    caseEl.classList.toggle('opened', state.inspect3DOpened);
+    SFX.drawer();
+  }
+
+  function toggleShelf3DFlip() {
+    const caseEl = $('#s3d-inspect-case');
+    if (!caseEl || !state.inspect3DGame) return;
+    if (state.inspect3DOpened) {
+      state.inspect3DOpened = false;
+      caseEl.classList.remove('opened');
+    }
+    state.inspect3DFlipped = !state.inspect3DFlipped;
+    caseEl.classList.toggle('flipped', state.inspect3DFlipped);
+    SFX.move();
+  }
+
+  function launchWithDiscAnim(game) {
+    if (!game) return;
+    const disc = $('#s3d-disc');
+    if (disc) {
+      disc.classList.add('launching');
+      SFX.confirm();
+      setTimeout(() => {
+        closeShelf3DInspect();
+        launchGame(game);
+      }, 520);
+    } else {
+      closeShelf3DInspect();
+      launchGame(game);
+    }
+  }
+
+  // ─── CINEMATIC GAME DETAILS MODAL (Imgs 3 & 4) ───
+  function openDetailsModal(game) {
+    if (!game) return;
+    state.detailsGame = game;
+    const modal = $('#details-modal');
+    const tr = (state.trophies?.games || []).find((x) => x.gameId === game.id);
+    const t = state.trophies || {};
+    const isFav = (state.prefs.favorites || []).includes(game.id);
+    const isInst = game.installed !== false;
+
+    const bgArt = game.heroUrl || game.headerUrl || game.coverUrl || '';
+    $('#details-bg').style.backgroundImage = bgArt ? `url("${bgArt}")` : 'none';
+    $('#det-avatar').textContent = state.activeProfile?.avatarIcon || '⚡';
+    $('#det-avatar').style.background = state.activeProfile?.avatarColor || '#7c5cff';
+    $('#det-trophy-bar').textContent = `🏆 ${t.totalPlatinum || 0} · 🥇 ${t.totalGold || 0} · 🥈 ${t.totalSilver || 0} · 🥉 ${t.totalBronze || 0}`;
+    $('#det-top-title').textContent = game.name;
+    $('#det-platform').textContent = game.platformLabel;
+    $('#det-cover-img').src = game.coverUrl || game.headerUrl || '';
+    $('#det-source-label').textContent = game.platformLabel;
+    $('#det-status-badge').textContent = isInst ? 'INSTALADO' : 'NA CONTA';
+    $('#det-btn-play').textContent = isInst ? '▶ Jogar' : '⬇ Instalar';
+    $('#det-btn-fav').textContent = isFav ? '♥' : '♡';
+    $('#det-btn-rename')?.classList.toggle('hidden', !isNonStoreGame(game));
+    $('#det-btn-folder').disabled = !isInst || (!game.installDir && !game.exePath);
+    $('#det-hero-title').textContent = game.name;
+    $('#det-hero-path').textContent = game.installDir || game.exePath || game.launchUri || '';
+
+    $('#det-meta-list').innerHTML = [
+      ['⏱', formatPlaytime(game)],
+      ['💾', formatBytes(game.sizeBytes) || (isInst ? 'Instalado no PC' : 'Não instalado')],
+      ['🏆', tr ? `${tr.unlocked}/${tr.total} conquistas (${tr.percent}%)${tr.hasPlatinum ? ' · PLATINADO' : ''}` : 'Sem conquistas sincronizadas'],
+      ['🏷', game.platformLabel]
+    ].map(([ic, txt]) => `<div class="det-meta-row"><span>${ic}</span><span>${escapeHtml(txt)}</span></div>`).join('');
+
+    modal.classList.remove('hidden');
+    SFX.drawer();
+  }
+
+  function closeDetailsModal() {
+    $('#details-modal')?.classList.add('hidden');
+    state.detailsGame = null;
+  }
+
+  let lastSkinCycleAt = 0;
+  function cycleSkin() {
+    const now = Date.now();
+    if (now - lastSkinCycleAt < 220) return;
+    lastSkinCycleAt = now;
+    const next = SKINS[(SKINS.indexOf(state.prefs.skin || 'lume') + 1) % SKINS.length];
+    state.prefs.skin = next;
+    state.skinIndex = 0;
+    SFX.confirm();
+    savePrefs();
+    renderHome();
+    showToast('Skin do Console (F8)', `Layout ativo: ${next.toUpperCase()}`);
+  }
+
+  // ── Classic Consoles & Emulators View (Orbit Systems Grid 15:00-15:46) ──
+  function renderConsolesView() {
+    const grid = $('#emulators-grid');
+    if (!grid) return;
+
+    const sysIcon = (id) => ({
+      pcsx2: '🟦', duckstation: '💿', rpcs3: '🖤', ppsspp: '📱',
+      dolphin: '🐬', xenia: '🟩', switch: '🔴', retroarch: '🕹'
+    }[id] || '🎮');
+
+    grid.innerHTML = (state.emulators || []).map((e) => `
+      <div class="orbit-sys-card ${e.installed ? 'selected' : ''}">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span class="orbit-sys-icon">${sysIcon(e.id)}</span>
+          <span class="store-status ${e.installed ? 'connected' : ''}">${e.installed ? `● ${escapeHtml(e.name)}` : `○ ${escapeHtml(e.name)}`}</span>
+        </div>
+        <div>
+          <strong>${escapeHtml(e.consoleName)}</strong>
+          <div><small>${e.romCount || 0} jogo(s) · ${escapeHtml((e.extensions || []).slice(0, 4).join(' '))}</small></div>
+        </div>
+        <small style="word-break:break-all;opacity:0.65;">${escapeHtml(e.romsDir || 'Nenhuma pasta de ROMs definida')}</small>
+        <div style="margin-top:auto; padding-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn-primary compact" data-emu-roms="${escapeHtml(e.id)}">📂 ＋ ROMs</button>
+          <button class="btn-ghost compact" data-emu-exe="${escapeHtml(e.id)}">⚙ ＋ Emulador</button>
+          ${e.installed ? `<button class="btn-ghost compact" data-emu-open="${escapeHtml(e.id)}">▶</button>` : ''}
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('[data-emu-roms]').forEach((b) => b.addEventListener('click', async () => {
+      const res = await invoke('emu:pick-roms', { id: b.dataset.emuRoms });
+      if (res && res.ok) {
+        if (res.emulators) state.emulators = res.emulators;
+        if (res.games) state.games = res.games;
+        renderConsolesView();
+        renderHome();
+        renderLibrary();
+        SFX.confirm();
+        showToast('Pasta de ROMs salva!', 'Jogos adicionados automaticamente à sua biblioteca.');
+      }
+    }));
+    grid.querySelectorAll('[data-emu-exe]').forEach((b) => b.addEventListener('click', async () => {
+      const res = await invoke('emu:pick-exe', { id: b.dataset.emuExe });
+      if (res && res.ok) {
+        if (res.emulators) state.emulators = res.emulators;
+        if (res.games) state.games = res.games;
+        renderConsolesView();
+        SFX.confirm();
+        showToast('Emulador configurado!', 'Pronto para lançar ROMs em tela cheia.');
+      }
+    }));
+    grid.querySelectorAll('[data-emu-open]').forEach((b) => b.addEventListener('click', () => invoke('emu:open', { id: b.dataset.emuOpen })));
+
+    // Render imported ROMs below
+    const roms = state.games.filter((g) => g.platform === 'emulator');
+    $('#emu-roms-count').textContent = `${roms.length} jogo(s)`;
+    const rGrid = $('#emu-roms-grid');
+    rGrid.innerHTML = '';
+    if (!roms.length) {
+      rGrid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Clique em <strong>📂 Pasta ROMs</strong> em qualquer console acima para importar seus jogos clássicos (.iso, .chd, .rvz, .nsp, .z64, etc.).</div>`;
+      return;
+    }
+    roms.forEach((game) => {
+      const card = createGameCard(
+        game,
+        (el) => {
+          $$('#emu-roms-grid .game-card.focused').forEach((c) => c.classList.remove('focused'));
+          el.classList.add('focused');
+          state.selectedGame = game;
+        },
+        (g) => launchGame(g)
+      );
+      rGrid.appendChild(card);
+    });
+  }
+
+  // ── FPS Overlay Actions ──
+  async function applyFpsConfig(patch = {}) {
+    const next = {
+      enabled: patch.enabled !== undefined ? patch.enabled : state.fps.enabled,
+      style: patch.style || state.prefs.fpsOverlayStyle || 'lume',
+      corner: patch.corner || state.prefs.fpsOverlayCorner || 'tl'
+    };
+    const res = await invoke('fps:config', next);
+    if (res && res.ok) {
+      state.fps = {
+        enabled: !!res.enabled,
+        style: res.style || next.style,
+        corner: res.corner || next.corner,
+        presentMonInstalled: !!res.presentMonInstalled
+      };
+      state.prefs.fpsOverlayEnabled = state.fps.enabled;
+      state.prefs.fpsOverlayStyle = state.fps.style;
+      state.prefs.fpsOverlayCorner = state.fps.corner;
+      applyPrefs();
+    }
+  }
+
+  async function installPresentMon() {
+    showToast('Baixando Intel PresentMon 2.6.0...', 'Validando SHA-256 oficial (sem injeção em jogos).');
+    const res = await invoke('fps:install-presentmon');
+    if (res) {
+      state.fps.presentMonInstalled = !!res.presentMonInstalled;
+      applyPrefs();
+      if (res.ok) SFX.confirm();
+      showToast(res.ok ? 'PresentMon pronto!' : 'PresentMon', res.message || '');
+    }
+  }
+
+  // ── Trophies View ──
+  function renderTrophiesView() {
+    const t = state.trophies || { games: [] };
+    $('#ts-plat').textContent = fmtCompactNum(t.totalPlatinum || 0);
+    $('#ts-gold').textContent = fmtCompactNum(t.totalGold || 0);
+    $('#ts-silver').textContent = fmtCompactNum(t.totalSilver || 0);
+    $('#ts-bronze').textContent = fmtCompactNum(t.totalBronze || 0);
+    $('#ts-pct').textContent = `${t.completionPct || 0}%`;
+    $('#ts-total').textContent = `${t.totalUnlocked || 0} / ${t.totalAvailable || 0} conquistas`;
+    $('#trophies-subtitle').textContent = `Perfil ativo: ${state.activeProfile?.name || 'Jogador'} · Acompanha Steam, Xbox PC, Recomps e conquistas locais.`;
+
+    const listEl = $('#trophies-games-list');
+    const games = t.games || [];
+    if (!games.length) {
+      listEl.innerHTML = `<div class="empty-state">Nenhum troféu sincronizado ainda para <strong>${escapeHtml(state.activeProfile?.name || 'este perfil')}</strong>.<br><br>Conecte sua conta Steam/Xbox/Recomp na aba <strong>Lojas</strong> e clique em <strong>↻ Sincronizar Troféus</strong>.</div>`;
+      $('#trophies-detail-panel').innerHTML = `<div class="empty-state">Os detalhes das conquistas de cada jogo aparecerão aqui.</div>`;
+      return;
+    }
+
+    if (!state.selectedTrophyGameId || !games.some((g) => g.gameId === state.selectedTrophyGameId)) {
+      state.selectedTrophyGameId = games[0].gameId;
+    }
+
+    listEl.innerHTML = games.map((g) => `
+      <div class="trophy-game-row ${g.gameId === state.selectedTrophyGameId ? 'active' : ''}" data-tg-id="${escapeHtml(g.gameId)}">
+        <div class="trophy-game-thumb">
+          ${g.coverUrl ? `<img src="${escapeHtml(g.coverUrl)}" alt="${escapeHtml(g.gameName)}" />` : ''}
+        </div>
+        <div class="trophy-game-info">
+          <strong>${escapeHtml(g.gameName)} ${g.hasPlatinum ? '🏆' : ''}</strong>
+          <small>${escapeHtml(g.platformLabel || g.source)} · ${g.unlocked}/${g.total} conquistas (${g.percent}%)</small>
+          <div class="disk-bar"><div class="disk-bar-used" style="width:${g.percent}%"></div></div>
+        </div>
+      </div>
+    `).join('');
+
+    listEl.querySelectorAll('.trophy-game-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        state.selectedTrophyGameId = row.dataset.tgId;
+        SFX.move();
+        renderTrophiesView();
+      });
+    });
+
+    const cur = games.find((g) => g.gameId === state.selectedTrophyGameId) || games[0];
+    const detail = $('#trophies-detail-panel');
+    const gradeIcon = (gr) => gr === 'platinum' ? '🏆' : gr === 'gold' ? '🥇' : gr === 'silver' ? '🥈' : '🥉';
+
+    detail.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; gap:12px;">
+        <div>
+          <h3 style="margin:0;">${escapeHtml(cur.gameName)}</h3>
+          <small style="color:var(--muted);">${cur.unlocked} de ${cur.total} (${cur.percent}%) · 🥇 ${cur.gold} · 🥈 ${cur.silver} · 🥉 ${cur.bronze}</small>
+        </div>
+        ${cur.hasPlatinum ? '<span class="badge-good">🏆 PLATINA</span>' : ''}
+      </div>
+      <div class="trophy-detail-list">
+        ${(cur.items || []).map((it) => `
+          <div class="trophy-item-row ${it.unlocked ? '' : 'locked'}">
+            ${it.iconUrl
+              ? `<img class="trophy-item-icon" src="${escapeHtml(it.iconUrl)}" alt="" />`
+              : `<div class="trophy-item-icon">${gradeIcon(it.grade)}</div>`}
+            <div class="trophy-item-text">
+              <strong>${gradeIcon(it.grade)} ${escapeHtml(it.title)}</strong>
+              <small>${escapeHtml(it.description || (it.unlocked ? 'Conquista desbloqueada' : 'Ainda bloqueada'))}${it.rarityPct ? ` · ${it.rarityPct}% dos jogadores` : ''}</small>
+            </div>
+            <span class="meta-chip">${it.unlocked ? '✓' : '🔒'}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  async function syncTrophies() {
+    const bar = $('#trophies-progress');
+    bar.classList.remove('hidden');
+    $('#trophies-progress-label').textContent = 'Buscando conquistas da Steam, Xbox e Recomps...';
+    $('#trophies-progress-pct').textContent = '10%';
+    $('#trophies-progress-fill').style.width = '10%';
+
+    const res = await invoke('trophies:sync');
+    setTimeout(() => bar.classList.add('hidden'), 1400);
+    if (res && res.ok && res.trophies) {
+      state.trophies = res.trophies;
+      renderWelcomeHub();
+      renderTrophiesView();
+      SFX.confirm();
+      showToast('Troféus atualizados!', `${state.trophies.totalUnlocked} conquistas encontradas.`);
+    }
+  }
+
+  // ── Profiles Modal & Switching ──
+  function openProfileModal() {
+    renderProfilesModal();
+    $('#profile-modal').classList.remove('hidden');
+    SFX.drawer();
+  }
+
+  function closeProfileModal() {
+    $('#profile-modal').classList.add('hidden');
+  }
+
+  function renderProfilesModal() {
+    const grid = $('#profiles-grid');
+    if (!grid) return;
+    grid.innerHTML = (state.profiles || []).map((p) => {
+      const isAct = p.id === state.activeProfile?.id;
+      return `
+        <div class="profile-card ${isAct ? 'active' : ''}" data-prof-id="${escapeHtml(p.id)}">
+          ${state.profiles.length > 1 ? `<button class="profile-del-btn" data-del-prof="${escapeHtml(p.id)}" title="Remover perfil">✕</button>` : ''}
+          <div class="profile-card-avatar" style="background:${escapeHtml(p.avatarColor || '#7c5cff')}">${escapeHtml(p.avatarIcon || '🎮')}</div>
+          <strong>${escapeHtml(p.name)}</strong>
+          ${isAct ? '<span class="badge-good">ATIVO</span>' : '<span class="meta-chip">Clique para entrar</span>'}
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.profile-card').forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.profile-del-btn')) return;
+        const pid = card.dataset.profId;
+        if (pid === state.activeProfile?.id) { closeProfileModal(); return; }
+        switchProfile(pid);
+      });
+    });
+
+    grid.querySelectorAll('[data-del-prof]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteProfile(btn.dataset.delProf);
+      });
+    });
+  }
+
+  function applyProfileBundle(res) {
+    if (!res) return;
+    if (res.activeProfile) state.activeProfile = res.activeProfile;
+    if (res.profiles) state.profiles = res.profiles;
+    if (typeof res.askProfileOnStartup === 'boolean') state.askProfileOnStartup = res.askProfileOnStartup;
+    if (res.prefs) state.prefs = { ...state.prefs, ...res.prefs };
+    if (res.accounts) state.accounts = res.accounts;
+    if (res.trophies) state.trophies = res.trophies;
+    if (res.storage) state.storage = res.storage;
+    if (res.games) state.games = res.games;
+    state.dockIndex = 0;
+    state.homeZone = 'dock';
+    applyPrefs();
+    renderHome();
+    renderLibrary();
+    renderStores();
+    renderTrophiesView();
+    renderProfilesModal();
+  }
+
+  async function createProfile() {
+    const name = $('#new-profile-name').value.trim();
+    if (!name) {
+      showToast('Digite um nome', 'Informe o nome do novo perfil.');
+      return;
+    }
+    const res = await invoke('profile:create', {
+      name,
+      avatarColor: state.newProfileColor,
+      avatarIcon: state.newProfileIcon,
+      switchNow: true
+    });
+    if (res && res.ok) {
+      $('#new-profile-name').value = '';
+      applyProfileBundle(res);
+      SFX.confirm();
+      showToast('Perfil criado!', res.message || '');
+      closeProfileModal();
+    }
+  }
+
+  async function switchProfile(id) {
+    const res = await invoke('profile:switch', { id });
+    if (res && res.ok) {
+      applyProfileBundle(res);
+      SFX.confirm();
+      showToast('Perfil alternado', res.message || '');
+      closeProfileModal();
+    }
+  }
+
+  async function deleteProfile(id) {
+    const res = await invoke('profile:delete', { id });
+    if (res && res.ok) {
+      applyProfileBundle(res);
+      SFX.back();
+      showToast('Perfil removido', res.message || '');
+    } else {
+      showToast('Atenção', res?.message || 'Não foi possível remover.');
+    }
+  }
+
+  // Actions
+  function switchTab(tab) {
+    if (!TABS.includes(tab)) return;
+    state.activeTab = tab;
+    state.padFocusIdx = -1;
+    clearPadFocus();
+    SFX.move();
+    syncCustomHomeChrome();
+    $$('#nav-tabs .pnav-item').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    $('#subnav-bar')?.classList.toggle('hidden', tab !== 'inicio');
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
+    if (tab === 'inicio') renderHome();
+    if (tab === 'biblioteca') renderLibrary();
+    if (tab === 'consoles') renderConsolesView();
+    if (tab === 'trofeus') renderTrophiesView();
+    if (tab === 'recomps') loadRecompCatalog(false);
+    if (tab === 'lojas') {
+      renderStores();
+      applyStoresSubTab(state.storesTab || 'deals');
+    }
+    if (tab === 'multimidia') loadMultimediaOverview(true);
+    if (tab === 'transmitir') loadTransmitirView();
+  }
+
+  // ── Orbit Stores Hub & Live PC Game Deals (11:57+ / 16:00+) ──
+  const ORBIT_SHOP_STORES = [
+    { id: 'ggdeals', name: 'GG.deals Brasil (R$)', rgb: '101, 232, 23', desc: 'Melhores promoções PC, histórico de menor preço e comparação em Reais', cta: '🏆 Abrir GG.deals no App' },
+    { id: 'steam', name: 'Steam Store', rgb: '56, 189, 248', desc: 'Promoções, lançamentos e sua lista de desejos Steam em R$', cta: '🛒 Abrir Steam no App' },
+    { id: 'epic', name: 'Epic Games Store', rgb: '148, 163, 184', desc: 'Jogos grátis semanais, exclusivos e ofertas Epic', cta: '🎁 Abrir Epic no App' },
+    { id: 'gog', name: 'GOG Store (DRM-Free)', rgb: '168, 85, 247', desc: 'Clássicos e lançamentos sem DRM direto no app', cta: '🛒 Abrir GOG no App' },
+    { id: 'xbox', name: 'Xbox / PC Game Pass', rgb: '34, 197, 94', desc: 'Catálogo PC Game Pass e ofertas Microsoft Store', cta: '🛒 Abrir Xbox no App' },
+    { id: 'prime', name: 'Prime Gaming / Luna', rgb: '99, 102, 241', desc: 'Resgate jogos grátis mensais incluídos no Prime', cta: '🎁 Abrir Prime no App' },
+    { id: 'ea', name: 'EA Store', rgb: '244, 63, 94', desc: 'EA Sports, Battlefield, Star Wars e EA Play', cta: '🛒 Abrir EA no App' },
+    { id: 'nuuvem', name: 'Nuuvem Brasil', rgb: '245, 158, 11', desc: 'Chaves Steam/PC em Reais com Pix e descontos BR', cta: '🛒 Abrir Nuuvem no App' }
+  ];
+
+  function renderOrbitShopButtons() {
+    const grid = $('#orbit-shop-grid');
+    if (!grid) return;
+    grid.innerHTML = ORBIT_SHOP_STORES.map((s) => `
+      <button class="orbit-shop-btn" style="--sh-rgb:${s.rgb};" data-orb-shop-open="${s.id}">
+        <strong>${escapeHtml(s.name)}</strong>
+        <small>${escapeHtml(s.desc)}</small>
+        <span class="orbit-shop-cta">${s.cta}</span>
+      </button>
+    `).join('');
+    grid.querySelectorAll('[data-orb-shop-open]').forEach((b) => b.addEventListener('click', () => {
+      SFX.confirm();
+      invoke('store:open-browser', { store: b.dataset.orbShopOpen });
+      showToast('Loja Integrada 🛒', `Abrindo ${b.dataset.orbShopOpen.toUpperCase()} dentro do LumeStation...`);
+    }));
+  }
+
+  function applyStoresSubTab(tab) {
+    state.storesTab = tab;
+    $$('#stores-subtabs .pill').forEach((p) => p.classList.toggle('active', p.dataset.storesTab === tab));
+    $('#stores-deals-panel')?.classList.toggle('hidden', tab !== 'deals');
+    $('#stores-ggdeals-panel')?.classList.toggle('hidden', tab !== 'ggdeals');
+    $('#stores-shop-panel')?.classList.toggle('hidden', tab !== 'shop');
+    $('#stores-accounts-panel')?.classList.toggle('hidden', tab !== 'accounts');
+    if (tab === 'deals' && !state.dealsLoaded) loadStoreDeals();
+    if (tab === 'ggdeals' && !state.brDealsLoaded) loadBrazilFeaturedDeals();
+    if (tab === 'shop') renderOrbitShopButtons();
+  }
+
+  function renderDealCardsInto(grid, items, attrName) {
+    grid.innerHTML = items.map((d, i) => `
+      <div class="deal-card" ${attrName}="${i}">
+        <div class="deal-thumb">
+          ${d.thumbUrl
+            ? `<img src="${escapeHtml(d.thumbUrl)}" alt="${escapeHtml(d.title)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden');" /><div class="hidden" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:14px;text-align:center;font-weight:800;font-size:0.95rem;background:linear-gradient(135deg,rgba(101,232,23,0.22),#0d1216);">${escapeHtml(d.title)}</div>`
+            : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:14px;text-align:center;font-weight:800;font-size:0.95rem;background:linear-gradient(135deg,rgba(101,232,23,0.22),#0d1216);">${escapeHtml(d.title)}</div>`}
+          ${d.savingsPct > 0 ? `<span class="deal-discount-badge">-${d.savingsPct}%</span>` : ''}
+          <span class="deal-store-tag">${escapeHtml(d.storeName)}</span>
+        </div>
+        <div class="deal-body">
+          <div class="deal-title">${escapeHtml(d.title)}</div>
+          <div class="deal-price-row">
+            <div>
+              ${d.normalPrice && d.normalPrice !== d.salePrice ? `<span class="deal-price-old">${escapeHtml(d.normalPrice)}</span>` : ''}
+              <span class="deal-price-now">${escapeHtml(d.salePrice)}</span>
+            </div>
+            <span class="meta-chip" style="font-size:0.7rem;">Ver lojas →</span>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  async function loadBrazilFeaturedDeals(force = false) {
+    const grid = $('#ggdeals-br-grid');
+    if (!grid) return;
+    if (force) state.brDealsLoaded = false;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Carregando melhores promoções oficiais no Brasil (R$)...</div>`;
+    const res = await invoke('store:deals-br');
+    if (!res || !res.ok || !(res.items || []).length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Não foi possível carregar os destaques BR agora. Use o botão "🏆 Abrir GG.deals Brasil no App" acima!')}</div>`;
+      return;
+    }
+    state.brDealsLoaded = true;
+    state.brDealsItems = res.items;
+    if ($('#ggdeals-br-sub') && res.rateBrl) {
+      $('#ggdeals-br-sub').innerHTML = `Preços oficiais da Steam Brasil em <strong>Reais (R$)</strong> · Cotação USD→BRL ao vivo: <strong>R$ ${String(res.rateBrl).replace('.', ',')}</strong> · Clique no botão ao lado para abrir o <strong>GG.deals Brasil</strong> completo no app.`;
+    }
+    renderDealCardsInto(grid, res.items, 'data-br-deal-idx');
+    grid.querySelectorAll('[data-br-deal-idx]').forEach((card) => card.addEventListener('click', () => {
+      openDealModal(state.brDealsItems[Number(card.dataset.brDealIdx)]);
+    }));
+  }
+
+  async function loadStoreDeals() {
+    const grid = $('#deals-grid');
+    if (!grid) return;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Buscando ofertas ao vivo em Reais (R$)...</div>`;
+    const res = await invoke('store:deals', {
+      search: state.dealsSearch,
+      store: state.dealsStore,
+      sort: state.dealsSort,
+      page: 0
+    });
+    if (!res || !res.ok || !(res.items || []).length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Nenhuma promoção encontrada para este filtro.')}</div>`;
+      return;
+    }
+    state.dealsLoaded = true;
+    state.dealsItems = res.items;
+    renderDealCardsInto(grid, res.items, 'data-deal-idx');
+    grid.querySelectorAll('[data-deal-idx]').forEach((card) => card.addEventListener('click', () => {
+      openDealModal(state.dealsItems[Number(card.dataset.dealIdx)]);
+    }));
+  }
+
+  async function openDealModal(deal) {
+    if (!deal) return;
+    $('#deal-modal-title').textContent = deal.title;
+    $('#deal-modal-sub').textContent = `Comparando lojas para ${deal.title} — compra direta dentro do LumeStation.`;
+    $('#deal-modal-img').src = deal.thumbUrl || '';
+    $('#deal-modal-best').textContent = deal.salePrice || '--';
+    state.currentDealBestUrl = deal.buyUrl || '';
+    state.currentDealBestTab = deal.storeTab || 'steam';
+
+    const list = $('#deal-offers-list');
+    list.innerHTML = `<div class="empty-state">Comparando preços em Steam, GOG, Epic, Humble, Fanatical...</div>`;
+    $('#deal-modal')?.classList.remove('hidden');
+    SFX.drawer();
+
+    const res = await invoke('store:deal-detail', { gameId: deal.gameId, steamAppId: deal.steamAppId || '' });
+    const offers = (res && res.ok && res.offers?.length)
+      ? res.offers
+      : [{ storeName: deal.storeName, storeTab: deal.storeTab, price: deal.salePrice, retailPrice: deal.normalPrice, savingsPct: deal.savingsPct, buyUrl: deal.buyUrl }];
+
+    if (res?.bestPrice) $('#deal-modal-best').textContent = res.bestPrice;
+    if (offers[0]) {
+      state.currentDealBestUrl = offers[0].buyUrl;
+      state.currentDealBestTab = offers[0].storeTab || 'steam';
+    }
+
+    list.innerHTML = offers.slice(0, 12).map((o, i) => `
+      <div class="deal-offer-row">
+        <div>
+          <strong>${escapeHtml(o.storeName)}</strong>
+          <div style="font-size:0.76rem;color:var(--muted);">${o.savingsPct > 0 ? `Desconto de ${o.savingsPct}% (normal: ${escapeHtml(o.retailPrice)})` : 'Preço oficial da loja'}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          ${o.savingsPct > 0 ? `<span class="orbit-installed-pill">-${o.savingsPct}%</span>` : ''}
+          <strong style="font-size:1.05rem;color:#76ff26;">${escapeHtml(o.price)}</strong>
+          <button class="btn-primary compact" data-buy-offer="${i}">🛒 Comprar</button>
+        </div>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('[data-buy-offer]').forEach((b) => b.addEventListener('click', () => {
+      const off = offers[Number(b.dataset.buyOffer)];
+      $('#deal-modal')?.classList.add('hidden');
+      SFX.confirm();
+      invoke('store:open-browser', { store: off.storeTab || 'steam', url: off.buyUrl });
+      showToast('Abrindo Loja no App 🛒', `${deal.title} em ${off.storeName}`);
+    }));
+  }
+
+  function clearPadFocus() {
+    $$('.pad-focus').forEach((el) => el.classList.remove('pad-focus'));
+  }
+
+  function movePadFocusIn(containerSel, delta) {
+    const items = $$(`${containerSel} .game-card, ${containerSel} .recomp-card button.btn-primary, ${containerSel} .store-card button.btn-primary, ${containerSel} .trophy-game-row, ${containerSel} .quick-tile, ${containerSel} .central-power button, ${containerSel} .toggle-btn`);
+    if (!items.length) return;
+    clearPadFocus();
+    if (state.padFocusIdx < 0) state.padFocusIdx = 0;
+    else state.padFocusIdx = (state.padFocusIdx + delta + items.length) % items.length;
+    const target = items[state.padFocusIdx];
+    target.classList.add('pad-focus');
+    target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    SFX.move();
+  }
+
+  function activatePadFocus() {
+    const cur = $('.pad-focus');
+    if (!cur) return false;
+    SFX.confirm();
+    cur.click();
+    return true;
+  }
+
+  function toggleCentral(force) {
+    state.centralOpen = typeof force === 'boolean' ? force : !state.centralOpen;
+    $('#central-backdrop').classList.toggle('hidden', !state.centralOpen);
+    SFX.drawer();
+  }
+
+  function hideBios() {
+    if (!state.biosOpen) return;
+    state.biosOpen = false;
+    $('#bios-splash').classList.add('hidden');
+  }
+
+  function showBios() {
+    state.biosOpen = true;
+    const fill = $('.bios-bar-fill');
+    fill.style.animation = 'none';
+    void fill.offsetWidth;
+    fill.style.animation = '';
+    $('#bios-splash').classList.remove('hidden');
+    setTimeout(hideBios, 2400);
+  }
+
+  async function launchGame(game) {
+    if (!game) return;
+    SFX.confirm();
+    if (game.installed === false) {
+      showToast('Instalando jogo...', game.name);
+      const res = await invoke('game:install', { id: game.id });
+      showToast(res?.ok ? 'Instalador acionado' : 'Instalação', res?.message || '');
+      return;
+    }
+    showToast('Iniciando jogo', game.name);
+    // Show Orbit cinematic launch splash smoothly
+    const splash = $('#orbit-launch-overlay');
+    if (splash) {
+      const art = game.heroUrl || game.headerUrl || game.coverUrl || '';
+      $('#orbit-launch-bg').style.backgroundImage = art ? `url("${art}")` : 'none';
+      $('#orbit-launch-img').src = game.coverUrl || art || './lume-icon.svg';
+      $('#orbit-launch-title').textContent = game.name;
+      $('#orbit-launch-pill').textContent = `🚀 Iniciando em ${game.platformLabel || 'LumeStation'}...`;
+      splash.classList.remove('hidden');
+      setTimeout(() => splash.classList.add('hidden'), 1750);
+    }
+    const res = await invoke('game:launch', { id: game.id });
+    if (res && res.ok) {
+      if (res.prefs) state.prefs = res.prefs;
+      renderHome();
+    } else {
+      showToast('Não foi possível abrir', res?.message || 'Verifique a instalação do jogo.');
+    }
+  }
+
+  async function toggleFavorite(game) {
+    if (!game) return;
+    const list = state.prefs.favorites || (state.prefs.favorites = []);
+    const idx = list.indexOf(game.id);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      showToast('Removido dos favoritos', game.name);
+    } else {
+      list.unshift(game.id);
+      showToast('Adicionado aos favoritos', game.name);
+    }
+    SFX.confirm();
+    await savePrefs();
+    renderHome();
+    if (state.activeTab === 'biblioteca') renderLibrary();
+  }
+
+  async function addCustomGame() {
+    const res = await invoke('game:add-custom');
+    if (res && res.ok && res.games) {
+      state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      SFX.confirm();
+      showToast('Jogo adicionado!', res.added?.name || 'Disponível na sua biblioteca.');
+    }
+  }
+
+  async function removeCustomGame(game) {
+    if (!game || !game.isCustom) return;
+    const res = await invoke('game:remove-custom', { id: game.id });
+    if (res && res.ok && res.games) {
+      state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      SFX.back();
+      showToast('Jogo removido', game.name);
+    }
+  }
+
+  async function refreshLibrary() {
+    showToast('Atualizando biblioteca', 'Buscando jogos instalados...');
+    const res = await invoke('library:refresh');
+    if (res && res.ok && res.games) {
+      state.games = res.games;
+      renderHome();
+      renderLibrary();
+      renderStores();
+      SFX.confirm();
+      showToast('Biblioteca atualizada', `${state.games.length} jogos encontrados.`);
+    }
+  }
+
+  async function toggleFullscreen() {
+    const res = await invoke('window:fullscreen', { enabled: !state.fullscreen });
+    if (res && res.ok) {
+      state.fullscreen = !!res.fullscreen;
+      state.prefs.fullscreen = state.fullscreen;
+      applyPrefs();
+    }
+  }
+
+  // Unified Console Navigation (Keyboard + Native XInput)
+  function handleNavAction(action) {
+    if (state.biosOpen) {
+      hideBios();
+      return;
+    }
+
+    if (action === 'menu') {
+      toggleCentral();
+      return;
+    }
+
+    if (state.centralOpen) {
+      if (action === 'cancel') {
+        toggleCentral(false);
+        clearPadFocus();
+        SFX.back();
+      } else if (action === 'right' || action === 'down') {
+        movePadFocusIn('.central-drawer', 1);
+      } else if (action === 'left' || action === 'up') {
+        movePadFocusIn('.central-drawer', -1);
+      } else if (action === 'confirm') {
+        activatePadFocus();
+      }
+      return;
+    }
+
+    if (action === 'lb') {
+      const idx = (TABS.indexOf(state.activeTab) - 1 + TABS.length) % TABS.length;
+      switchTab(TABS[idx]);
+      return;
+    }
+    if (action === 'rb') {
+      const idx = (TABS.indexOf(state.activeTab) + 1) % TABS.length;
+      switchTab(TABS[idx]);
+      return;
+    }
+
+    if (state.inspect3DGame) {
+      if (action === 'cancel') { closeShelf3DInspect(); SFX.back(); }
+      else if (action === 'x') toggleShelf3DOpen();
+      else if (action === 'y') toggleShelf3DFlip();
+      else if (action === 'confirm') launchWithDiscAnim(state.inspect3DGame);
+      return;
+    }
+
+    if (state.activeTab === 'inicio') {
+      if (isCustomHomeSkinActive()) {
+        const filter = state.prefs.skin === 'sidebar' ? state.sidebarFilter : (state.prefs.skin === 'shelf3d' ? state.shelfFilter : 'all');
+        const games = state.prefs.skin === 'orbit' ? getOrbitFilteredGames() : getSkinOrderedGames(filter);
+        if (action === 'left') { state.skinIndex = Math.max(0, state.skinIndex - 1); SFX.move(); renderCustomSkinHome(); }
+        else if (action === 'right') { state.skinIndex = Math.min(Math.max(0, games.length - 1), state.skinIndex + 1); SFX.move(); renderCustomSkinHome(); }
+        else if (action === 'confirm' && state.selectedGame) launchGame(state.selectedGame);
+        else if (action === 'x' && state.selectedGame) {
+          if (state.prefs.skin === 'shelf3d') openShelf3DInspect(state.selectedGame, true);
+          else openDetailsModal(state.selectedGame);
+        }
+        else if (action === 'y') { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); }
+        else if (action === 'cancel') toggleCentral(true);
+        return;
+      }
+      if (state.homeZone === 'dock') {
+        if (action === 'left') setDockFocus(state.dockIndex - 1);
+        else if (action === 'right') setDockFocus(state.dockIndex + 1);
+        else if (action === 'down' && state.rows.length) setHomeFocus(0, 0);
+        else if (action === 'confirm' && state.dockIndex > 0 && state.selectedGame) launchGame(state.selectedGame);
+        else if (action === 'y' && state.dockIndex > 0 && state.selectedGame) toggleFavorite(state.selectedGame);
+        else if (action === 'cancel') toggleCentral(true);
+      } else {
+        if (action === 'left') setHomeFocus(state.rowIndex, state.colIndex - 1);
+        else if (action === 'right') setHomeFocus(state.rowIndex, state.colIndex + 1);
+        else if (action === 'up') {
+          if (state.rowIndex === 0) setDockFocus(state.dockIndex);
+          else setHomeFocus(state.rowIndex - 1, state.colIndex);
+        }
+        else if (action === 'down') setHomeFocus(state.rowIndex + 1, state.colIndex);
+        else if (action === 'confirm' && state.selectedGame) launchGame(state.selectedGame);
+        else if (action === 'y' && state.selectedGame) toggleFavorite(state.selectedGame);
+        else if (action === 'cancel') setDockFocus(0);
+      }
+    } else {
+      const sel = `#view-${state.activeTab}`;
+      if (action === 'right' || action === 'down') movePadFocusIn(sel, 1);
+      else if (action === 'left' || action === 'up') movePadFocusIn(sel, -1);
+      else if (action === 'confirm') activatePadFocus();
+      else if (action === 'cancel') {
+        switchTab('inicio');
+        SFX.back();
+      }
+    }
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (state.biosOpen) {
+      hideBios();
+      return;
+    }
+
+    const inInput = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    if (e.key === 'F5') {
+      e.preventDefault();
+      triggerMediaHotkey('prev');
+      return;
+    }
+    if (e.key === 'F6') {
+      e.preventDefault();
+      triggerMediaHotkey('playpause');
+      return;
+    }
+    if (e.key === 'F7') {
+      e.preventDefault();
+      triggerMediaHotkey('next');
+      return;
+    }
+    if (e.key === 'F8') {
+      e.preventDefault();
+      cycleSkin();
+      return;
+    }
+    if (e.key === 'F9') {
+      e.preventDefault();
+      if (e.shiftKey) toggleBenchmarksStyleHotkey();
+      else toggleFpsHotkey();
+      return;
+    }
+    if (e.key === 'F10') {
+      e.preventDefault();
+      toggleMusicPlayerMinimized();
+      return;
+    }
+    if (e.key === 'F11') {
+      e.preventDefault();
+      toggleFullscreen();
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      toggleCentral();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!$('#thirdparty-consent-modal').classList.contains('hidden')) { closeConsentModal(); SFX.back(); return; }
+      if (!$('#rename-game-modal').classList.contains('hidden')) { closeRenameGameModal(); SFX.back(); return; }
+      if (!$('#game-context-menu').classList.contains('hidden')) { closeContextMenu(); SFX.back(); return; }
+      if (!$('#tv-menu-popover').classList.contains('hidden')) { $('#tv-menu-popover').classList.add('hidden'); SFX.back(); return; }
+      if (!$('#iptv-player-modal').classList.contains('hidden')) { closeIptvPlayer(); SFX.back(); return; }
+      if (!$('#iptv-series-modal').classList.contains('hidden')) { $('#iptv-series-modal').classList.add('hidden'); SFX.back(); return; }
+      if (!$('#iptv-config-modal').classList.contains('hidden')) { $('#iptv-config-modal').classList.add('hidden'); SFX.back(); return; }
+      if (!$('#deal-modal').classList.contains('hidden')) { $('#deal-modal').classList.add('hidden'); SFX.back(); return; }
+      if (!$('#s3d-inspect-modal').classList.contains('hidden')) { closeShelf3DInspect(); SFX.back(); return; }
+      if (!$('#details-modal').classList.contains('hidden')) { closeDetailsModal(); SFX.back(); return; }
+      if (!$('#profile-modal').classList.contains('hidden')) { closeProfileModal(); SFX.back(); return; }
+      if (!$('#covers-modal').classList.contains('hidden')) { closeCoversModal(); SFX.back(); return; }
+      if (!$('#scan-modal').classList.contains('hidden')) { closeScanModal(); SFX.back(); return; }
+      handleNavAction('cancel');
+      return;
+    }
+    if (inInput) return;
+    if (e.key === '/') {
+      e.preventDefault();
+      switchTab('biblioteca');
+      setTimeout(() => $('#search-input')?.focus(), 50);
+      return;
+    }
+
+    if ((e.key === 'r' || e.key === 'R') && state.inspect3DGame) {
+      e.preventDefault();
+      toggleShelf3DFlip();
+      return;
+    }
+
+    const map = {
+      ArrowLeft: 'left', a: 'left', A: 'left',
+      ArrowRight: 'right', d: 'right', D: 'right',
+      ArrowUp: 'up', w: 'up', W: 'up',
+      ArrowDown: 'down', s: 'down', S: 'down',
+      Enter: 'confirm', ' ': 'confirm',
+      x: 'x', X: 'x',
+      f: 'y', F: 'y',
+      q: 'lb', Q: 'lb',
+      e: 'rb', E: 'rb',
+    };
+
+    if (map[e.key]) {
+      e.preventDefault();
+      handleNavAction(map[e.key]);
+    }
+  });
+
+  let lastFpsHotkeyAt = 0;
+  function toggleFpsHotkey() {
+    const now = Date.now();
+    if (now - lastFpsHotkeyAt < 220) return;
+    lastFpsHotkeyAt = now;
+    const next = !state.fps.enabled;
+    applyFpsConfig({ enabled: next });
+    showToast('Overlay de FPS', next ? `Ativado (${state.fps.style === 'benchmarks' ? 'Benchmarks RTSS' : state.fps.style.toUpperCase()}) · F9` : 'Desativado');
+  }
+
+  let lastFpsStyleAt = 0;
+  function toggleBenchmarksStyleHotkey() {
+    const now = Date.now();
+    if (now - lastFpsStyleAt < 220) return;
+    lastFpsStyleAt = now;
+    const nextStyle = state.fps.style === 'benchmarks' ? 'lume' : 'benchmarks';
+    applyFpsConfig({ enabled: true, style: nextStyle });
+    SFX.move();
+    showToast('Layout do Overlay', nextStyle === 'benchmarks' ? '📊 Benchmarks (RTSS Pro) ativado!' : '✨ LUME Compacto ativado!');
+  }
+
+  // ── Modo Jogo (100% Reversível) ──
+  let gameModeBusy = false;
+  function renderGameModeUI() {
+    const gm = state.gameMode || { active: false, isAdmin: false };
+    const active = !!gm.active;
+    document.body.classList.toggle('game-mode-active', active);
+
+    const hdrBtn = $('#btn-game-mode-hdr');
+    const hdrTxt = $('#btn-game-mode-hdr-txt');
+    if (hdrBtn && hdrTxt) {
+      hdrBtn.classList.toggle('active', active);
+      hdrTxt.textContent = active ? '⚡ Modo Jogo ON · Voltar Normal' : '🚀 Modo Jogo';
+      hdrBtn.title = active
+        ? 'Clique para VOLTAR AO MODO NORMAL e reativar plano de energia, apps e serviços do Windows'
+        : 'Ativar Modo Jogo (pausa funções desnecessárias do Windows para máximo FPS — 100% reversível)';
+    }
+
+    const qTile = $('#q-gamemode');
+    const qLbl = $('#q-gamemode-lbl');
+    if (qTile && qLbl) {
+      qTile.classList.toggle('active', active);
+      qLbl.textContent = active ? 'Modo Normal' : 'Modo Jogo';
+    }
+
+    const sysBtn = $('#btn-sys-gamemode');
+    const sysDesc = $('#sys-gamemode-desc');
+    const sysAdmin = $('#btn-sys-gamemode-admin');
+    const sysBox = $('.gamemode-setting-box');
+    if (sysBox) sysBox.classList.toggle('active', active);
+    if (sysBtn) {
+      sysBtn.textContent = active ? '↩ Voltar ao Modo Normal (Reativar Tudo)' : '🚀 Ativar Modo Jogo';
+      sysBtn.classList.toggle('danger', active);
+    }
+    if (sysAdmin) sysAdmin.classList.toggle('hidden', !!gm.isAdmin);
+    if (sysDesc) {
+      if (active) {
+        const parts = [];
+        if (gm.activePowerPlan) parts.push(`Energia: ${gm.activePowerPlan}`);
+        if (gm.ramFreedMb > 0) parts.push(`~${gm.ramFreedMb} MB RAM liberados`);
+        parts.push(`${gm.stoppedAppsCount || 0} app(s) pausados`);
+        if (gm.stoppedServicesCount > 0) parts.push(`${gm.stoppedServicesCount} serviço(s) pausados`);
+        if (gm.timer1ms) parts.push('Timer 1ms');
+        sysDesc.textContent = `ATIVO — ${parts.join(' · ')}. Clique em "Voltar ao Modo Normal" para restaurar tudo automaticamente.`;
+      } else {
+        sysDesc.textContent = gm.isAdmin
+          ? 'Pronto (Modo Administrador): otimiza Energia Máxima, GameDVR, Timer 1ms, apps de fundo, RAM e serviços não-essenciais do Windows.'
+          : 'Pausa apps de fundo, GameDVR, ativa Energia Máxima, Timer 1ms e libera RAM (100% reversível). Opcional: clique em "🛡️ Admin" para também pausar serviços do Windows.';
+      }
+    }
+  }
+
+  async function toggleGameMode() {
+    if (gameModeBusy) return;
+    gameModeBusy = true;
+    const enabling = !state.gameMode?.active;
+    showToast(
+      enabling ? '🚀 Ativando Modo Jogo...' : '↩ Restaurando Modo Normal...',
+      enabling ? 'Otimizando energia, RAM, timer 1ms e processos de fundo...' : 'Reativando plano de energia, apps e serviços do Windows...'
+    );
+    try {
+      const res = await invoke(enabling ? 'gamemode:enable' : 'gamemode:disable');
+      if (res && res.gameMode) {
+        state.gameMode = res.gameMode;
+        renderGameModeUI();
+      }
+      if (res?.ok) {
+        SFX.confirm();
+        showToast(enabling ? '🚀 Modo Jogo ATIVO!' : '✅ Modo Normal Restaurado!', res.message || '');
+      } else {
+        showToast('Modo Jogo', res?.message || 'Não foi possível alternar o Modo Jogo.');
+      }
+    } finally {
+      gameModeBusy = false;
+    }
+  }
+
+  // ── Universal Live Audio Player (Windows SMTC: Spotify, YouTube Music, Browsers & Apps) ──
+  let lastMediaHotkeyAt = 0;
+  function triggerMediaHotkey(action, alreadySentByHost = false) {
+    const now = Date.now();
+    if (now - lastMediaHotkeyAt < 220) return;
+    lastMediaHotkeyAt = now;
+    SFX.move();
+    if (!alreadySentByHost) {
+      invoke('media:cmd', { action }).then((res) => { if (res?.media) renderMusicPlayer(res.media); });
+    }
+    const labels = { prev: '⏮ Faixa anterior (F5)', playpause: '⏯ Play / Pause (F6)', next: '⏭ Próxima faixa (F7)' };
+    if (labels[action]) showToast('Player de Áudio', labels[action]);
+  }
+
+  let lastPlayerToggleAt = 0;
+  function toggleMusicPlayerMinimized() {
+    const now = Date.now();
+    if (now - lastPlayerToggleAt < 220) return;
+    lastPlayerToggleAt = now;
+    const el = $('#lume-music-player');
+    if (!el) return;
+    const min = el.classList.toggle('minimized');
+    const btn = $('#mp-min-btn');
+    if (btn) btn.textContent = min ? '▴' : '▾';
+    SFX.move();
+  }
+
+  const mpTimeline = { pos: 0, dur: 0, playing: false, seeking: false, volDragging: false };
+
+  function fmtMediaSec(s) {
+    const sec = Math.max(0, Math.floor(Number(s || 0)));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const r = sec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  }
+
+  function updateMusicTimelineUi() {
+    const seek = $('#mp-seek');
+    if (!seek || mpTimeline.seeking) return;
+    const dur = Math.max(0, mpTimeline.dur || 0);
+    const pos = Math.min(dur, Math.max(0, mpTimeline.pos || 0));
+    seek.max = String(dur > 0 ? Math.floor(dur) : 100);
+    seek.value = String(dur > 0 ? Math.floor(pos) : 0);
+    if ($('#mp-time-cur')) $('#mp-time-cur').textContent = fmtMediaSec(pos);
+    if ($('#mp-time-dur')) $('#mp-time-dur').textContent = dur > 0 ? fmtMediaSec(dur) : '--:--';
+  }
+
+  setInterval(() => {
+    if (document.hidden || window.__lumeHibernated) return;
+    if (mpTimeline.playing && mpTimeline.dur > 0 && !mpTimeline.seeking) {
+      mpTimeline.pos = Math.min(mpTimeline.dur, mpTimeline.pos + 1);
+      updateMusicTimelineUi();
+    }
+  }, 1000);
+
+  function renderMusicPlayer(snap) {
+    const el = $('#lume-music-player');
+    if (!el || !snap) return;
+
+    el.dataset.source = snap.sourceKind || 'app';
+    el.classList.toggle('playing', !!snap.isPlaying);
+
+    const artImg = $('#mp-art-img');
+    const artFb = $('#mp-art-fallback');
+    if (snap.thumbnailDataUrl) {
+      artImg.src = snap.thumbnailDataUrl;
+      artImg.classList.remove('hidden');
+      artFb.classList.add('hidden');
+    } else {
+      artImg.classList.add('hidden');
+      artFb.classList.remove('hidden');
+      const iconMap = { spotify: '🟢', ytmusic: '🔴', browser: '🌐', app: '🎵' };
+      artFb.textContent = iconMap[snap.sourceKind] || '🎵';
+    }
+
+    const pill = $('#mp-source-pill');
+    if (pill) {
+      const multi = (snap.sessionCount || 0) > 1 ? ` (${snap.sessionCount} ↻)` : '';
+      pill.textContent = (snap.hasSession ? (snap.sourceName || 'Áudio PC') : 'Áudio PC') + multi;
+    }
+
+    $('#mp-quick-apps')?.classList.toggle('hidden', !!snap.hasSession);
+
+    const titleEl = $('#mp-title');
+    const artistEl = $('#mp-artist');
+    if (snap.hasSession) {
+      titleEl.textContent = snap.title || snap.sourceName || 'Reproduzindo';
+      artistEl.textContent = snap.artist || snap.album || (snap.isPlaying ? 'Tocando agora · F5/F6/F7' : 'Pausado · F5/F6/F7');
+    } else {
+      titleEl.textContent = 'Nenhuma música tocando';
+      artistEl.textContent = 'Spotify, YouTube Music ou navegador · F5 / F6 / F7';
+    }
+
+    const pp = $('#mp-playpause');
+    if (pp) pp.textContent = snap.isPlaying ? '⏸' : '▶';
+
+    // Sync timeline & real Windows volume
+    mpTimeline.playing = !!snap.isPlaying;
+    mpTimeline.dur = Number(snap.durationSec || 0);
+    mpTimeline.pos = Number(snap.positionSec || 0);
+    updateMusicTimelineUi();
+
+    if (!mpTimeline.volDragging && typeof snap.volumePercent === 'number') {
+      const volSlider = $('#mp-volume');
+      if (volSlider) volSlider.value = String(snap.volumePercent);
+      if ($('#mp-vol-pct')) $('#mp-vol-pct').textContent = snap.isMuted ? 'Mudo' : `${snap.volumePercent}%`;
+      if ($('#mp-mute-btn')) $('#mp-mute-btn').textContent = snap.isMuted || snap.volumePercent === 0 ? '🔇' : (snap.volumePercent < 45 ? '🔉' : '🔊');
+    }
+  }
+
+  // Music Player starts ALWAYS in the exact same fixed anchor spot on launch;
+  // freely draggable during the active session (double-click header to snap back!)
+  (function initMusicPlayerDrag() {
+    const player = $('#lume-music-player');
+    const handle = $('#mp-drag-handle');
+    if (!player || !handle) return;
+
+    function resetToFixedAnchor() {
+      player.style.left = 'auto';
+      player.style.top = 'auto';
+      player.style.right = '24px';
+      player.style.bottom = '92px';
+    }
+    resetToFixedAnchor();
+    try { localStorage.removeItem('lume_mp_pos'); } catch {}
+
+    handle.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input, a')) return;
+      resetToFixedAnchor();
+      SFX.move();
+      showToast('Player de Áudio', 'Posição padrão restaurada.');
+    });
+
+    let dragging = false, offX = 0, offY = 0;
+    handle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button, input, a')) return;
+      const rect = player.getBoundingClientRect();
+      dragging = true;
+      offX = e.clientX - rect.left;
+      offY = e.clientY - rect.top;
+      player.classList.add('dragging');
+      player.style.right = 'auto';
+      player.style.bottom = 'auto';
+      player.style.left = `${rect.left}px`;
+      player.style.top = `${rect.top}px`;
+      e.preventDefault();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const maxX = Math.max(8, window.innerWidth - player.offsetWidth - 8);
+      const maxY = Math.max(8, window.innerHeight - player.offsetHeight - 8);
+      const x = Math.max(8, Math.min(maxX, e.clientX - offX));
+      const y = Math.max(8, Math.min(maxY, e.clientY - offY));
+      player.style.left = `${x}px`;
+      player.style.top = `${y}px`;
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      player.classList.remove('dragging');
+    });
+  })();
+
+  // ═══════════════════ OFFICIAL STREAMINGS HUB (NETFLIX, DISNEY+, PRIME, MAX, CRUNCHYROLL...) ═══════════════════
+  const DEFAULT_STREAMINGS = [
+    { id: 'netflix', name: 'Netflix', badge: 'N', rgb: '229, 9, 20', url: 'https://www.netflix.com/browse', pinned: true, desc: 'Filmes, séries e originais (DRM Widevine nativo)' },
+    { id: 'disney', name: 'Disney+', badge: 'D+', rgb: '17, 60, 207', url: 'https://www.disneyplus.com/', pinned: true, desc: 'Disney, Pixar, Marvel, Star Wars & ESPN' },
+    { id: 'primevideo', name: 'Prime Video', badge: 'PV', rgb: '0, 168, 225', url: 'https://www.primevideo.com/', pinned: true, desc: 'Séries Amazon Originals e canais ao vivo' },
+    { id: 'max', name: 'Max', badge: 'MAX', rgb: '67, 56, 202', url: 'https://play.max.com/', pinned: true, desc: 'HBO, Warner Bros., DC e esportes ao vivo' },
+    { id: 'crunchyroll', name: 'Crunchyroll', badge: 'CR', rgb: '244, 117, 33', url: 'https://www.crunchyroll.com/', pinned: false, desc: 'Animes legendados e dublados em simulcast' },
+    { id: 'globoplay', name: 'Globoplay', badge: 'G', rgb: '255, 62, 62', url: 'https://globoplay.globo.com/', pinned: false, desc: 'TV Globo ao vivo, novelas, séries e futebol' },
+    { id: 'appletv', name: 'Apple TV+', badge: 'TV', rgb: '148, 163, 184', url: 'https://tv.apple.com/', pinned: false, desc: 'Originais Apple em alta definição' },
+    { id: 'twitch', name: 'Twitch', badge: 'TW', rgb: '145, 70, 255', url: 'https://www.twitch.tv/', pinned: true, desc: 'Lives de games e campeonatos de esports' },
+    { id: 'youtube', name: 'YouTube', badge: '▶', rgb: '239, 68, 68', url: 'https://www.youtube.com/', pinned: false, desc: 'Vídeos, lives e podcasts em PIP sem bordas' },
+    { id: 'pluto', name: 'Pluto TV', badge: 'PTV', rgb: '234, 179, 8', url: 'https://pluto.tv/', pinned: false, desc: 'Canais de TV e filmes gratuitos sob demanda' }
+  ];
+
+  function getStreamingsStorageKey() {
+    return `lume_streamings_v1_${state.activeProfile?.id || 'default'}`;
+  }
+
+  function loadStreamingServices() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(getStreamingsStorageKey()) || 'null');
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch {}
+    return DEFAULT_STREAMINGS.map((s) => ({ ...s }));
+  }
+
+  function saveStreamingServices(list) {
+    try { localStorage.setItem(getStreamingsStorageKey(), JSON.stringify(list)); } catch {}
+    renderTvPinnedStreamings();
+  }
+
+  function renderTvPinnedStreamings() {
+    const box = $('#tv-pinned-streamings');
+    if (!box) return;
+    const pinned = loadStreamingServices().filter((s) => s.pinned);
+    if (!pinned.length) {
+      box.innerHTML = `<div style="padding:6px 12px;font-size:0.76rem;color:var(--muted);">Nenhum streaming fixado ainda.</div>`;
+      return;
+    }
+    box.innerHTML = pinned.map((s) => `
+      <button class="ctx-item" data-tv-stream-id="${escapeHtml(s.id)}">🪟 ${escapeHtml(s.name)} (PIP sem bordas)</button>
+    `).join('');
+    box.querySelectorAll('[data-tv-stream-id]').forEach((b) => b.addEventListener('click', () => {
+      const svc = loadStreamingServices().find((x) => x.id === b.dataset.tvStreamId);
+      $('#tv-menu-popover')?.classList.add('hidden');
+      if (!svc) return;
+      SFX.confirm();
+      invoke('pip:open-service', { name: svc.name, url: svc.url });
+      showToast(`${svc.name} em PIP 🪟`, 'Sem bordas! Passe o mouse sobre o vídeo para volume e arrastar.');
+    }));
+  }
+
+  function renderStreamingsView() {
+    const grid = $('#mm-streamings-grid');
+    if (!grid) return;
+    const list = loadStreamingServices();
+    grid.innerHTML = list.map((s) => `
+      <div class="stream-card" style="--st-rgb:${escapeHtml(s.rgb || '56, 189, 248')};">
+        <div class="stream-card-head">
+          <div class="stream-brand">
+            <div class="stream-logo">${escapeHtml(s.badge || s.name.slice(0, 2).toUpperCase())}</div>
+            <div style="min-width:0;">
+              <strong>${escapeHtml(s.name)}</strong>
+              <small>${escapeHtml(s.desc || s.url)}</small>
+            </div>
+          </div>
+          <button class="stream-pin-btn ${s.pinned ? 'pinned' : ''}" data-st-pin="${escapeHtml(s.id)}" title="Fixar acesso rápido no botão 📺 TV do topo">${s.pinned ? '★ Na TV' : '☆ Fixar'}</button>
+        </div>
+        <div class="stream-card-actions">
+          <button class="btn-primary compact" data-st-pip="${escapeHtml(s.id)}">🪟 Abrir em PIP</button>
+          <button class="btn-ghost compact" data-st-win="${escapeHtml(s.id)}">📺 Janela / Login</button>
+          ${s.custom ? `<button class="btn-ghost danger compact" data-st-del="${escapeHtml(s.id)}" title="Remover">✕</button>` : ''}
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('[data-st-pip]').forEach((b) => b.addEventListener('click', () => {
+      const svc = loadStreamingServices().find((x) => x.id === b.dataset.stPip);
+      if (!svc) return;
+      SFX.confirm();
+      invoke('pip:open-service', { name: svc.name, url: svc.url });
+      showToast(`${svc.name} em PIP sem bordas 🪟`, 'Passe o mouse sobre o vídeo para volume, arrastar ou redimensionar!');
+    }));
+    grid.querySelectorAll('[data-st-win]').forEach((b) => b.addEventListener('click', () => {
+      const svc = loadStreamingServices().find((x) => x.id === b.dataset.stWin);
+      if (!svc) return;
+      SFX.confirm();
+      invoke('streaming:open-window', { name: svc.name, url: svc.url });
+    }));
+    grid.querySelectorAll('[data-st-pin]').forEach((b) => b.addEventListener('click', () => {
+      const items = loadStreamingServices();
+      const target = items.find((x) => x.id === b.dataset.stPin);
+      if (!target) return;
+      target.pinned = !target.pinned;
+      saveStreamingServices(items);
+      SFX.move();
+      renderStreamingsView();
+    }));
+    grid.querySelectorAll('[data-st-del]').forEach((b) => b.addEventListener('click', () => {
+      const items = loadStreamingServices().filter((x) => x.id !== b.dataset.stDel);
+      saveStreamingServices(items);
+      SFX.back();
+      renderStreamingsView();
+    }));
+  }
+
+  // ═══════════════════ MULTIMÍDIA & IPTV CONTROLLER (XTREAM + M3U8 + PIP) ═══════════════════
+  const mmState = {
+    overview: null,
+    proxyBase: '',
+    subTab: 'streamings',
+    category: 'all',
+    search: '',
+    iptvFormType: 'xtream',
+    hlsInstance: null,
+    mpegtsInstance: null,
+    currentStream: null,
+    currentMode: 'hls',
+    progressTimer: null,
+    seriesData: null,
+    activeSeason: 1
+  };
+
+  async function loadMultimediaOverview(autoConnect = false) {
+    const res = await invoke('iptv:overview');
+    if (res && res.streamProxyBase) mmState.proxyBase = res.streamProxyBase.replace(/\/+$/, '');
+    if (res && res.ok && res.overview) {
+      mmState.overview = res.overview;
+      if (autoConnect && res.overview.sources?.length && !res.overview.loaded) {
+        showToast('IPTV', 'Carregando canais, filmes e séries...');
+        const lr = await invoke('iptv:load', { sourceId: res.overview.activeSourceId });
+        if (lr && lr.overview) mmState.overview = lr.overview;
+      }
+      renderMultimediaView();
+    }
+  }
+
+  function renderMultimediaView() {
+    const ov = mmState.overview;
+    const sel = $('#mm-source-select');
+    if (sel && ov) {
+      const srcs = ov.sources || [];
+      sel.innerHTML = srcs.length
+        ? srcs.map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === ov.activeSourceId ? 'selected' : ''}>${escapeHtml(s.name)} (${s.type.toUpperCase()})</option>`).join('')
+        : `<option value="">Nenhuma lista IPTV</option>`;
+    }
+
+    const hasSearch = !!(mmState.search && mmState.search.trim());
+    if (mmState.subTab === 'inicio') mmState.subTab = 'streamings';
+
+    if (mmState.subTab === 'streamings' && !hasSearch) {
+      $('#mm-empty')?.classList.add('hidden');
+      $('#mm-home-view')?.classList.add('hidden');
+      $('#mm-browse-view')?.classList.add('hidden');
+      $('#mm-streamings-view')?.classList.remove('hidden');
+      renderStreamingsView();
+      return;
+    }
+
+    $('#mm-streamings-view')?.classList.add('hidden');
+    $('#mm-home-view')?.classList.add('hidden');
+    const hasData = ov && ((ov.counts?.live || 0) + (ov.counts?.movies || 0) + (ov.counts?.series || 0) > 0);
+    $('#mm-empty')?.classList.toggle('hidden', !!hasData);
+
+    if (!hasData) {
+      $('#mm-browse-view')?.classList.add('hidden');
+      return;
+    }
+
+    $('#mm-browse-view')?.classList.remove('hidden');
+    renderMultimediaBrowse();
+  }
+
+  function renderMultimediaHome(ov) {
+    const mySet = new Set(ov.myListIds || []);
+
+    // 1. Hero Showcase Strip
+    const heroStrip = $('#mm-hero-strip');
+    const featured = ov.featured || [];
+    heroStrip.innerHTML = featured.map((item, i) => `
+      <div class="mm-hero-card" data-hero-idx="${i}">
+        ${item.backdropUrl || item.posterUrl ? `<img src="${escapeHtml(item.backdropUrl || item.posterUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : ''}
+        <div class="mm-hero-grad">
+          <div>
+            <div class="mm-hero-meta">
+              ${item.rating ? `<span class="star">★ ${escapeHtml(item.rating)}</span>` : ''}
+              ${item.year ? `<span>${escapeHtml(item.year)}</span>` : ''}
+              <span>${item.kind === 'series' ? 'Série' : (item.kind === 'live' ? 'Ao Vivo' : 'Filme')}</span>
+            </div>
+            <div class="mm-hero-title">${escapeHtml(item.title)}</div>
+          </div>
+          <div class="mm-hero-btns">
+            <button class="mm-play-green" data-h-play="${i}" title="Assistir agora">▶</button>
+            <button class="mm-icon-round" data-h-pip="${i}" title="Assistir em PIP por cima dos jogos">🪟</button>
+            <button class="mm-icon-round ${mySet.has(item.id) ? 'saved' : ''}" data-h-save="${i}" title="Minha lista">🔖</button>
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    heroStrip.querySelectorAll('[data-h-play]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); openMediaItem(featured[Number(b.dataset.hPlay)], false);
+    }));
+    heroStrip.querySelectorAll('[data-h-pip]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); openMediaItem(featured[Number(b.dataset.hPip)], true);
+    }));
+    heroStrip.querySelectorAll('[data-h-save]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); toggleIptvMyList(featured[Number(b.dataset.hSave)].id);
+    }));
+    heroStrip.querySelectorAll('.mm-hero-card').forEach((c) => c.addEventListener('click', () => {
+      openMediaItem(featured[Number(c.dataset.heroIdx)], false);
+    }));
+
+    // 2. Continuar assistindo
+    const contList = ov.continueWatching || [];
+    $('#mm-continue-sec')?.classList.toggle('hidden', !contList.length);
+    const contRow = $('#mm-continue-row');
+    contRow.innerHTML = contList.map((c, i) => {
+      const pct = c.durationSec > 10 ? Math.min(100, Math.round((c.positionSec / c.durationSec) * 100)) : 28;
+      const remMin = c.durationSec > c.positionSec ? `${Math.max(1, Math.round((c.durationSec - c.positionSec) / 60))} min restantes` : 'Ao vivo / Retomar';
+      return `
+        <div class="mm-cont-card" data-cont-idx="${i}">
+          <div class="mm-cont-thumb">
+            ${c.posterUrl ? `<img src="${escapeHtml(c.posterUrl)}" alt="${escapeHtml(c.title)}" loading="lazy" />` : ''}
+            <button class="mm-cont-pip-btn" data-cont-pip="${i}" title="Retomar em PIP">🪟 PIP</button>
+            <div class="mm-cont-bar"><div class="mm-cont-bar-fill" style="width:${pct}%"></div></div>
+          </div>
+          <div class="mm-cont-title">${escapeHtml(c.title)}</div>
+          <div class="mm-cont-sub">${escapeHtml(c.subTitle ? `${c.subTitle} · ${remMin}` : remMin)}</div>
+        </div>
+      `;
+    }).join('');
+
+    contRow.querySelectorAll('.mm-cont-card').forEach((card) => card.addEventListener('click', () => {
+      const c = contList[Number(card.dataset.contIdx)];
+      openIptvPlayer({ id: c.itemId, title: c.title, kind: c.kind, posterUrl: c.posterUrl, streamUrl: c.streamUrl }, c.positionSec || 0);
+    }));
+    contRow.querySelectorAll('[data-cont-pip]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const c = contList[Number(b.dataset.contPip)];
+      invoke('pip:open-stream', { id: c.itemId, title: c.title, kind: c.kind, poster: c.posterUrl || '', url: c.streamUrl, pos: c.positionSec || 0 });
+    }));
+
+    // 3. Top 10 Filmes & Top 10 Séries
+    const renderTop10 = (secSel, rowSel, countSel, list, labelSuffix) => {
+      $(secSel)?.classList.toggle('hidden', !list.length);
+      if ($(countSel)) $(countSel).textContent = labelSuffix;
+      const row = $(rowSel);
+      row.innerHTML = list.map((item, idx) => `
+        <div class="mm-poster-card" data-t10-idx="${idx}">
+          <div class="mm-poster-box">
+            ${item.posterUrl ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div style="padding:14px;font-weight:800;">${escapeHtml(item.title)}</div>`}
+            <span class="mm-rank-num">${String(idx + 1).padStart(2, '0')}</span>
+            <div class="mm-poster-actions">
+              <button class="mm-icon-round" data-t10-pip="${idx}" title="Abrir em PIP">🪟</button>
+              <button class="mm-icon-round ${mySet.has(item.id) ? 'saved' : ''}" data-t10-save="${idx}" title="Minha lista">🔖</button>
+            </div>
+          </div>
+          <div class="mm-poster-title">${escapeHtml(item.title)}</div>
+          <div class="mm-poster-meta">
+            <span>${escapeHtml(item.year || item.category || '')}</span>
+            ${item.rating ? `<span style="color:#fbbf24;">★ ${escapeHtml(item.rating)}</span>` : ''}
+          </div>
+        </div>
+      `).join('');
+
+      row.querySelectorAll('.mm-poster-card').forEach((el) => el.addEventListener('click', () => openMediaItem(list[Number(el.dataset.t10Idx)], false)));
+      row.querySelectorAll('[data-t10-pip]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(list[Number(b.dataset.t10Pip)], true); }));
+      row.querySelectorAll('[data-t10-save]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleIptvMyList(list[Number(b.dataset.t10Save)].id); }));
+    };
+
+    renderTop10('#mm-top-movies-sec', '#mm-top-movies-row', '#mm-movies-total', ov.topMovies || [], `${ov.counts?.movies || 0} filmes`);
+    renderTop10('#mm-top-series-sec', '#mm-top-series-row', '#mm-series-total', ov.topSeries || [], `${ov.counts?.series || 0} séries`);
+
+    // 4. Live TV Highlights
+    const lives = ov.liveHighlights || [];
+    $('#mm-live-sec')?.classList.toggle('hidden', !lives.length);
+    if ($('#mm-live-total')) $('#mm-live-total').textContent = `${ov.counts?.live || 0} canais`;
+    const liveRow = $('#mm-live-row');
+    liveRow.innerHTML = lives.map((item, i) => `
+      <div class="mm-cont-card" data-lv-idx="${i}">
+        <div class="mm-cont-thumb" style="display:flex;align-items:center;justify-content:center;padding:12px;">
+          ${item.posterUrl ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" style="object-fit:contain;padding:10px;" loading="lazy" />` : `<strong>📡 ${escapeHtml(item.title)}</strong>`}
+          <button class="mm-cont-pip-btn" data-lv-pip="${i}">🪟 PIP</button>
+        </div>
+        <div class="mm-cont-title">${escapeHtml(item.title)}</div>
+        <div class="mm-cont-sub">${escapeHtml(item.category || 'Ao vivo')}</div>
+      </div>
+    `).join('');
+    liveRow.querySelectorAll('.mm-cont-card').forEach((c) => c.addEventListener('click', () => openMediaItem(lives[Number(c.dataset.lvIdx)], false)));
+    liveRow.querySelectorAll('[data-lv-pip]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(lives[Number(b.dataset.lvPip)], true); }));
+  }
+
+  async function renderMultimediaBrowse() {
+    const ov = mmState.overview;
+    const kind = (mmState.subTab === 'inicio' || mmState.subTab === 'streamings') ? 'all' : mmState.subTab;
+    const catBox = $('#mm-cat-pills');
+    const cats = kind === 'live' ? (ov?.categories?.live || [])
+               : kind === 'movie' ? (ov?.categories?.movie || [])
+               : kind === 'series' ? (ov?.categories?.series || []) : [];
+
+    if (cats.length) {
+      catBox.innerHTML = `<button class="pill ${mmState.category === 'all' ? 'active' : ''}" data-mm-cat="all">Todas</button>` +
+        cats.slice(0, 30).map((c) => `<button class="pill ${mmState.category === c ? 'active' : ''}" data-mm-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('');
+      catBox.querySelectorAll('[data-mm-cat]').forEach((b) => b.addEventListener('click', () => {
+        mmState.category = b.dataset.mmCat;
+        SFX.move();
+        renderMultimediaBrowse();
+      }));
+    } else {
+      catBox.innerHTML = '';
+    }
+
+    const res = await invoke('iptv:query', { kind, category: mmState.category, search: mmState.search, limit: 120 });
+    const items = res?.items || [];
+    const mySet = new Set(ov?.myListIds || []);
+    const grid = $('#mm-browse-grid');
+
+    if (!items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum título encontrado neste filtro.</div>`;
+      return;
+    }
+
+    grid.innerHTML = items.map((item, idx) => `
+      <div class="mm-poster-card" style="width:100%;" data-br-idx="${idx}">
+        <div class="mm-poster-box" style="width:100%;height:${item.kind === 'live' ? '130px' : '232px'};">
+          ${item.posterUrl
+            ? `<img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title)}" style="${item.kind === 'live' ? 'object-fit:contain;padding:12px;' : ''}" loading="lazy" />`
+            : `<div style="padding:14px;font-weight:800;display:flex;align-items:center;justify-content:center;height:100%;text-align:center;">${escapeHtml(item.title)}</div>`}
+          <div class="mm-poster-actions">
+            <button class="mm-icon-round" data-br-pip="${idx}" title="Abrir em PIP">🪟</button>
+            <button class="mm-icon-round ${mySet.has(item.id) ? 'saved' : ''}" data-br-save="${idx}" title="Minha lista">🔖</button>
+          </div>
+        </div>
+        <div class="mm-poster-title">${escapeHtml(item.title)}</div>
+        <div class="mm-poster-meta"><span>${escapeHtml(item.category || '')}</span>${item.rating ? `<span style="color:#fbbf24;">★ ${escapeHtml(item.rating)}</span>` : ''}</div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.mm-poster-card').forEach((el) => el.addEventListener('click', () => openMediaItem(items[Number(el.dataset.brIdx)], false)));
+    grid.querySelectorAll('[data-br-pip]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openMediaItem(items[Number(b.dataset.brPip)], true); }));
+    grid.querySelectorAll('[data-br-save]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleIptvMyList(items[Number(b.dataset.brSave)].id); }));
+  }
+
+  function openMediaItem(item, directPip) {
+    if (!item) return;
+    if (item.kind === 'series' && !item.streamUrl) {
+      openIptvSeriesModal(item);
+      return;
+    }
+    if (!item.streamUrl) {
+      showToast('Stream indisponível', 'Este item não possui link direto de reprodução.');
+      return;
+    }
+    if (directPip) {
+      SFX.confirm();
+      invoke('pip:open-stream', {
+        id: item.id, title: item.title, kind: item.kind, poster: item.posterUrl || item.backdropUrl || '', url: item.streamUrl, pos: 0
+      });
+      showToast('Modo PIP ativado 🪟', `${item.title} flutuando por cima dos jogos!`);
+    } else {
+      openIptvPlayer(item, 0);
+    }
+  }
+
+  async function toggleIptvMyList(itemId) {
+    const res = await invoke('iptv:toggle-mylist', { id: itemId });
+    if (res?.ok && res.overview) {
+      mmState.overview = res.overview;
+      SFX.confirm();
+      showToast(res.added ? 'Salvo em Minha Lista 🔖' : 'Removido de Minha Lista', '');
+      renderMultimediaView();
+    }
+  }
+
+  function openIptvConfigModal() {
+    renderIptvSourcesList();
+    $('#iptv-config-modal')?.classList.remove('hidden');
+    SFX.drawer();
+  }
+
+  function renderIptvSourcesList() {
+    const list = $('#iptv-sources-list');
+    const ov = mmState.overview;
+    const srcs = ov?.sources || [];
+    if (!srcs.length) {
+      list.innerHTML = `<div class="empty-state">Nenhuma lista IPTV cadastrada ainda.</div>`;
+      return;
+    }
+    list.innerHTML = srcs.map((s) => `
+      <div class="iptv-source-row ${s.id === ov.activeSourceId ? 'active' : ''}">
+        <div style="min-width:0;">
+          <strong>${escapeHtml(s.name)}</strong>
+          <div style="font-size:0.76rem;color:var(--muted);word-break:break-all;">${s.type.toUpperCase()} · ${escapeHtml(s.serverUrl)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;">
+          <button class="btn-ghost compact" data-src-load="${escapeHtml(s.id)}">Carregar</button>
+          <button class="btn-ghost danger compact" data-src-del="${escapeHtml(s.id)}">✕</button>
+        </div>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('[data-src-load]').forEach((b) => b.addEventListener('click', async () => {
+      $('#iptv-form-status').textContent = 'Carregando lista...';
+      const r = await invoke('iptv:load', { sourceId: b.dataset.srcLoad });
+      $('#iptv-form-status').textContent = r?.message || '';
+      if (r?.overview) mmState.overview = r.overview;
+      renderIptvSourcesList();
+      renderMultimediaView();
+      if (r?.ok) { showToast('Lista IPTV carregada!', r.message); $('#iptv-config-modal')?.classList.add('hidden'); }
+    }));
+
+    list.querySelectorAll('[data-src-del]').forEach((b) => b.addEventListener('click', async () => {
+      const r = await invoke('iptv:remove-source', { id: b.dataset.srcDel });
+      if (r?.overview) mmState.overview = r.overview;
+      renderIptvSourcesList();
+      renderMultimediaView();
+    }));
+  }
+
+  async function openIptvSeriesModal(seriesItem) {
+    $('#ser-modal-title').textContent = seriesItem.title;
+    $('#ser-modal-plot').textContent = seriesItem.plot || 'Carregando temporadas e episódios...';
+    $('#ser-seasons-bar').innerHTML = '';
+    $('#ser-episodes-list').innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Carregando episódios...</div>`;
+    $('#iptv-series-modal')?.classList.remove('hidden');
+    SFX.drawer();
+
+    const res = await invoke('iptv:series-info', { streamId: seriesItem.streamId });
+    if (!res?.ok || !(res.episodes || []).length) {
+      $('#ser-episodes-list').innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Nenhum episódio encontrado.')}</div>`;
+      return;
+    }
+
+    if (res.plot) $('#ser-modal-plot').textContent = res.plot;
+    mmState.seriesData = { item: seriesItem, episodes: res.episodes };
+    const seasons = [...new Set(res.episodes.map((e) => e.season))].sort((a, b) => a - b);
+    mmState.activeSeason = seasons[0] || 1;
+    renderSeriesEpisodes(seasons);
+  }
+
+  function renderSeriesEpisodes(seasons) {
+    const sBar = $('#ser-seasons-bar');
+    sBar.innerHTML = seasons.map((s) => `<button class="pill ${mmState.activeSeason === s ? 'active' : ''}" data-sea="${s}">Temporada ${s}</button>`).join('');
+    sBar.querySelectorAll('[data-sea]').forEach((b) => b.addEventListener('click', () => {
+      mmState.activeSeason = Number(b.dataset.sea);
+      SFX.move();
+      renderSeriesEpisodes(seasons);
+    }));
+
+    const eps = (mmState.seriesData?.episodes || []).filter((e) => e.season === mmState.activeSeason);
+    const parent = mmState.seriesData.item;
+    const list = $('#ser-episodes-list');
+    list.innerHTML = eps.map((ep, i) => `
+      <div class="ser-ep-card">
+        <strong>T${ep.season}:E${ep.episodeNum} — ${escapeHtml(ep.title)}</strong>
+        <small style="color:var(--muted);">${escapeHtml(ep.duration || 'Episódio')}</small>
+        <div style="display:flex;gap:8px;margin-top:auto;">
+          <button class="btn-primary compact" data-ep-play="${i}">▶ Assistir</button>
+          <button class="btn-ghost compact" data-ep-pip="${i}">🪟 PIP</button>
+        </div>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('[data-ep-play]').forEach((b) => b.addEventListener('click', () => {
+      const ep = eps[Number(b.dataset.epPlay)];
+      $('#iptv-series-modal')?.classList.add('hidden');
+      openIptvPlayer({
+        id: ep.id, title: `${parent.title} · T${ep.season}:E${ep.episodeNum}`, subTitle: ep.title,
+        kind: 'series', posterUrl: ep.thumbUrl || parent.posterUrl, streamUrl: ep.streamUrl
+      }, 0);
+    }));
+    list.querySelectorAll('[data-ep-pip]').forEach((b) => b.addEventListener('click', () => {
+      const ep = eps[Number(b.dataset.epPip)];
+      $('#iptv-series-modal')?.classList.add('hidden');
+      invoke('pip:open-stream', {
+        id: ep.id, title: `${parent.title} T${ep.season}E${ep.episodeNum}`, kind: 'series',
+        poster: ep.thumbUrl || parent.posterUrl || '', url: ep.streamUrl, pos: 0
+      });
+      showToast('Episódio em PIP 🪟', `${parent.title} T${ep.season}:E${ep.episodeNum}`);
+    }));
+  }
+
+  function proxifyStreamUrl(rawUrl) {
+    if (!rawUrl || !mmState.proxyBase || rawUrl.startsWith(mmState.proxyBase)) return rawUrl;
+    return `${mmState.proxyBase}/proxy?u=${encodeURIComponent(rawUrl)}`;
+  }
+
+  function startMpegTsInModal(video, rawUrl, kind, st) {
+    if (!(window.mpegts && window.mpegts.isSupported())) return false;
+    try {
+      mmState.currentMode = 'ts';
+      st.textContent = `Carregando MPEG-TS: ${mmState.currentStream?.title || ''}...`;
+      st.classList.remove('hidden');
+      const player = window.mpegts.createPlayer(
+        { type: 'mpegts', isLive: kind === 'live', url: proxifyStreamUrl(rawUrl) },
+        { enableWorker: true, stashInitialSize: 128 * 1024 }
+      );
+      mmState.mpegtsInstance = player;
+      player.attachMediaElement(video);
+      player.load();
+      player.play().catch(() => {});
+      player.on(window.mpegts.Events.ERROR, (errType, errDetail) => {
+        try { player.destroy(); } catch {}
+        mmState.mpegtsInstance = null;
+        video.src = proxifyStreamUrl(rawUrl);
+        video.play().catch(() => {
+          st.textContent = `Canal offline ou codec H.265/AC-3 (${errDetail || errType || 'erro'}). Use "🎬 VLC" acima.`;
+          st.classList.remove('hidden');
+        });
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function openIptvPlayer(item, startPos = 0, forceMode = null) {
+    closeIptvPlayer();
+    mmState.currentStream = item;
+    const modal = $('#iptv-player-modal');
+    const video = $('#iptv-video');
+    const st = $('#ip-status');
+
+    $('#ip-badge').textContent = item.kind === 'live' ? 'AO VIVO' : (item.kind === 'series' ? 'SÉRIE' : 'FILME');
+    $('#ip-title').textContent = item.title;
+    st.textContent = `Conectando via proxy local LUME: ${item.title}...`;
+    st.classList.remove('hidden');
+    modal.classList.remove('hidden');
+
+    const ipVol = $('#ip-vol');
+    if (ipVol) video.volume = Math.max(0, Math.min(1, Number(ipVol.value || 85) / 100));
+
+    video.onplaying = () => st.classList.add('hidden');
+    video.onwaiting = () => {
+      if (mmState.currentStream) {
+        st.textContent = `Carregando buffer: ${item.title}...`;
+        st.classList.remove('hidden');
+      }
+    };
+    video.oncanplay = () => {
+      if (startPos > 5 && Number.isFinite(video.duration) && startPos < video.duration - 15 && !video.dataset.seeked) {
+        video.dataset.seeked = '1';
+        video.currentTime = startPos;
+      }
+      video.play().catch(() => {});
+    };
+    delete video.dataset.seeked;
+
+    const rawUrl = item.streamUrl || '';
+    const pUrl = proxifyStreamUrl(rawUrl);
+    const isTs = forceMode === 'ts' || (forceMode !== 'hls' && /\.ts(\?|$)/i.test(rawUrl));
+    const isHls = forceMode === 'hls' || (forceMode !== 'ts' && (/\.m3u8(\?|$)/i.test(rawUrl) || (item.kind === 'live' && !isTs && !/\.(mp4|mkv|webm)(\?|$)/i.test(rawUrl))));
+
+    if (isTs) {
+      const tsUrl = rawUrl.replace(/\.m3u8(\?|$)/i, '.ts$1');
+      if (!startMpegTsInModal(video, tsUrl, item.kind, st)) {
+        video.src = proxifyStreamUrl(tsUrl);
+        video.play().catch(() => { st.textContent = 'Erro ao iniciar TS. Tente ↻ TS/HLS ou 🎬 VLC.'; st.classList.remove('hidden'); });
+      }
+    } else if (isHls && window.Hls && window.Hls.isSupported()) {
+      mmState.currentMode = 'hls';
+      const hls = new window.Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 30,
+        liveSyncDurationCount: 3,
+        manifestLoadingTimeOut: 15000,
+        fragLoadingTimeOut: 20000
+      });
+      mmState.hlsInstance = hls;
+      hls.loadSource(pUrl);
+      hls.attachMedia(video);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        st.textContent = `Playlist carregada · iniciando vídeo (${item.title})...`;
+        video.play().catch(() => {});
+      });
+      hls.on(window.Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) {
+          const code = data.response?.code ? ` HTTP ${data.response.code}` : '';
+          const errMsg = `${data.details || data.type || 'erro'}${code}`;
+          hls.destroy();
+          mmState.hlsInstance = null;
+          if (forceMode === 'hls') {
+            st.textContent = `Falha HLS (${errMsg}). Tente "↻ TS/HLS" ou "🎬 VLC".`;
+            st.classList.remove('hidden');
+            return;
+          }
+          const tsUrl = rawUrl.replace(/\.m3u8(\?|$)/i, '.ts$1');
+          if (!startMpegTsInModal(video, tsUrl, item.kind, st)) {
+            video.src = pUrl;
+            video.play().catch(() => { st.textContent = `Falha ao abrir (${errMsg}). Tente 🎬 VLC.`; st.classList.remove('hidden'); });
+          }
+        }
+      });
+    } else {
+      mmState.currentMode = 'native';
+      video.src = pUrl;
+      video.play().catch(() => {
+        if (!startMpegTsInModal(video, rawUrl, item.kind, st)) {
+          st.textContent = 'Não foi possível abrir este stream. Tente "🎬 VLC".';
+          st.classList.remove('hidden');
+        }
+      });
+    }
+
+    mmState.progressTimer = setInterval(() => {
+      if (!mmState.currentStream || video.paused) return;
+      const pos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      if (pos < 3) return;
+      invoke('iptv:save-progress', {
+        itemId: item.id, title: item.title, subTitle: item.subTitle || '', kind: item.kind,
+        posterUrl: item.posterUrl || item.backdropUrl || '', streamUrl: item.streamUrl,
+        positionSec: pos, durationSec: dur
+      }).then((r) => { if (r?.overview) mmState.overview = r.overview; });
+    }, 8000);
+  }
+
+  function closeIptvPlayer() {
+    clearInterval(mmState.progressTimer);
+    mmState.progressTimer = null;
+    if (mmState.hlsInstance) { try { mmState.hlsInstance.destroy(); } catch {} mmState.hlsInstance = null; }
+    if (mmState.mpegtsInstance) { try { mmState.mpegtsInstance.destroy(); } catch {} mmState.mpegtsInstance = null; }
+    const video = $('#iptv-video');
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+    $('#iptv-player-modal')?.classList.add('hidden');
+    mmState.currentStream = null;
+  }
+
+  // Native Events from C# Host
+  onEvent('hotkey:skin', () => cycleSkin());
+  onEvent('hotkey:fps', () => toggleFpsHotkey());
+  onEvent('hotkey:fps-style', () => toggleBenchmarksStyleHotkey());
+  onEvent('hotkey:player', () => toggleMusicPlayerMinimized());
+  onEvent('hotkey:media', (d) => d?.action && triggerMediaHotkey(d.action, true));
+  onEvent('media:update', (snap) => renderMusicPlayer(snap));
+  onEvent('gamepad:action', (d) => d?.action && handleNavAction(d.action));
+  onEvent('gamepad:guide', () => toggleCentral());
+  onEvent('gamepad:connection', (d) => {
+    renderGamepadStatus(!!d?.connected, d?.slot, d?.battery);
+    showToast(d?.connected ? 'Controle conectado' : 'Controle desconectado', d?.connected ? 'XInput direto ativo (incluindo Guide).' : 'Navegação via teclado/mouse.');
+  });
+  onEvent('sysinfo:update', (info) => renderSysInfo(info));
+  onEvent('art:color-ready', (d) => {
+    if (!d || !d.id || !d.color) return;
+    state.artColors[d.id] = d.color;
+    applyCardColor(d.id, d.color);
+    if (state.selectedGame && state.selectedGame.id === d.id) {
+      applyDynamicAccent(state.selectedGame);
+    }
+  });
+  onEvent('game:running', (info) => renderRunning(info));
+  onEvent('scan:progress', (d) => {
+    if (!d) return;
+    $('#scan-progress')?.classList.remove('hidden');
+    $('#scan-progress-label').textContent = d.stage || 'Varrendo...';
+    $('#scan-progress-pct').textContent = `${d.pct ?? 0}%`;
+    $('#scan-progress-fill').style.width = `${d.pct ?? 0}%`;
+  });
+  onEvent('recomp:progress', (d) => {
+    if (!d) return;
+    $('#recomp-progress')?.classList.remove('hidden');
+    $('#recomp-progress-label').textContent = d.stage || 'Baixando...';
+    $('#recomp-progress-pct').textContent = `${d.pct ?? 0}%`;
+    $('#recomp-progress-fill').style.width = `${d.pct ?? 0}%`;
+  });
+  onEvent('trophies:progress', (d) => {
+    if (!d) return;
+    $('#trophies-progress')?.classList.remove('hidden');
+    $('#trophies-progress-label').textContent = d.stage || 'Sincronizando...';
+    $('#trophies-progress-pct').textContent = `${d.pct ?? 0}%`;
+    $('#trophies-progress-fill').style.width = `${d.pct ?? 0}%`;
+  });
+  onEvent('covers:auto-progress', (d) => {
+    if (!d) return;
+    $('#auto-covers-float')?.classList.remove('hidden');
+    if ($('#acf-title')) $('#acf-title').textContent = `✨ Capas ausentes (${d.current}/${d.total}) · ${d.found} baixadas`;
+    if ($('#acf-sub')) $('#acf-sub').textContent = d.gameName || 'Organizando...';
+    if ($('#acf-pct')) $('#acf-pct').textContent = `${d.pct ?? 0}%`;
+    if ($('#acf-fill')) $('#acf-fill').style.width = `${d.pct ?? 0}%`;
+  });
+  onEvent('trophies:update', (summary) => {
+    if (!summary) return;
+    state.trophies = summary;
+    renderWelcomeHub();
+    if (state.activeTab === 'trofeus') renderTrophiesView();
+  });
+  onEvent('window:fullscreen', (d) => {
+    state.fullscreen = !!d?.fullscreen;
+    applyPrefs();
+  });
+  onEvent('perf:hibernate', () => {
+    window.__lumeHibernated = true;
+    document.body.classList.add('lume-hibernated');
+  });
+  onEvent('perf:wake', () => {
+    window.__lumeHibernated = false;
+    document.body.classList.remove('lume-hibernated');
+    updateClock();
+  });
+  onEvent('store:browser-sync', (d) => {
+    const st = d?.store || 'steam';
+    if (st === 'steam' || st === 'epic') syncStore(st);
+    else refreshLibrary();
+  });
+
+  // ═══════════════════ TRANSMITIR (JOGO REMOTO APOLLO/PARSEC + LIVE CONSOLE/OBS) ═══════════════════
+  const txState = {
+    subTab: 'remote',
+    remoteStatus: null,
+    broadcastOv: null,
+    diag: null,
+    pendingConsent: null
+  };
+
+  const THIRD_PARTY_META = {
+    apollo: {
+      name: 'Apollo (Host Moonlight + Tela Virtual)',
+      publisher: 'ClassicOldSong · Open Source (GitHub Releases)',
+      url: 'https://github.com/ClassicOldSong/Apollo/releases/latest',
+      desc: 'Para transmitir seus jogos para Smart TVs, Xbox, Nintendo Switch desbloqueado, Tablets ou Celulares via Moonlight, o LumeStation baixará o instalador oficial do Apollo e aplicará automaticamente o melhor encoder da sua GPU + cadastro do LumeStation no Moonlight.'
+    },
+    sunshine: {
+      name: 'Sunshine (Host Moonlight Clássico)',
+      publisher: 'LizardByte · Open Source (GitHub Releases)',
+      url: 'https://github.com/LizardByte/Sunshine/releases/latest',
+      desc: 'O LumeStation baixará o instalador oficial do Sunshine (host Moonlight) e configurará automaticamente o encoder da sua placa de vídeo e o atalho do LumeStation.'
+    },
+    parsec: {
+      name: 'Parsec (Versão Oficial)',
+      publisher: 'Parsec Cloud, Inc. (Unity)',
+      url: 'https://builds.parsec.app/package/parsec-windows.exe',
+      desc: 'O LumeStation baixará o instalador oficial do Parsec para permitir jogar seu PC pela internet sem abrir portas no roteador e fazer sessões de co-op online, calibrando bitrate e HEVC conforme sua máquina e internet.'
+    },
+    ffmpeg: {
+      name: 'FFmpeg Essentials (Motor GPU do Modo Console)',
+      publisher: 'FFmpeg Project / Gyan.dev · Open Source',
+      url: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+      desc: 'O Modo Console integrado utiliza o executável oficial do FFmpeg (isolado na pasta Data\\tools\\ffmpeg do LumeStation) com aceleração por hardware (NVENC / AMF / QuickSync) para transmitir para Twitch, YouTube, Instagram, Facebook e Kick com impacto mínimo de CPU.'
+    },
+    obs: {
+      name: 'OBS Studio (Oficial)',
+      publisher: 'OBS Project · Open Source (GitHub Releases)',
+      url: 'https://github.com/obsproject/obs-studio/releases/latest',
+      desc: 'O LumeStation baixará o instalador oficial do OBS Studio, criará um perfil calibrado para sua GPU e velocidade de internet e ativará o servidor OBS WebSocket v5 local para controle direto pelo console.'
+    }
+  };
+
+  function formatLiveTimer(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(r).padStart(2, '0');
+    return h > 0 ? `${String(h).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function applyTxSubTab(tab) {
+    txState.subTab = tab === 'live' ? 'live' : 'remote';
+    $$('#tx-subtabs .mm-tab').forEach((b) => b.classList.toggle('active', b.dataset.txTab === txState.subTab));
+    $('#tx-remote-view')?.classList.toggle('hidden', txState.subTab !== 'remote');
+    $('#tx-live-view')?.classList.toggle('hidden', txState.subTab !== 'live');
+  }
+
+  function renderTxDiag(diag) {
+    if (!diag) return;
+    txState.diag = diag;
+    const up = diag.uploadMbps > 0 ? `${diag.uploadMbps} Mbps` : 'Não testado';
+    const ping = diag.latencyMs > 0 ? `${diag.latencyMs} ms` : '--';
+    $('#tx-diag-title').textContent = `${diag.gpu || 'GPU'} · ${diag.encoderLabel || 'Auto'}`;
+    $('#tx-diag-summary').textContent = diag.summary || '';
+    $('#tx-m-encoder').textContent = `${(diag.encoder || 'auto').toUpperCase()} (${diag.codec || 'H.264'}${diag.supportsAv1 ? '/AV1' : ''})`;
+    $('#tx-m-ip').textContent = diag.lanIp || '--';
+    $('#tx-m-net').textContent = `${up} · ${ping}`;
+    $('#tx-m-bitrate').textContent = `LAN ${diag.recommendedLanMbps}M · Live ${(diag.recommendedLiveKbps / 1000).toFixed(1)}M`;
+    if ($('#tx-apollo-ip')) $('#tx-apollo-ip').textContent = diag.lanIp || '--';
+    if ($('#tx-guide-ip')) $('#tx-guide-ip').textContent = diag.lanIp || '--';
+  }
+
+  function renderRemoteStatus(st) {
+    if (!st) return;
+    txState.remoteStatus = st;
+    if (st.lastDiag) renderTxDiag(st.lastDiag);
+    if ($('#tx-apollo-ip')) $('#tx-apollo-ip').textContent = st.lanIp || '--';
+    if ($('#tx-guide-ip')) $('#tx-guide-ip').textContent = st.lanIp || '--';
+    const regEl = $('#tx-lume-reg-badge');
+    if (regEl) regEl.textContent = st.lumeRegisteredInHost ? '✓ LumeStation no Moonlight' : 'LumeStation ainda não cadastrado';
+
+    // Apollo card
+    const ap = st.apollo || {};
+    const apPill = $('#tx-st-apollo');
+    if (apPill) {
+      apPill.textContent = ap.running ? '● Ativo' : (ap.installed ? '● Instalado' : '○ Não instalado');
+      apPill.className = `tx-status-pill ${ap.running ? 'on' : (ap.installed ? 'ready' : '')}`;
+    }
+    $('#btn-apollo-install')?.classList.toggle('hidden', !!ap.installed);
+    $('#btn-apollo-start')?.classList.toggle('hidden', !ap.installed || !!ap.running);
+    $('#btn-apollo-stop')?.classList.toggle('hidden', !ap.installed || !ap.running);
+    $('#btn-apollo-autoconfig')?.classList.toggle('hidden', !ap.installed);
+    $('#btn-apollo-pin')?.classList.toggle('hidden', !ap.installed);
+
+    // Parsec card
+    const pa = st.parsec || {};
+    const paPill = $('#tx-st-parsec');
+    if (paPill) {
+      paPill.textContent = pa.running ? '● Ativo' : (pa.installed ? '● Instalado' : '○ Não instalado');
+      paPill.className = `tx-status-pill ${pa.running ? 'on' : (pa.installed ? 'ready' : '')}`;
+    }
+    $('#btn-parsec-install')?.classList.toggle('hidden', !!pa.installed);
+    $('#btn-parsec-launch')?.classList.toggle('hidden', !pa.installed);
+    $('#btn-parsec-tune')?.classList.toggle('hidden', !pa.installed);
+
+    // Sunshine card
+    const su = st.sunshine || {};
+    const suPill = $('#tx-st-sunshine');
+    if (suPill) {
+      suPill.textContent = su.running ? '● Ativo' : (su.installed ? '● Instalado' : '○ Não instalado');
+      suPill.className = `tx-status-pill ${su.running ? 'on' : (su.installed ? 'ready' : '')}`;
+    }
+    $('#btn-sunshine-install')?.classList.toggle('hidden', !!su.installed);
+    $('#btn-sunshine-start')?.classList.toggle('hidden', !su.installed || !!su.running);
+    $('#btn-sunshine-autoconfig')?.classList.toggle('hidden', !su.installed);
+    $('#btn-sunshine-pin')?.classList.toggle('hidden', !su.installed);
+  }
+
+  function applyBroadcastMode(mode) {
+    const m = mode === 'obs' ? 'obs' : 'console';
+    $$('#bc-mode-picker button').forEach((b) => b.classList.toggle('active', b.dataset.bcMode === m));
+    $('#bc-console-panel')?.classList.toggle('hidden', m !== 'console');
+    $('#bc-obs-panel')?.classList.toggle('hidden', m !== 'obs');
+  }
+
+  function applyBroadcastPlatform(plat) {
+    const p = plat || 'twitch';
+    $$('#bc-platforms .bc-plat-btn').forEach((b) => b.classList.toggle('active', b.dataset.bcPlat === p));
+    const showCustom = p === 'custom' || p === 'kick';
+    const wrap = $('#bc-custom-server-wrap');
+    if (wrap) wrap.style.display = showCustom ? '' : 'none';
+  }
+
+  function renderBroadcastStats(stats) {
+    if (!stats) return;
+    const isLive = !!stats.isLive;
+    $('#bc-live-dot')?.classList.toggle('on', isLive);
+    if ($('#bc-status-txt')) $('#bc-status-txt').textContent = stats.statusText || (isLive ? 'AO VIVO' : 'Pronto para transmitir');
+    const timeStr = formatLiveTimer(stats.elapsedSeconds);
+    if ($('#bc-stats-meta')) {
+      $('#bc-stats-meta').textContent = isLive
+        ? `${timeStr} · ${stats.fps || '--'} FPS · ${stats.bitrateKbps || '--'} kbps`
+        : '00:00 · -- FPS · -- kbps';
+    }
+    $('#btn-bc-start')?.classList.toggle('hidden', isLive && stats.mode === 'console');
+    $('#btn-bc-stop')?.classList.toggle('hidden', !(isLive && stats.mode === 'console'));
+
+    // Top header LIVE badge
+    const pill = $('#live-pill');
+    if (pill) {
+      pill.classList.toggle('hidden', !isLive);
+      const txt = $('#live-pill-txt');
+      if (txt) txt.textContent = isLive ? `AO VIVO · ${timeStr}` : 'AO VIVO';
+    }
+  }
+
+  function renderObsState(obs) {
+    if (!obs) return;
+    const pill = $('#bc-obs-status');
+    if (pill) {
+      pill.textContent = obs.connected
+        ? (obs.streaming ? '● AO VIVO (OBS)' : '● Conectado')
+        : (obs.running ? '● OBS Aberto' : (obs.installed ? '● Instalado' : '○ Não instalado'));
+      pill.className = `tx-status-pill ${obs.connected ? 'on' : (obs.installed ? 'ready' : '')}`;
+    }
+    $('#btn-obs-install')?.classList.toggle('hidden', !!obs.installed);
+    $('#btn-obs-launch')?.classList.toggle('hidden', !obs.installed);
+    $('#btn-obs-connect')?.classList.toggle('hidden', !!obs.connected);
+    $('#btn-obs-disconnect')?.classList.toggle('hidden', !obs.connected);
+    $('#bc-obs-controls')?.classList.toggle('hidden', !obs.connected);
+
+    const sBtn = $('#btn-obs-toggle-stream');
+    if (sBtn) sBtn.textContent = obs.streaming ? '■ Parar Live no OBS' : '🔴 Iniciar Live no OBS';
+    const rBtn = $('#btn-obs-toggle-rec');
+    if (rBtn) rBtn.textContent = obs.recording ? '⏹ Parar Gravação' : '⏺ Iniciar Gravação';
+
+    const scenesEl = $('#obs-scenes-list');
+    if (scenesEl) {
+      const scenes = obs.scenes || [];
+      scenesEl.innerHTML = scenes.length
+        ? scenes.map((sc) => `<button class="pill ${sc === obs.currentScene ? 'active' : ''}" data-obs-scene="${escapeHtml(sc)}">🎬 ${escapeHtml(sc)}</button>`).join('')
+        : '<span class="meta-chip">Nenhuma cena encontrada no OBS</span>';
+      scenesEl.querySelectorAll('[data-obs-scene]').forEach((b) => b.addEventListener('click', async () => {
+        const r = await invoke('broadcast:obs-action', { action: 'switch-scene', target: b.dataset.obsScene });
+        if (r?.obs) renderObsState(r.obs);
+        SFX.move();
+      }));
+    }
+
+    const audioEl = $('#obs-audio-list');
+    if (audioEl) {
+      const inputs = obs.audioInputs || [];
+      audioEl.innerHTML = inputs.length
+        ? inputs.map((inp) => `<button class="pill" data-obs-mute="${escapeHtml(inp)}">🎙 ${escapeHtml(inp)}</button>`).join('')
+        : '<span class="meta-chip">Sem entradas WASAPI detectadas</span>';
+      audioEl.querySelectorAll('[data-obs-mute]').forEach((b) => b.addEventListener('click', async () => {
+        const r = await invoke('broadcast:obs-action', { action: 'toggle-mute', target: b.dataset.obsMute });
+        if (r?.ok) showToast('OBS Áudio', `Mute alternado em: ${b.dataset.obsMute}`);
+        SFX.move();
+      }));
+    }
+  }
+
+  function renderBroadcastOverview(ov) {
+    if (!ov) return;
+    txState.broadcastOv = ov;
+    const cfg = ov.config || {};
+    applyBroadcastMode(cfg.mode || 'console');
+    applyBroadcastPlatform(cfg.platform || 'twitch');
+
+    if ($('#bc-server-url')) $('#bc-server-url').value = cfg.customServerUrl || '';
+    if ($('#bc-stream-key')) $('#bc-stream-key').value = cfg.streamKey || '';
+    if ($('#bc-res')) $('#bc-res').value = cfg.resolution || '1920x1080';
+    if ($('#bc-fps')) $('#bc-fps').value = String(cfg.fps || 60);
+    if ($('#bc-bitrate')) $('#bc-bitrate').value = String(cfg.bitrateKbps || 6000);
+    if ($('#bc-encoder')) $('#bc-encoder').value = cfg.encoder || 'auto';
+    if ($('#obs-host')) $('#obs-host').value = cfg.obsHost || '127.0.0.1';
+    if ($('#obs-port')) $('#obs-port').value = String(cfg.obsPort || 4455);
+    if ($('#obs-pass')) $('#obs-pass').value = cfg.obsPassword || '';
+
+    const vBtn = $('#bc-vertical-toggle');
+    if (vBtn) {
+      vBtn.classList.toggle('on', !!cfg.verticalMode);
+      vBtn.textContent = cfg.verticalMode ? '📱 Vertical 9:16 (Instagram / Shorts)' : '🖥 Horizontal 16:9';
+    }
+
+    const audSel = $('#bc-audio');
+    if (audSel) {
+      const devs = ov.audioDevices || [];
+      audSel.innerHTML = `<option value="">Sem microfone (Áudio silencioso)</option>` +
+        devs.map((d) => `<option value="${escapeHtml(d)}" ${d === cfg.audioDevice ? 'selected' : ''}>🎙 ${escapeHtml(d)}</option>`).join('');
+    }
+
+    const ffPill = $('#bc-ffmpeg-status');
+    if (ffPill) {
+      ffPill.textContent = ov.ffmpegInstalled ? '● FFmpeg Pronto' : '○ FFmpeg Não Instalado';
+      ffPill.className = `tx-status-pill ${ov.ffmpegInstalled ? 'on' : ''}`;
+    }
+    $('#bc-ffmpeg-install-box')?.classList.toggle('hidden', !!ov.ffmpegInstalled);
+
+    renderBroadcastStats(ov.stats);
+    renderObsState(ov.obs);
+  }
+
+  function readBroadcastFormConfig() {
+    const activeMode = $('#bc-mode-picker button.active')?.dataset.bcMode || 'console';
+    const activePlat = $('#bc-platforms .bc-plat-btn.active')?.dataset.bcPlat || 'twitch';
+    return {
+      mode: activeMode,
+      platform: activePlat,
+      customServerUrl: ($('#bc-server-url')?.value || '').trim(),
+      streamKey: ($('#bc-stream-key')?.value || '').trim(),
+      resolution: $('#bc-res')?.value || '1920x1080',
+      fps: Number($('#bc-fps')?.value || 60),
+      bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
+      encoder: $('#bc-encoder')?.value || 'auto',
+      verticalMode: !!$('#bc-vertical-toggle')?.classList.contains('on'),
+      audioDevice: $('#bc-audio')?.value || '',
+      obsHost: ($('#obs-host')?.value || '127.0.0.1').trim(),
+      obsPort: Number($('#obs-port')?.value || 4455),
+      obsPassword: $('#obs-pass')?.value || ''
+    };
+  }
+
+  async function loadTransmitirView() {
+    const [rSt, bOv] = await Promise.all([
+      invoke('remote:status'),
+      invoke('broadcast:overview')
+    ]);
+    if (rSt?.status) renderRemoteStatus(rSt.status);
+    if (bOv?.diag && !rSt?.status?.lastDiag) renderTxDiag(bOv.diag);
+    if (bOv?.overview) renderBroadcastOverview(bOv.overview);
+  }
+
+  function requestThirdPartyConsent(appKey) {
+    const meta = THIRD_PARTY_META[appKey];
+    if (!meta) return;
+    txState.pendingConsent = appKey;
+    $('#consent-title').textContent = `📦 Instalar ${meta.name}`;
+    $('#consent-publisher').textContent = meta.publisher;
+    $('#consent-desc').textContent = meta.desc;
+    $('#consent-app-name').textContent = meta.name;
+    $('#consent-url').textContent = meta.url;
+    $('#thirdparty-consent-modal')?.classList.remove('hidden');
+    SFX.drawer();
+  }
+
+  function closeConsentModal() {
+    $('#thirdparty-consent-modal')?.classList.add('hidden');
+    txState.pendingConsent = null;
+  }
+
+  async function executeConsentedInstall() {
+    const appKey = txState.pendingConsent;
+    closeConsentModal();
+    if (!appKey) return;
+    const prog = $('#tx-install-progress');
+    prog?.classList.remove('hidden');
+    $('#tx-inst-msg').textContent = `Iniciando download oficial de ${appKey.toUpperCase()}...`;
+    $('#tx-inst-pct').textContent = '5%';
+    $('#tx-inst-fill').style.width = '5%';
+
+    let res;
+    if (appKey === 'ffmpeg') res = await invoke('broadcast:install-ffmpeg');
+    else if (appKey === 'obs') res = await invoke('broadcast:obs-install');
+    else res = await invoke('remote:install', { appId: appKey });
+
+    setTimeout(() => prog?.classList.add('hidden'), 1800);
+    if (res?.status) renderRemoteStatus(res.status);
+    if (res?.overview) renderBroadcastOverview(res.overview);
+    showToast(res?.ok ? 'Instalação Concluída' : 'Aviso na Instalação', res?.message || '');
+    if (res?.ok) SFX.confirm();
+  }
+
+  onEvent('stream:install-progress', (d) => {
+    if (!d) return;
+    const prog = $('#tx-install-progress');
+    prog?.classList.remove('hidden');
+    if ($('#tx-inst-msg')) $('#tx-inst-msg').textContent = d.message || 'Baixando...';
+    const pct = Math.max(0, Math.min(100, Number(d.pct) || 0));
+    if ($('#tx-inst-pct')) $('#tx-inst-pct').textContent = `${pct}%`;
+    if ($('#tx-inst-fill')) $('#tx-inst-fill').style.width = `${pct}%`;
+  });
+
+  onEvent('broadcast:stats', (s) => renderBroadcastStats(s));
+  onEvent('broadcast:obs-state', (o) => renderObsState(o));
+
+  // Wire UI Buttons
+  $('#bios-splash').addEventListener('click', hideBios);
+  $('#btn-central').addEventListener('click', () => toggleCentral());
+  $('#btn-central-close').addEventListener('click', () => toggleCentral(false));
+  $('#central-backdrop').addEventListener('click', (e) => { if (e.target.id === 'central-backdrop') toggleCentral(false); });
+  $('#running-pill').addEventListener('click', () => toggleCentral(true));
+
+  $$('#nav-tabs .pnav-item').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  $('#btn-dock-central')?.addEventListener('click', () => toggleCentral());
+  $('#btn-youtube-tv')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#tv-menu-popover');
+    if (!pop) return;
+    const isHidden = pop.classList.contains('hidden');
+    if (!isHidden) { pop.classList.add('hidden'); return; }
+    const rect = e.currentTarget.getBoundingClientRect();
+    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 290, rect.right - 270))}px`;
+    pop.style.top = `${rect.bottom + 8}px`;
+    pop.classList.remove('hidden');
+    SFX.move();
+  });
+  window.addEventListener('click', (e) => {
+    if (!e.target.closest('#tv-menu-popover') && !e.target.closest('#btn-youtube-tv'))
+      $('#tv-menu-popover')?.classList.add('hidden');
+  });
+  $('#tv-opt-yt-pip')?.addEventListener('click', () => {
+    $('#tv-menu-popover')?.classList.add('hidden');
+    SFX.confirm();
+    invoke('media:youtube-pip', {});
+    showToast('YouTube Miniplayer (PIP) 🪟', 'Arraste pela barra superior ou redimensione pelas bordas!');
+  });
+  $('#tv-opt-yt-tv')?.addEventListener('click', () => {
+    $('#tv-menu-popover')?.classList.add('hidden');
+    SFX.confirm();
+    invoke('media:youtube-tv');
+  });
+  $('#tv-opt-streamings')?.addEventListener('click', () => {
+    $('#tv-menu-popover')?.classList.add('hidden');
+    mmState.subTab = 'streamings';
+    $$('#mm-subtabs .mm-tab').forEach((x) => x.classList.toggle('active', x.dataset.mmTab === 'streamings'));
+    switchTab('multimidia');
+  });
+  $('#tv-opt-mm')?.addEventListener('click', () => {
+    $('#tv-menu-popover')?.classList.add('hidden');
+    switchTab('multimidia');
+  });
+  $('#btn-quick-search')?.addEventListener('click', () => { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); });
+  $('#btn-open-settings')?.addEventListener('click', () => switchTab('sistema'));
+  $('#btn-profile-avatar')?.addEventListener('click', openProfileModal);
+  $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
+  $('#btn-emu-refresh')?.addEventListener('click', async () => {
+    const res = await invoke('emu:list');
+    if (res && res.ok && res.emulators) { state.emulators = res.emulators; renderConsolesView(); showToast('Emuladores verificados', ''); }
+  });
+
+  // Sub-navigation under Jogos
+  $$('#subnav-bar .subnav-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sub = btn.dataset.sub;
+      if (sub === 'welcome') { state.homeZone = 'dock'; setDockFocus(0, true); }
+      else if (sub === 'add') addCustomGame();
+      else if (sub === 'scan') openScanModal(false, false);
+      else if (sub === 'refresh') refreshLibrary();
+      else if (sub === 'installed' || sub === 'cloud' || sub === 'favs') {
+        state.libFilter = sub === 'cloud' ? 'not-installed' : sub;
+        $$('#filter-pills .pill').forEach((p) => p.classList.toggle('active', p.dataset.filter === state.libFilter));
+        switchTab('biblioteca');
+      }
+    });
+  });
+
+  // Welcome Hub Widget clicks
+  $('#widget-trophies')?.addEventListener('click', () => switchTab('trofeus'));
+  $('#widget-storage')?.addEventListener('click', () => switchTab('sistema'));
+  $('#widget-featured')?.addEventListener('click', () => switchTab('recomps'));
+  $$('#widget-discover .d-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const d = btn.dataset.discover;
+      if (d === 'scan') openScanModal(false, false);
+      else if (d === 'recomps') switchTab('recomps');
+      else if (d === 'stores') switchTab('lojas');
+      else if (d === 'profiles') openProfileModal();
+      else if (d === 'trophies') switchTab('trofeus');
+    });
+  });
+
+  // Trophies Sync Button
+  $('#btn-trophies-sync')?.addEventListener('click', syncTrophies);
+
+  // Profile Modal Events
+  $('#btn-profile-close')?.addEventListener('click', closeProfileModal);
+  $('#profile-modal')?.addEventListener('click', (e) => { if (e.target.id === 'profile-modal') closeProfileModal(); });
+  $('#btn-create-profile')?.addEventListener('click', createProfile);
+  $('#new-profile-name')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') createProfile(); });
+  $$('#new-profile-icons .mini-opt').forEach((b) => b.addEventListener('click', () => {
+    state.newProfileIcon = b.dataset.icon;
+    $$('#new-profile-icons .mini-opt').forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  $$('#new-profile-colors .color-opt').forEach((b) => b.addEventListener('click', () => {
+    state.newProfileColor = b.dataset.color;
+    $$('#new-profile-colors .color-opt').forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  $('#toggle-ask-profile')?.addEventListener('click', async () => {
+    const next = !state.askProfileOnStartup;
+    const res = await invoke('profile:ask-startup', { enabled: next });
+    if (res && res.ok) {
+      state.askProfileOnStartup = !!res.askProfileOnStartup;
+      applyPrefs();
+    }
+  });
+  $('#q-profiles')?.addEventListener('click', () => { toggleCentral(false); openProfileModal(); });
+
+  $('#btn-play').addEventListener('click', () => launchGame(state.selectedGame));
+  $('#btn-fav').addEventListener('click', () => toggleFavorite(state.selectedGame));
+  $('#btn-covers').addEventListener('click', () => openCoversModal(state.selectedGame));
+  $('#btn-folder').addEventListener('click', () => state.selectedGame && invoke('game:open-folder', { id: state.selectedGame.id }));
+  $('#btn-remove').addEventListener('click', () => removeCustomGame(state.selectedGame));
+
+  // Recomps Events
+  function openRecompsWithSort(sort) {
+    state.recompSort = sort;
+    $$('#recomp-sort-pills button').forEach((b) => b.classList.toggle('active', b.dataset.rsort === sort));
+    switchTab('recomps');
+    loadRecompCatalog(false);
+  }
+  let recompTimer = null;
+  $('#recomp-search').addEventListener('input', (e) => {
+    state.recompSearch = e.target.value;
+    clearTimeout(recompTimer);
+    recompTimer = setTimeout(() => loadRecompCatalog(false), 200);
+  });
+  $$('#recomp-sort-pills button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.recompSort = btn.dataset.rsort;
+      $$('#recomp-sort-pills button').forEach((x) => x.classList.toggle('active', x === btn));
+      SFX.move();
+      loadRecompCatalog(false);
+    });
+  });
+  $('#btn-lib-recomp-new')?.addEventListener('click', () => openRecompsWithSort('new'));
+  $('#btn-lib-recomp-top')?.addEventListener('click', () => openRecompsWithSort('top-rated'));
+  $('#btn-lib-recomp-all')?.addEventListener('click', () => openRecompsWithSort('popular'));
+  $('#btn-recomp-add-local')?.addEventListener('click', addCustomGame);
+  $('#btn-recomp-refresh').addEventListener('click', () => loadRecompCatalog(true));
+  $('#btn-recomp-site').addEventListener('click', () => invoke('shell:open-url', { url: 'https://recomplauncher.com/' }));
+  $('#btn-recomp-gh').addEventListener('click', () => invoke('recomp:open-releases', {}));
+
+  // Library quick insert buttons for Emulators & Recomps (directed to their respective areas)
+  $('#btn-lib-insert-emu')?.addEventListener('click', () => {
+    switchTab('consoles');
+    showToast('Área de Emuladores 🕹', 'Clique em "📂 ＋ ROMs" ou "⚙ ＋ Emulador" no console desejado.');
+  });
+  $('#btn-lib-insert-recomp')?.addEventListener('click', () => {
+    switchTab('recomps');
+    showToast('Área de Recomps ⚡', 'Baixe do catálogo RecompLauncher ou clique em "＋ Inserir Recomp Local (.exe)".');
+  });
+  $('#btn-lib-add-exe')?.addEventListener('click', addCustomGame);
+
+  // Stores Sub-tabs, Live Deals & Comparison Modal Listeners
+  $$('#stores-subtabs .pill').forEach((p) => p.addEventListener('click', () => {
+    SFX.move();
+    applyStoresSubTab(p.dataset.storesTab);
+  }));
+  let dealsSearchTimer = null;
+  $('#deals-search')?.addEventListener('input', (e) => {
+    state.dealsSearch = e.target.value;
+    clearTimeout(dealsSearchTimer);
+    dealsSearchTimer = setTimeout(() => loadStoreDeals(), 320);
+  });
+  $$('#deals-store-pills .pill').forEach((p) => p.addEventListener('click', () => {
+    state.dealsStore = p.dataset.dstore;
+    $$('#deals-store-pills .pill').forEach((x) => x.classList.toggle('active', x === p));
+    SFX.move();
+    loadStoreDeals();
+  }));
+  $$('#deals-sort-pills button').forEach((b) => b.addEventListener('click', () => {
+    state.dealsSort = b.dataset.dsort;
+    $$('#deals-sort-pills button').forEach((x) => x.classList.toggle('active', x === b));
+    SFX.move();
+    loadStoreDeals();
+  }));
+  $('#btn-deal-close')?.addEventListener('click', () => $('#deal-modal')?.classList.add('hidden'));
+  $('#deal-modal')?.addEventListener('click', (e) => { if (e.target.id === 'deal-modal') $('#deal-modal').classList.add('hidden'); });
+  $('#btn-deal-buy-best')?.addEventListener('click', () => {
+    $('#deal-modal')?.classList.add('hidden');
+    SFX.confirm();
+    invoke('store:open-browser', { store: state.currentDealBestTab || 'steam', url: state.currentDealBestUrl || '' });
+  });
+  $('#btn-open-ggdeals-app')?.addEventListener('click', () => {
+    SFX.confirm();
+    invoke('store:open-browser', { store: 'ggdeals', url: 'https://gg.deals/br/deals/pc/' });
+    showToast('GG.deals Brasil 🏆', 'Abrindo melhores promoções PC em R$ dentro do LumeStation...');
+  });
+  $('#btn-refresh-br-deals')?.addEventListener('click', () => {
+    SFX.move();
+    loadBrazilFeaturedDeals(true);
+  });
+
+  // Stores Scan & Store Library Filter Buttons
+  $('#btn-stores-open-browser')?.addEventListener('click', () => {
+    SFX.confirm();
+    const st = state.selectedStorePanel && state.selectedStorePanel !== 'all' && state.selectedStorePanel !== 'custom' && state.selectedStorePanel !== 'recomp'
+      ? state.selectedStorePanel : 'steam';
+    invoke('store:open-browser', { store: st });
+    showToast('Lojas Integradas 🛒', 'Navegue, resgate jogos grátis e compre direto pelo launcher!');
+  });
+  $('#btn-stores-scan-auto').addEventListener('click', () => openScanModal(true, false));
+  $('#btn-stores-scan-folder').addEventListener('click', () => openScanModal(false, true));
+  $('#store-lib-search')?.addEventListener('input', (e) => {
+    state.storeLibSearch = e.target.value;
+    renderStoreLibraryGrid();
+  });
+  $$('#store-lib-status-pills .pill').forEach((p) => p.addEventListener('click', () => {
+    state.storeLibFilter = p.dataset.stFilter;
+    $$('#store-lib-status-pills .pill').forEach((x) => x.classList.toggle('active', x === p));
+    renderStoreLibraryGrid();
+  }));
+
+  // PC Scan Modal Events
+  $('#btn-scan-close').addEventListener('click', closeScanModal);
+  $('#btn-scan-cancel').addEventListener('click', closeScanModal);
+  $('#scan-modal').addEventListener('click', (e) => { if (e.target.id === 'scan-modal') closeScanModal(); });
+  $('#btn-scan-auto').addEventListener('click', () => runPcScan(false));
+  $('#btn-scan-pick').addEventListener('click', () => runPcScan(true));
+  $('#btn-scan-select-all').addEventListener('click', () => {
+    if (state.scanSelected.size === state.scanCandidates.length) state.scanSelected.clear();
+    else state.scanCandidates.forEach((c) => state.scanSelected.add(c.exePath));
+    renderScanResults();
+  });
+  $('#btn-scan-import').addEventListener('click', importScannedGames);
+
+  // SteamGridDB Covers Modal & Settings Events
+  $('#btn-covers-close').addEventListener('click', closeCoversModal);
+  $('#covers-modal').addEventListener('click', (e) => { if (e.target.id === 'covers-modal') closeCoversModal(); });
+  $('#btn-covers-search').addEventListener('click', searchCovers);
+  $('#covers-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchCovers(); });
+  $('#btn-covers-save-key').addEventListener('click', () => saveSteamGridDbKey($('#covers-api-key').value));
+  $('#btn-covers-get-key').addEventListener('click', () => invoke('shell:open-url', { url: 'https://www.steamgriddb.com/preferences/api' }));
+  $('#btn-covers-local').addEventListener('click', pickLocalCover);
+  $$('#covers-kind-picker button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.coversKind = btn.dataset.kind;
+      $$('#covers-kind-picker button').forEach((x) => x.classList.toggle('active', x === btn));
+      if (state.coversSelectedProvider) loadCoverAssets(state.coversSelectedProvider);
+    });
+  });
+  $('#mp-prev')?.addEventListener('click', () => triggerMediaHotkey('prev'));
+  $('#mp-playpause')?.addEventListener('click', () => triggerMediaHotkey('playpause'));
+  $('#mp-next')?.addEventListener('click', () => triggerMediaHotkey('next'));
+  $('#mp-min-btn')?.addEventListener('click', toggleMusicPlayerMinimized);
+  $('#mp-art')?.addEventListener('click', () => {
+    if ($('#lume-music-player')?.classList.contains('minimized')) toggleMusicPlayerMinimized();
+    else triggerMediaHotkey('playpause');
+  });
+  $('#mp-source-pill')?.addEventListener('click', async () => {
+    SFX.move();
+    const res = await invoke('media:cycle-session');
+    if (res?.media) renderMusicPlayer(res.media);
+  });
+  $('#mp-open-spotify')?.addEventListener('click', () => { SFX.confirm(); invoke('media:open-app', { app: 'spotify' }); });
+  $('#mp-open-ytm')?.addEventListener('click', () => { SFX.confirm(); invoke('media:open-app', { app: 'ytmusic' }); });
+
+  // Music Player Seek Bar & Real Windows Volume Controls
+  const seekSlider = $('#mp-seek');
+  seekSlider?.addEventListener('mousedown', () => { mpTimeline.seeking = true; });
+  seekSlider?.addEventListener('input', () => {
+    mpTimeline.seeking = true;
+    mpTimeline.pos = Number(seekSlider.value || 0);
+    if ($('#mp-time-cur')) $('#mp-time-cur').textContent = fmtMediaSec(mpTimeline.pos);
+  });
+  seekSlider?.addEventListener('change', async () => {
+    const target = Number(seekSlider.value || 0);
+    mpTimeline.pos = target;
+    mpTimeline.seeking = false;
+    await invoke('media:seek', { position: target });
+  });
+
+  const volSlider = $('#mp-volume');
+  let volTimer = null;
+  volSlider?.addEventListener('input', () => {
+    mpTimeline.volDragging = true;
+    const pct = Number(volSlider.value || 0);
+    if ($('#mp-vol-pct')) $('#mp-vol-pct').textContent = `${pct}%`;
+    if ($('#mp-mute-btn')) $('#mp-mute-btn').textContent = pct === 0 ? '🔇' : (pct < 45 ? '🔉' : '🔊');
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => invoke('media:volume', { percent: pct }), 40);
+  });
+  volSlider?.addEventListener('change', () => {
+    mpTimeline.volDragging = false;
+    invoke('media:volume', { percent: Number(volSlider.value || 0) });
+  });
+  $('#mp-mute-btn')?.addEventListener('click', () => triggerMediaHotkey('mute'));
+
+  // Multimídia & IPTV Event Listeners
+  $$('#mm-subtabs .mm-tab').forEach((b) => b.addEventListener('click', () => {
+    mmState.subTab = b.dataset.mmTab;
+    mmState.category = 'all';
+    $$('#mm-subtabs .mm-tab').forEach((x) => x.classList.toggle('active', x === b));
+    SFX.move();
+    renderMultimediaView();
+  }));
+  let mmSearchTimer = null;
+  $('#mm-search')?.addEventListener('input', (e) => {
+    mmState.search = e.target.value;
+    clearTimeout(mmSearchTimer);
+    mmSearchTimer = setTimeout(() => renderMultimediaView(), 220);
+  });
+  $('#mm-source-select')?.addEventListener('change', async (e) => {
+    if (!e.target.value) return;
+    showToast('IPTV', 'Carregando lista selecionada...');
+    const r = await invoke('iptv:load', { sourceId: e.target.value });
+    if (r?.overview) mmState.overview = r.overview;
+    renderMultimediaView();
+    if (r?.message) showToast('IPTV', r.message);
+  });
+  $('#btn-mm-sources')?.addEventListener('click', openIptvConfigModal);
+  $('#btn-mm-empty-add')?.addEventListener('click', openIptvConfigModal);
+  $('#btn-mm-empty-streamings')?.addEventListener('click', () => {
+    mmState.subTab = 'streamings';
+    $$('#mm-subtabs .mm-tab').forEach((x) => x.classList.toggle('active', x.dataset.mmTab === 'streamings'));
+    renderMultimediaView();
+  });
+  $('#btn-stream-add-toggle')?.addEventListener('click', () => $('#stream-add-form')?.classList.toggle('hidden'));
+  $('#btn-stream-cancel')?.addEventListener('click', () => $('#stream-add-form')?.classList.add('hidden'));
+  $('#btn-stream-save')?.addEventListener('click', () => {
+    const name = ($('#stream-new-name')?.value || '').trim();
+    let url = ($('#stream-new-url')?.value || '').trim();
+    if (!name || !url) { showToast('Streaming', 'Preencha o nome e a URL do site.'); return; }
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    const list = loadStreamingServices();
+    list.push({
+      id: `custom_${Date.now()}`,
+      name,
+      badge: name.slice(0, 2).toUpperCase(),
+      rgb: '56, 189, 248',
+      url,
+      pinned: true,
+      custom: true,
+      desc: url.replace(/^https?:\/\//i, '')
+    });
+    saveStreamingServices(list);
+    $('#stream-new-name').value = '';
+    $('#stream-new-url').value = '';
+    $('#stream-add-form')?.classList.add('hidden');
+    SFX.confirm();
+    showToast('Streaming adicionado! 🍿', `${name} fixado no menu TV e pronto para PIP sem bordas.`);
+    renderStreamingsView();
+  });
+  $('#btn-mm-yt-pip')?.addEventListener('click', () => { SFX.confirm(); invoke('media:youtube-pip', {}); });
+  $('#btn-mm-empty-ytpip')?.addEventListener('click', () => { SFX.confirm(); invoke('media:youtube-pip', {}); });
+  $('#btn-mm-empty-yttv')?.addEventListener('click', () => { SFX.confirm(); invoke('media:youtube-tv'); });
+
+  $('#btn-iptv-cfg-close')?.addEventListener('click', () => $('#iptv-config-modal')?.classList.add('hidden'));
+  $('#iptv-config-modal')?.addEventListener('click', (e) => { if (e.target.id === 'iptv-config-modal') $('#iptv-config-modal').classList.add('hidden'); });
+  $$('#iptv-type-picker button').forEach((b) => b.addEventListener('click', () => {
+    mmState.iptvFormType = b.dataset.itype;
+    $$('#iptv-type-picker button').forEach((x) => x.classList.toggle('active', x === b));
+    const isM3u = mmState.iptvFormType === 'm3u';
+    $('#iptv-xtream-fields')?.classList.toggle('hidden', isM3u);
+    $('#iptv-m3u-actions')?.classList.toggle('hidden', !isM3u);
+    $('#iptv-server').placeholder = isM3u
+      ? 'URL da lista M3U/M3U8 (https://.../lista.m3u8) ou caminho do arquivo local'
+      : 'Endereço / DNS (ex: http://servidor.com:8080)';
+  }));
+  $('#btn-iptv-pick-file')?.addEventListener('click', async () => {
+    const r = await invoke('iptv:pick-m3u');
+    if (r?.ok && r.path) {
+      $('#iptv-server').value = r.path;
+      if (!$('#iptv-name').value) $('#iptv-name').value = r.name || 'Lista M3U8 Local';
+    }
+  });
+  $('#btn-iptv-save')?.addEventListener('click', async () => {
+    const st = $('#iptv-form-status');
+    st.textContent = 'Conectando ao servidor e carregando canais/filmes/séries...';
+    const res = await invoke('iptv:add-source', {
+      name: $('#iptv-name').value,
+      type: mmState.iptvFormType,
+      serverUrl: $('#iptv-server').value,
+      username: $('#iptv-user').value,
+      password: $('#iptv-pass').value
+    });
+    st.textContent = res?.message || '';
+    if (res?.overview) mmState.overview = res.overview;
+    renderIptvSourcesList();
+    renderMultimediaView();
+    if (res?.ok) {
+      SFX.confirm();
+      showToast('IPTV Conectado! 📡', res.message);
+      $('#iptv-name').value = '';
+      $('#iptv-server').value = '';
+      $('#iptv-user').value = '';
+      $('#iptv-pass').value = '';
+      $('#iptv-config-modal')?.classList.add('hidden');
+    }
+  });
+
+  $('#btn-ser-close')?.addEventListener('click', () => $('#iptv-series-modal')?.classList.add('hidden'));
+  $('#iptv-series-modal')?.addEventListener('click', (e) => { if (e.target.id === 'iptv-series-modal') $('#iptv-series-modal').classList.add('hidden'); });
+  $('#btn-ip-close')?.addEventListener('click', closeIptvPlayer);
+  $('#btn-ip-mode')?.addEventListener('click', () => {
+    const cur = mmState.currentStream;
+    if (!cur) return;
+    const nextMode = mmState.currentMode === 'hls' ? 'ts' : 'hls';
+    SFX.move();
+    showToast('Motor de Vídeo', nextMode === 'ts' ? 'Alternando para MPEG-TS...' : 'Alternando para HLS (.m3u8)...');
+    openIptvPlayer(cur, 0, nextMode);
+  });
+  $('#btn-ip-external')?.addEventListener('click', async () => {
+    const cur = mmState.currentStream;
+    if (!cur?.streamUrl) return;
+    SFX.confirm();
+    const r = await invoke('iptv:open-external', { url: cur.streamUrl });
+    if (r?.ok) showToast('Player Externo 🎬', `Abrindo no ${r.player || 'player do sistema'}...`);
+    else showToast('Erro', r?.error || 'Não foi possível abrir o player externo.');
+  });
+  $('#ip-vol')?.addEventListener('input', (e) => {
+    const vid = $('#iptv-video');
+    if (vid) vid.volume = Math.max(0, Math.min(1, Number(e.target.value || 0) / 100));
+  });
+  $('#btn-ip-to-pip')?.addEventListener('click', () => {
+    const cur = mmState.currentStream;
+    const vid = $('#iptv-video');
+    const pos = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    closeIptvPlayer();
+    if (!cur) return;
+    SFX.confirm();
+    invoke('pip:open-stream', {
+      id: cur.id, title: cur.title, kind: cur.kind, poster: cur.posterUrl || cur.backdropUrl || '', url: cur.streamUrl, pos
+    });
+    showToast('Transferido para PIP 🪟', 'Arraste pela barra superior ou redimensione pelas bordas!');
+  });
+
+  $('#btn-sys-sgdb-link').addEventListener('click', () => invoke('shell:open-url', { url: 'https://www.steamgriddb.com/preferences/api' }));
+  $('#btn-sys-sgdb-save').addEventListener('click', () => saveSteamGridDbKey($('#sys-sgdb-key').value));
+  $('#btn-lib-auto-covers')?.addEventListener('click', runAutoCoversDownload);
+  $('#btn-stores-auto-covers')?.addEventListener('click', runAutoCoversDownload);
+  $('#btn-sys-auto-covers')?.addEventListener('click', runAutoCoversDownload);
+  $('#btn-auto-covers-cancel')?.addEventListener('click', cancelAutoCoversDownload);
+
+  // Context Menu Listeners
+  window.addEventListener('click', (e) => {
+    if (!e.target.closest('#game-context-menu')) closeContextMenu();
+  });
+  window.addEventListener('scroll', closeContextMenu, true);
+  $$('#game-context-menu .ctx-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const g = state.ctxGame;
+      const act = btn.dataset.ctx;
+      closeContextMenu();
+      if (!g) return;
+      if (act === 'primary') launchGame(g);
+      else if (act === 'details') openDetailsModal(g);
+      else if (act === 'inspect3d') openShelf3DInspect(g, true);
+      else if (act === 'cover-grid') openCoversModal(g, 'grid');
+      else if (act === 'cover-hero') openCoversModal(g, 'hero');
+      else if (act === 'cover-local-grid' || act === 'cover-local-hero') {
+        state.coversGame = g;
+        state.coversKind = act === 'cover-local-hero' ? 'hero' : 'grid';
+        pickLocalCover();
+      }
+      else if (act === 'rename') openRenameGameModal(g);
+      else if (act === 'folder') {
+        invoke('game:open-folder', { id: g.id }).then((r) => {
+          if (!r?.ok) showToast('Pasta não encontrada', 'Não foi possível localizar a pasta de instalação.');
+        });
+      }
+      else if (act === 'fav') toggleFavorite(g);
+      else if (act === 'remove') removeCustomGame(g);
+    });
+  });
+
+  // 3D Physical Case Inspector Listeners
+  $('#s3d-btn-close')?.addEventListener('click', () => { closeShelf3DInspect(); SFX.back(); });
+  $('#s3d-btn-toggle-open')?.addEventListener('click', toggleShelf3DOpen);
+  $('#s3d-btn-flip')?.addEventListener('click', toggleShelf3DFlip);
+  $('#s3d-disc')?.addEventListener('click', () => launchWithDiscAnim(state.inspect3DGame));
+  $('#s3d-disc-play')?.addEventListener('click', () => launchWithDiscAnim(state.inspect3DGame));
+  $('#s3d-man-covers')?.addEventListener('click', () => { const g = state.inspect3DGame; closeShelf3DInspect(); if (g) openCoversModal(g, 'grid'); });
+  $('#s3d-man-folder')?.addEventListener('click', () => { const g = state.inspect3DGame; if (g) invoke('game:open-folder', { id: g.id }); });
+  $('#s3d-man-fav')?.addEventListener('click', () => { const g = state.inspect3DGame; if (g) { toggleFavorite(g); openShelf3DInspect(g, state.inspect3DOpened); } });
+  $('#s3d-inspect-modal')?.addEventListener('click', (e) => { if (e.target.id === 's3d-inspect-modal' || e.target.id === 's3d-inspect-arena') { closeShelf3DInspect(); SFX.back(); } });
+
+  // Details Modal Listeners
+  $('#btn-details-close')?.addEventListener('click', closeDetailsModal);
+  $('#det-btn-play')?.addEventListener('click', () => { const g = state.detailsGame; if (g) launchGame(g); });
+  $('#det-btn-trophies')?.addEventListener('click', () => {
+    const g = state.detailsGame;
+    closeDetailsModal();
+    if (g) state.selectedTrophyGameId = g.id;
+    switchTab('trofeus');
+  });
+  $('#det-btn-covers')?.addEventListener('click', () => { const g = state.detailsGame; closeDetailsModal(); if (g) openCoversModal(g, 'grid'); });
+  $('#det-btn-hero')?.addEventListener('click', () => { const g = state.detailsGame; closeDetailsModal(); if (g) openCoversModal(g, 'hero'); });
+  $('#det-btn-rename')?.addEventListener('click', () => { const g = state.detailsGame; if (g) openRenameGameModal(g); });
+  $('#det-btn-folder')?.addEventListener('click', () => { const g = state.detailsGame; if (g) invoke('game:open-folder', { id: g.id }); });
+  $('#det-btn-fav')?.addEventListener('click', () => { const g = state.detailsGame; if (g) { toggleFavorite(g); openDetailsModal(g); } });
+
+  // Rename Game Modal Listeners
+  $('#btn-rename-close')?.addEventListener('click', () => { closeRenameGameModal(); SFX.back(); });
+  $('#btn-rename-cancel')?.addEventListener('click', () => { closeRenameGameModal(); SFX.back(); });
+  $('#btn-rename-save')?.addEventListener('click', saveRenameGame);
+  $('#rename-game-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveRenameGame(); }
+  });
+  $('#rename-game-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'rename-game-modal') { closeRenameGameModal(); SFX.back(); }
+  });
+
+  $('#search-input').addEventListener('input', (e) => { state.searchQuery = e.target.value; renderLibrary(); });
+  $$('#filter-pills .pill').forEach((p) => p.addEventListener('click', () => {
+    state.libFilter = p.dataset.filter;
+    $$('#filter-pills .pill').forEach((x) => x.classList.toggle('active', x === p));
+    renderLibrary();
+  }));
+
+  // Settings Controls (Skins, Big Picture, FPS, Toasts, Perf Mode)
+  $$('#skin-picker button').forEach((b) => b.addEventListener('click', () => {
+    state.prefs.skin = b.dataset.skinOpt;
+    state.skinIndex = 0;
+    SFX.confirm();
+    savePrefs();
+    renderHome();
+    showToast('Skin aplicada', `Layout ativo: ${state.prefs.skin.toUpperCase()}`);
+  }));
+
+  $('#toggle-bigpicture')?.addEventListener('click', () => {
+    state.prefs.bigPicture = !state.prefs.bigPicture;
+    SFX.confirm();
+    savePrefs();
+  });
+
+  $('#toggle-fps-overlay')?.addEventListener('click', () => {
+    SFX.confirm();
+    applyFpsConfig({ enabled: !state.fps.enabled });
+  });
+
+  $$('#fps-style-picker button').forEach((b) => b.addEventListener('click', () => {
+    SFX.move();
+    applyFpsConfig({ style: b.dataset.fstyle });
+  }));
+
+  $$('#fps-corner-picker button').forEach((b) => b.addEventListener('click', () => {
+    SFX.move();
+    applyFpsConfig({ corner: b.dataset.fcorner });
+  }));
+
+  $('#btn-install-presentmon')?.addEventListener('click', installPresentMon);
+  $('#btn-test-toast')?.addEventListener('click', () => { SFX.confirm(); invoke('toast:test'); });
+  $('#toggle-native-toasts')?.addEventListener('click', () => {
+    state.prefs.nativeToastsEnabled = !(state.prefs.nativeToastsEnabled !== false);
+    savePrefs();
+  });
+  $('#toggle-auto-perf')?.addEventListener('click', () => {
+    state.prefs.autoPerformanceMode = !(state.prefs.autoPerformanceMode !== false);
+    savePrefs();
+  });
+
+  $$('#theme-picker button').forEach((b) => b.addEventListener('click', () => {
+    state.prefs.theme = b.dataset.themeOpt;
+    SFX.confirm();
+    savePrefs();
+  }));
+
+  $$('#cover-picker button').forEach((b) => b.addEventListener('click', () => {
+    state.prefs.coverStyle = b.dataset.coverOpt;
+    SFX.confirm();
+    savePrefs();
+  }));
+
+  $('#toggle-dynamic-glow').addEventListener('click', () => {
+    state.prefs.dynamicCoverGlow = !(state.prefs.dynamicCoverGlow !== false);
+    SFX.confirm();
+    savePrefs();
+  });
+  $('#toggle-sounds').addEventListener('click', () => { state.prefs.sounds = !state.prefs.sounds; savePrefs(); });
+  $('#toggle-bios').addEventListener('click', () => { state.prefs.bootBios = !state.prefs.bootBios; savePrefs(); });
+  $('#toggle-fullscreen').addEventListener('click', toggleFullscreen);
+  $('#toggle-clock').addEventListener('click', () => { state.prefs.clock24h = !state.prefs.clock24h; savePrefs(); });
+
+  // Central Media & Quick Tiles
+  $$('.media-bar [data-media]').forEach((b) => b.addEventListener('click', () => {
+    SFX.move();
+    invoke('media:cmd', { action: b.dataset.media });
+  }));
+  $('#q-youtube')?.addEventListener('click', () => { toggleCentral(false); SFX.confirm(); invoke('media:youtube-tv'); });
+  $('#q-gamemode')?.addEventListener('click', () => { toggleCentral(false); toggleGameMode(); });
+  $('#q-transmitir')?.addEventListener('click', () => { toggleCentral(false); switchTab('transmitir'); });
+  $('#live-pill')?.addEventListener('click', () => { switchTab('transmitir'); applyTxSubTab('live'); });
+
+  // Transmitir (Remote Play + Live Broadcast) Event Listeners
+  $$('#tx-subtabs .mm-tab').forEach((b) => b.addEventListener('click', () => {
+    applyTxSubTab(b.dataset.txTab);
+    SFX.move();
+  }));
+  $('#btn-tx-refresh')?.addEventListener('click', () => { SFX.move(); loadTransmitirView(); showToast('Transmitir', 'Status atualizado!'); });
+  $('#btn-tx-diagnose')?.addEventListener('click', async () => {
+    showToast('Calibrando Hardware & Rede', 'Medindo upload, latência e encoder da GPU...');
+    const r = await invoke('remote:diagnose');
+    if (r?.diag) renderTxDiag(r.diag);
+    if (r?.status) renderRemoteStatus(r.status);
+    SFX.confirm();
+    showToast('Diagnóstico concluído!', r?.diag?.summary || '');
+  });
+  $('#btn-tx-copy-ip')?.addEventListener('click', () => {
+    const ip = txState.remoteStatus?.lanIp || txState.diag?.lanIp || '';
+    if (ip && navigator.clipboard) {
+      navigator.clipboard.writeText(ip).catch(() => {});
+      showToast('IP Copiado!', `Cole ${ip} no app Moonlight da sua TV, Xbox, Switch ou Tablet.`);
+      SFX.confirm();
+    }
+  });
+
+  // Consent-gated third-party installers
+  $('#btn-apollo-install')?.addEventListener('click', () => requestThirdPartyConsent('apollo'));
+  $('#btn-sunshine-install')?.addEventListener('click', () => requestThirdPartyConsent('sunshine'));
+  $('#btn-parsec-install')?.addEventListener('click', () => requestThirdPartyConsent('parsec'));
+  $('#btn-bc-install-ffmpeg')?.addEventListener('click', () => requestThirdPartyConsent('ffmpeg'));
+  $('#btn-obs-install')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
+  $('#btn-consent-close')?.addEventListener('click', () => { closeConsentModal(); SFX.back(); });
+  $('#btn-consent-cancel')?.addEventListener('click', () => { closeConsentModal(); SFX.back(); });
+  $('#btn-consent-accept')?.addEventListener('click', executeConsentedInstall);
+  $('#thirdparty-consent-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'thirdparty-consent-modal') { closeConsentModal(); SFX.back(); }
+  });
+
+  // Remote Play Host actions
+  $('#btn-apollo-start')?.addEventListener('click', async () => {
+    const r = await invoke('remote:start-host', { hostId: 'apollo' });
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast('Apollo Host', r?.message || '');
+  });
+  $('#btn-apollo-stop')?.addEventListener('click', async () => {
+    const r = await invoke('remote:stop-host', { hostId: 'apollo' });
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast('Apollo Host', r?.message || '');
+  });
+  $('#btn-apollo-autoconfig')?.addEventListener('click', async () => {
+    showToast('Auto-Configurando Apollo', 'Aplicando encoder GPU, rede e cadastro no Moonlight...');
+    const r = await invoke('remote:auto-config', { hostId: 'apollo' });
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast(r?.ok ? 'Apollo Calibrado!' : 'Aviso', r?.message || '');
+  });
+  $('#btn-apollo-pin')?.addEventListener('click', () => invoke('remote:open-pin', { url: 'https://localhost:47990/pin' }));
+  $('#btn-sunshine-start')?.addEventListener('click', async () => {
+    const r = await invoke('remote:start-host', { hostId: 'sunshine' });
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast('Sunshine Host', r?.message || '');
+  });
+  $('#btn-sunshine-autoconfig')?.addEventListener('click', async () => {
+    const r = await invoke('remote:auto-config', { hostId: 'sunshine' });
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast(r?.ok ? 'Sunshine Calibrado!' : 'Aviso', r?.message || '');
+  });
+  $('#btn-sunshine-pin')?.addEventListener('click', () => invoke('remote:open-pin', { url: 'https://localhost:47990/pin' }));
+  $('#btn-parsec-launch')?.addEventListener('click', async () => {
+    const r = await invoke('remote:launch-parsec');
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast('Parsec', r?.message || '');
+  });
+  $('#btn-parsec-tune')?.addEventListener('click', async () => {
+    const r = await invoke('remote:auto-config');
+    if (r?.status) renderRemoteStatus(r.status);
+    showToast('Parsec Calibrado', r?.message || '');
+  });
+
+  // Live Broadcast actions (Mode 1 Console + Mode 2 OBS)
+  $$('#bc-mode-picker button').forEach((b) => b.addEventListener('click', () => {
+    applyBroadcastMode(b.dataset.bcMode);
+    invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.move();
+  }));
+  $$('#bc-platforms .bc-plat-btn').forEach((b) => b.addEventListener('click', () => {
+    const plat = b.dataset.bcPlat;
+    applyBroadcastPlatform(plat);
+    if (plat === 'instagram') {
+      const vBtn = $('#bc-vertical-toggle');
+      if (vBtn) { vBtn.classList.add('on'); vBtn.textContent = '📱 Vertical 9:16 (Instagram / Shorts)'; }
+    }
+    invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.move();
+  }));
+  $('#btn-bc-toggle-key')?.addEventListener('click', () => {
+    const inp = $('#bc-stream-key');
+    if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+  });
+  $('#bc-vertical-toggle')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const on = !btn.classList.contains('on');
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? '📱 Vertical 9:16 (Instagram / Shorts)' : '🖥 Horizontal 16:9';
+    SFX.move();
+  });
+  $('#btn-bc-save')?.addEventListener('click', async () => {
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.confirm();
+    showToast('Live Salva', 'Configurações de transmissão salvas no perfil.');
+  });
+  $('#btn-bc-auto')?.addEventListener('click', async () => {
+    showToast('Auto-Configurando Live', 'Medindo upload real e selecionando melhor encoder GPU...');
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    const r = await invoke('broadcast:auto-optimize');
+    if (r?.diag) renderTxDiag(r.diag);
+    if (r?.config && txState.broadcastOv) {
+      txState.broadcastOv.config = r.config;
+      renderBroadcastOverview(txState.broadcastOv);
+    }
+    SFX.confirm();
+    showToast('Live Otimizada!', `${r?.config?.resolution}@${r?.config?.fps}fps · ${r?.config?.bitrateKbps} kbps (${(r?.config?.encoder || '').toUpperCase()})`);
+  });
+  $('#btn-bc-start')?.addEventListener('click', async () => {
+    const cfg = readBroadcastFormConfig();
+    if (!txState.broadcastOv?.ffmpegInstalled) {
+      requestThirdPartyConsent('ffmpeg');
+      return;
+    }
+    showToast('Iniciando Live...', 'Conectando ao servidor RTMP com aceleração GPU...');
+    const r = await invoke('broadcast:start', { config: cfg });
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast(r?.ok ? '🔴 AO VIVO!' : 'Não foi possível iniciar', r?.message || '');
+    if (r?.ok) SFX.confirm();
+  });
+  $('#btn-bc-stop')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:stop');
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast('Transmissão Encerrada', r?.message || '');
+    SFX.back();
+  });
+
+  // Mode 2: OBS Studio WebSocket controls
+  $('#btn-obs-autoconfig')?.addEventListener('click', async () => {
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    showToast('OBS Studio', 'Gerando perfil calibrado LumeStation + ativando WebSocket v5...');
+    const r = await invoke('broadcast:obs-autoconfig');
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast(r?.ok ? 'Perfil OBS Criado!' : 'Aviso', r?.message || '');
+  });
+  $('#btn-obs-launch')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:obs-launch', { minimized: false });
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast('OBS Studio', r?.message || '');
+  });
+  $('#btn-obs-connect')?.addEventListener('click', async () => {
+    const host = ($('#obs-host')?.value || '127.0.0.1').trim();
+    const port = Number($('#obs-port')?.value || 4455);
+    const password = $('#obs-pass')?.value || '';
+    const r = await invoke('broadcast:obs-connect', { host, port, password });
+    if (r?.obs) renderObsState(r.obs);
+    showToast(r?.ok ? 'OBS Conectado!' : 'Falha na conexão OBS', r?.message || '');
+    if (r?.ok) SFX.confirm();
+  });
+  $('#btn-obs-disconnect')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:obs-disconnect');
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast('OBS Studio', 'Desconectado do OBS WebSocket.');
+  });
+  $('#btn-obs-toggle-stream')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:obs-action', { action: 'toggle-stream' });
+    if (r?.obs) renderObsState(r.obs);
+    showToast('OBS Live', r?.obs?.streaming ? '🔴 Transmissão iniciada no OBS!' : 'Transmissão encerrada no OBS.');
+  });
+  $('#btn-obs-toggle-rec')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:obs-action', { action: 'toggle-record' });
+    if (r?.obs) renderObsState(r.obs);
+    showToast('OBS Gravação', r?.obs?.recording ? '⏺ Gravando no OBS!' : 'Gravação salva no OBS.');
+  });
+  $('#btn-obs-refresh')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:obs-action', { action: 'refresh' });
+    if (r?.obs) renderObsState(r.obs);
+    SFX.move();
+  });
+  $('#btn-game-mode-hdr')?.addEventListener('click', () => toggleGameMode());
+  $('#btn-sys-gamemode')?.addEventListener('click', () => toggleGameMode());
+  $('#btn-sys-gamemode-admin')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('gamemode:elevate');
+    if (r && !r.ok) showToast('Modo Administrador', r.message || 'Elevação cancelada.');
+  });
+  $('#q-fps')?.addEventListener('click', () => { SFX.confirm(); applyFpsConfig({ enabled: !state.fps.enabled }); });
+  $('#q-benchmarks')?.addEventListener('click', () => {
+    SFX.confirm();
+    const nextOn = !(state.fps.enabled && state.fps.style === 'benchmarks');
+    applyFpsConfig({ enabled: nextOn, style: 'benchmarks' });
+    showToast('Overlay Benchmarks', nextOn ? '📊 Layout RTSS Benchmarks ativado!' : 'Desativado');
+  });
+  $('#q-bigpicture')?.addEventListener('click', () => { state.prefs.bigPicture = !state.prefs.bigPicture; SFX.confirm(); savePrefs(); });
+  $('#q-skin')?.addEventListener('click', () => { toggleCentral(false); cycleSkin(); });
+  $('#q-perf')?.addEventListener('click', () => { toggleCentral(false); invoke('perf:suspend'); });
+  $('#q-fullscreen').addEventListener('click', toggleFullscreen);
+  $('#q-sounds').addEventListener('click', () => { state.prefs.sounds = !state.prefs.sounds; savePrefs(); });
+  $('#q-theme').addEventListener('click', () => {
+    const next = THEMES[(THEMES.indexOf(state.prefs.theme) + 1) % THEMES.length];
+    state.prefs.theme = next;
+    savePrefs();
+    showToast('Tema alterado', `Tema ativo: ${next.toUpperCase()}`);
+  });
+  $('#q-add').addEventListener('click', () => { toggleCentral(false); addCustomGame(); });
+
+  $('#btn-close-running').addEventListener('click', async () => {
+    const res = await invoke('game:close-running');
+    showToast(res?.ok ? 'Jogo encerrado' : 'Não foi possível encerrar', '');
+  });
+  $('#btn-minimize').addEventListener('click', () => { toggleCentral(false); invoke('window:minimize'); });
+  $('#btn-quit').addEventListener('click', () => invoke('window:quit'));
+
+  // Bootstrap
+  async function init() {
+    updateClock();
+    const data = await invoke('bootstrap');
+    if (data && Array.isArray(data.games)) {
+      state.games = data.games;
+      if (data.emulators) state.emulators = data.emulators;
+      if (data.fps) state.fps = data.fps;
+      if (data.activeProfile) state.activeProfile = data.activeProfile;
+      if (data.profiles) state.profiles = data.profiles;
+      if (typeof data.askProfileOnStartup === 'boolean') state.askProfileOnStartup = data.askProfileOnStartup;
+      if (data.accounts) state.accounts = data.accounts;
+      if (data.trophies) state.trophies = data.trophies;
+      if (data.storage) state.storage = data.storage;
+      if (data.artColors) state.artColors = data.artColors;
+      if (data.version) {
+        state.version = data.version;
+        const verEl = $('#app-credit-ver');
+        if (verEl) verEl.textContent = `v${data.version}`;
+      }
+      if (data.prefs) state.prefs = { ...state.prefs, ...data.prefs };
+      state.fullscreen = !!data.fullscreen;
+      applyPrefs();
+      renderSysInfo(data.sysinfo);
+      renderRunning(data.running);
+      renderHome();
+      renderStores();
+      renderConsolesView();
+      renderTrophiesView();
+
+      renderGamepadStatus(!!data.gamepad?.connected, data.gamepad?.slot, data.gamepad?.battery);
+      if (data.streamProxyBase) mmState.proxyBase = data.streamProxyBase.replace(/\/+$/, '');
+      if (data.gameMode) state.gameMode = data.gameMode;
+      state.portable = !!data.portable;
+      renderGameModeUI();
+      renderTvPinnedStreamings();
+      if (data.media) renderMusicPlayer(data.media);
+      setTimeout(() => invoke('media:state').then((r) => r?.media && renderMusicPlayer(r.media)), 900);
+
+      if (!state.prefs.bootBios) {
+        hideBios();
+        if (state.askProfileOnStartup && state.profiles.length > 1) openProfileModal();
+      } else {
+        setTimeout(() => {
+          hideBios();
+          if (state.askProfileOnStartup && state.profiles.length > 1) openProfileModal();
+        }, 2300);
+      }
+    } else {
+      applyPrefs();
+      renderHome();
+      setTimeout(hideBios, 1800);
+    }
+  }
+
+  init();
+})();

@@ -1,0 +1,924 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using Microsoft.Win32;
+
+namespace LumeConsole.Services;
+
+public sealed class GameItem
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Platform { get; set; } = "pc"; // steam | xbox | epic | gog | prime | ea | recomp | custom
+    public string PlatformLabel { get; set; } = "PC";
+    public string? AppId { get; set; }
+    public string? LaunchUri { get; set; }
+    public string? InstallUri { get; set; }
+    public string? ExePath { get; set; }
+    public string? InstallDir { get; set; }
+    public long SizeBytes { get; set; }
+    public int PlaytimeMinutes { get; set; }
+    public bool Installed { get; set; } = true;
+    public string? CoverUrl { get; set; }
+    public string? HeroUrl { get; set; }
+    public string? HeaderUrl { get; set; }
+    public bool IsCustom { get; set; }
+    public string? RecompId { get; set; }
+    public string AccentHue { get; set; } = "#7c5cff";
+}
+
+public sealed class RunningGameInfo
+{
+    public bool Running { get; set; }
+    public string? GameId { get; set; }
+    public string? Name { get; set; }
+    public string? Platform { get; set; }
+    public int? Pid { get; set; }
+}
+
+public sealed class LibraryScanner
+{
+    private readonly SettingsStore _store;
+    private readonly Dictionary<string, int> _launchedPids = new();
+    private List<GameItem> _lastCatalog = new();
+    private string? _steamCacheDir;
+
+    public string? SteamLibraryCacheDir => _steamCacheDir;
+    public IReadOnlyList<GameItem> LastCatalog => _lastCatalog;
+
+    public LibraryScanner(SettingsStore store)
+    {
+        _store = store;
+    }
+
+    public List<GameItem> ScanAll(StoreAccountsService? accounts = null, EmulatorService? emulators = null)
+    {
+        var items = new List<GameItem>();
+        var byId = new Dictionary<string, GameItem>(StringComparer.OrdinalIgnoreCase);
+
+        void AddRangeUnique(IEnumerable<GameItem> source)
+        {
+            foreach (var g in source)
+            {
+                if (byId.TryAdd(g.Id, g))
+                    items.Add(g);
+            }
+        }
+
+        AddRangeUnique(ScanSteam());
+        AddRangeUnique(ScanXboxPc());
+        AddRangeUnique(ScanEpic());
+        AddRangeUnique(ScanGog());
+        AddRangeUnique(ScanPrimeAndLuna());
+        AddRangeUnique(ScanEaApp());
+        AddRangeUnique(ScanCustomAndRecomps());
+        if (emulators != null) AddRangeUnique(emulators.ScanRomGames());
+
+        // Merge owned (not yet installed) games from connected store accounts
+        if (accounts != null)
+        {
+            foreach (var owned in accounts.GetAllOwnedGames())
+            {
+                if (byId.TryGetValue(owned.Id, out var existing))
+                {
+                    if (existing.PlaytimeMinutes == 0 && owned.PlaytimeMinutes > 0)
+                        existing.PlaytimeMinutes = owned.PlaytimeMinutes;
+                    if (string.IsNullOrWhiteSpace(existing.CoverUrl) && !string.IsNullOrWhiteSpace(owned.CoverUrl))
+                        existing.CoverUrl = owned.CoverUrl;
+                    if (string.IsNullOrWhiteSpace(existing.HeroUrl) && !string.IsNullOrWhiteSpace(owned.HeroUrl))
+                        existing.HeroUrl = owned.HeroUrl;
+                    if (string.IsNullOrWhiteSpace(existing.InstallUri) && !string.IsNullOrWhiteSpace(owned.InstallUri))
+                        existing.InstallUri = owned.InstallUri;
+                    continue;
+                }
+
+                var cloudItem = new GameItem
+                {
+                    Id = owned.Id,
+                    Name = owned.Name,
+                    Platform = owned.Platform,
+                    PlatformLabel = owned.PlatformLabel,
+                    AppId = owned.AppId,
+                    InstallUri = owned.InstallUri,
+                    CoverUrl = owned.CoverUrl,
+                    HeroUrl = owned.HeroUrl,
+                    PlaytimeMinutes = owned.PlaytimeMinutes,
+                    Installed = false,
+                    AccentHue = PickHue(owned.Name)
+                };
+                byId[cloudItem.Id] = cloudItem;
+                items.Add(cloudItem);
+            }
+        }
+
+        // Apply custom SteamGridDB / local art overrides & custom game title overrides (manual, recomps, emulators)
+        var overrides = _store.LoadArtOverrides();
+        var titleOverrides = _store.LoadTitleOverrides();
+        foreach (var item in items)
+        {
+            if (overrides.TryGetValue(item.Id, out var ov))
+            {
+                if (!string.IsNullOrWhiteSpace(ov.CoverUrl)) item.CoverUrl = ov.CoverUrl;
+                if (!string.IsNullOrWhiteSpace(ov.HeroUrl)) item.HeroUrl = ov.HeroUrl;
+            }
+            if (titleOverrides.TryGetValue(item.Id, out var customName) && !string.IsNullOrWhiteSpace(customName))
+            {
+                item.Name = customName.Trim();
+                item.AccentHue = PickHue(item.Name);
+            }
+        }
+
+        items.Sort((a, b) =>
+        {
+            // Installed games come first within equal alphabetical ordering only when needed; keep alphabetical
+            return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+        });
+        _lastCatalog = items;
+        return items;
+    }
+
+    // ─────────────────────────── STEAM ───────────────────────────
+    private string? FindSteamPath()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            var val = key?.GetValue("SteamPath") as string;
+            if (!string.IsNullOrWhiteSpace(val))
+                return Path.GetFullPath(val.Replace('/', '\\'));
+        }
+        catch { }
+
+        string[] fallbacks = [@"C:\Program Files (x86)\Steam", @"C:\Program Files\Steam"];
+        return fallbacks.FirstOrDefault(Directory.Exists);
+    }
+
+    private List<GameItem> ScanSteam()
+    {
+        var list = new List<GameItem>();
+        var steamPath = FindSteamPath();
+        if (string.IsNullOrWhiteSpace(steamPath) || !Directory.Exists(steamPath))
+            return list;
+
+        var cacheDir = Path.Combine(steamPath, "appcache", "librarycache");
+        if (Directory.Exists(cacheDir))
+            _steamCacheDir = cacheDir;
+
+        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(steamPath, "steamapps")
+        };
+
+        var vdfPath = Path.Combine(steamPath, "steamapps", "libraryfolders.vdf");
+        if (File.Exists(vdfPath))
+        {
+            try
+            {
+                var vdf = File.ReadAllText(vdfPath);
+                foreach (Match m in Regex.Matches(vdf, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
+                {
+                    var libRoot = m.Groups[1].Value.Replace(@"\\", @"\");
+                    var steamapps = Path.Combine(libRoot, "steamapps");
+                    if (Directory.Exists(steamapps))
+                        libraries.Add(steamapps);
+                }
+            }
+            catch { }
+        }
+
+        var skipAppIds = new HashSet<string> { "228980" };
+
+        foreach (var lib in libraries)
+        {
+            if (!Directory.Exists(lib)) continue;
+            string[] manifests;
+            try { manifests = Directory.GetFiles(lib, "appmanifest_*.acf"); }
+            catch { continue; }
+
+            foreach (var acf in manifests)
+            {
+                try
+                {
+                    var text = File.ReadAllText(acf);
+                    var appId = MatchVdfField(text, "appid");
+                    var name = MatchVdfField(text, "name");
+                    if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(name)) continue;
+                    if (skipAppIds.Contains(appId)) continue;
+                    if (name.Contains("Proton", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Steam Linux Runtime", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Steamworks", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var installDirName = MatchVdfField(text, "installdir") ?? "";
+                    var installDir = string.IsNullOrWhiteSpace(installDirName)
+                        ? null
+                        : Path.Combine(lib, "common", installDirName);
+                    long.TryParse(MatchVdfField(text, "SizeOnDisk"), out var sizeBytes);
+
+                    var (coverUrl, heroUrl, headerUrl) = ResolveSteamArt(appId, cacheDir);
+
+                    list.Add(new GameItem
+                    {
+                        Id = $"steam:{appId}",
+                        Name = name,
+                        Platform = "steam",
+                        PlatformLabel = "Steam",
+                        AppId = appId,
+                        LaunchUri = $"steam://rungameid/{appId}",
+                        InstallDir = installDir,
+                        SizeBytes = sizeBytes,
+                        CoverUrl = coverUrl,
+                        HeroUrl = heroUrl,
+                        HeaderUrl = headerUrl,
+                        AccentHue = PickHue(name)
+                    });
+                }
+                catch { }
+            }
+        }
+
+        return list;
+    }
+
+    private static (string? Cover, string? Hero, string? Header) ResolveSteamArt(string appId, string? cacheDir)
+    {
+        string? localCover = null;
+        string? localHero = null;
+        string? localHeader = null;
+
+        if (!string.IsNullOrWhiteSpace(cacheDir) && Directory.Exists(cacheDir))
+        {
+            string? FindLocal(params string[] names)
+            {
+                foreach (var n in names)
+                {
+                    var direct = Path.Combine(cacheDir, $"{appId}_{n}");
+                    if (File.Exists(direct)) return $"https://lume-steam.local/{Uri.EscapeDataString($"{appId}_{n}")}";
+
+                    var nested = Path.Combine(cacheDir, appId, n);
+                    if (File.Exists(nested)) return $"https://lume-steam.local/{appId}/{Uri.EscapeDataString(n)}";
+                }
+                return null;
+            }
+
+            localCover = FindLocal("library_600x900.jpg", "library_capsule.jpg", "header.jpg");
+            localHero = FindLocal("library_hero.jpg", "page_bg_generated_v6b.jpg", "header.jpg");
+            localHeader = FindLocal("header.jpg", "library_600x900.jpg");
+        }
+
+        var cdnCover = $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appId}/library_600x900.jpg";
+        var cdnHero = $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appId}/library_hero.jpg";
+        var cdnHeader = $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appId}/header.jpg";
+
+        return (localCover ?? cdnCover, localHero ?? cdnHero, localHeader ?? cdnHeader);
+    }
+
+    // ─────────────────────────── XBOX PC / GAME PASS ───────────────────────────
+    private List<GameItem> ScanXboxPc()
+    {
+        var list = new List<GameItem>();
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                var rootPath = drive.RootDirectory.FullName;
+
+                var defaultXbox = Path.Combine(rootPath, "XboxGames");
+                if (Directory.Exists(defaultXbox)) roots.Add(defaultXbox);
+
+                var gamingRootFile = Path.Combine(rootPath, ".GamingRoot");
+                if (File.Exists(gamingRootFile))
+                {
+                    var raw = File.ReadAllBytes(gamingRootFile);
+                    // .GamingRoot stores a UTF-16LE relative path after the 8-byte RGBX header
+                    if (raw.Length > 10)
+                    {
+                        var folder = Encoding.Unicode.GetString(raw, 8, raw.Length - 8).TrimEnd('\0', '\\', ' ');
+                        if (!string.IsNullOrWhiteSpace(folder))
+                        {
+                            var candidate = Path.Combine(rootPath, folder);
+                            if (Directory.Exists(candidate)) roots.Add(candidate);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Map package full/family names from Appx registry if needed
+        var appxFamilies = ReadXboxPackageFamilies();
+
+        foreach (var root in roots)
+        {
+            string[] gameDirs;
+            try { gameDirs = Directory.GetDirectories(root); }
+            catch { continue; }
+
+            foreach (var dir in gameDirs)
+            {
+                try
+                {
+                    var contentDir = Directory.Exists(Path.Combine(dir, "Content"))
+                        ? Path.Combine(dir, "Content")
+                        : dir;
+                    var cfgPath = Path.Combine(contentDir, "MicrosoftGame.config");
+                    if (!File.Exists(cfgPath)) continue;
+
+                    var doc = XDocument.Load(cfgPath);
+                    var identity = doc.Descendants("Identity").FirstOrDefault();
+                    var pkgName = identity?.Attribute("Name")?.Value?.Trim();
+                    var shellVisuals = doc.Descendants("ShellVisuals").FirstOrDefault();
+                    var displayName = shellVisuals?.Attribute("DefaultDisplayName")?.Value?.Trim();
+
+                    if (string.IsNullOrWhiteSpace(displayName) || displayName.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase))
+                        displayName = Path.GetFileName(dir);
+
+                    var execEl = doc.Descendants("Executable").FirstOrDefault();
+                    var execId = execEl?.Attribute("Id")?.Value?.Trim() ?? "Game";
+                    var execRel = execEl?.Attribute("Name")?.Value?.Trim();
+                    var exePath = !string.IsNullOrWhiteSpace(execRel)
+                        ? Path.Combine(contentDir, execRel.Replace('/', '\\'))
+                        : null;
+
+                    string? launchUri = null;
+                    if (!string.IsNullOrWhiteSpace(pkgName) && appxFamilies.TryGetValue(pkgName, out var pfn))
+                    {
+                        launchUri = $"shell:AppsFolder\\{pfn}!{execId}";
+                    }
+                    else if (exePath == null || !File.Exists(exePath))
+                    {
+                        exePath = FindMainExeInDir(contentDir);
+                    }
+
+                    // Extract cover/splash art into custom-art cache so WebView2 serves it fast via lume-art.local
+                    string? coverUrl = null;
+                    string? heroUrl = null;
+                    var safeId = Regex.Replace(pkgName ?? Path.GetFileName(dir), @"[^a-zA-Z0-9_-]", "_");
+
+                    var logoAttr = shellVisuals?.Attribute("Square480x480Logo")?.Value
+                        ?? shellVisuals?.Attribute("StoreLogo")?.Value
+                        ?? shellVisuals?.Attribute("Square150x150Logo")?.Value;
+                    var splashAttr = shellVisuals?.Attribute("SplashScreenImage")?.Value;
+
+                    if (!string.IsNullOrWhiteSpace(logoAttr))
+                        coverUrl = CacheLocalImage(Path.Combine(contentDir, logoAttr.Replace('/', '\\')), $"xbox-{safeId}-cover");
+                    if (!string.IsNullOrWhiteSpace(splashAttr))
+                        heroUrl = CacheLocalImage(Path.Combine(contentDir, splashAttr.Replace('/', '\\')), $"xbox-{safeId}-hero");
+
+                    list.Add(new GameItem
+                    {
+                        Id = $"xbox:{safeId.ToLowerInvariant()}",
+                        Name = displayName,
+                        Platform = "xbox",
+                        PlatformLabel = "Xbox PC",
+                        AppId = pkgName,
+                        LaunchUri = launchUri,
+                        ExePath = exePath,
+                        InstallDir = dir,
+                        CoverUrl = coverUrl ?? heroUrl,
+                        HeroUrl = heroUrl ?? coverUrl,
+                        AccentHue = "#10b981"
+                    });
+                }
+                catch { }
+            }
+        }
+
+        return list;
+    }
+
+    private static Dictionary<string, string> ReadXboxPackageFamilies()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Families");
+            if (key == null) return map;
+            foreach (var pfn in key.GetSubKeyNames())
+            {
+                var idx = pfn.LastIndexOf('_');
+                if (idx > 0)
+                {
+                    var name = pfn[..idx];
+                    map[name] = pfn;
+                }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    // ─────────────────────────── EPIC GAMES ───────────────────────────
+    private List<GameItem> ScanEpic()
+    {
+        var list = new List<GameItem>();
+        var manifestsDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        if (!Directory.Exists(manifestsDir)) return list;
+
+        foreach (var file in Directory.GetFiles(manifestsDir, "*.item"))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                var root = doc.RootElement;
+                var name = root.TryGetProperty("DisplayName", out var dn) ? dn.GetString() : null;
+                var appName = root.TryGetProperty("AppName", out var an) ? an.GetString() : null;
+                var catalogNs = root.TryGetProperty("CatalogNamespace", out var ns) ? ns.GetString() : null;
+                var catalogItem = root.TryGetProperty("CatalogItemId", out var ci) ? ci.GetString() : null;
+                var installDir = root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+                var launchExe = root.TryGetProperty("LaunchExecutable", out var le) ? le.GetString() : null;
+                long size = root.TryGetProperty("InstallSize", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
+
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(appName)) continue;
+
+                var fullExe = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(launchExe)
+                    ? Path.Combine(installDir, launchExe)
+                    : null;
+
+                var uri = !string.IsNullOrWhiteSpace(catalogNs) && !string.IsNullOrWhiteSpace(catalogItem)
+                    ? $"com.epicgames.launcher://apps/{catalogNs}%3A{catalogItem}%3A{appName}?action=launch&silent=true"
+                    : $"com.epicgames.launcher://apps/{appName}?action=launch&silent=true";
+
+                list.Add(new GameItem
+                {
+                    Id = $"epic:{appName}",
+                    Name = name,
+                    Platform = "epic",
+                    PlatformLabel = "Epic Games",
+                    AppId = appName,
+                    LaunchUri = uri,
+                    ExePath = fullExe,
+                    InstallDir = installDir,
+                    SizeBytes = size,
+                    AccentHue = PickHue(name)
+                });
+            }
+            catch { }
+        }
+
+        return list;
+    }
+
+    // ─────────────────────────── GOG GALAXY ───────────────────────────
+    private List<GameItem> ScanGog()
+    {
+        var list = new List<GameItem>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void ReadGogRoot(RegistryKey hive, string subKeyPath)
+        {
+            try
+            {
+                using var root = hive.OpenSubKey(subKeyPath);
+                if (root == null) return;
+                foreach (var gameId in root.GetSubKeyNames())
+                {
+                    if (!seenIds.Add(gameId)) continue;
+                    using var gk = root.OpenSubKey(gameId);
+                    if (gk == null) continue;
+
+                    var name = gk.GetValue("gameName") as string ?? gk.GetValue("GAMENAME") as string;
+                    var path = gk.GetValue("path") as string ?? gk.GetValue("PATH") as string;
+                    var exe = gk.GetValue("exe") as string ?? gk.GetValue("EXE") as string;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    if (string.IsNullOrWhiteSpace(exe) && !string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                        exe = FindMainExeInDir(path);
+
+                    if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+                        continue;
+
+                    list.Add(new GameItem
+                    {
+                        Id = $"gog:{gameId}",
+                        Name = name.Trim(),
+                        Platform = "gog",
+                        PlatformLabel = "GOG Galaxy",
+                        AppId = gameId,
+                        ExePath = exe,
+                        InstallDir = path ?? Path.GetDirectoryName(exe),
+                        AccentHue = "#a855f7"
+                    });
+                }
+            }
+            catch { }
+        }
+
+        ReadGogRoot(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\GOG.com\Games");
+        ReadGogRoot(Registry.LocalMachine, @"SOFTWARE\GOG.com\Games");
+        ReadGogRoot(Registry.CurrentUser, @"SOFTWARE\GOG.com\Games");
+
+        return list;
+    }
+
+    // ─────────────────────────── PRIME GAMING / AMAZON LUNA ───────────────────────────
+    private List<GameItem> ScanPrimeAndLuna()
+    {
+        var list = new List<GameItem>();
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Uninstall registry entries for Amazon Games
+        try
+        {
+            using var uninst = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+            if (uninst != null)
+            {
+                foreach (var sub in uninst.GetSubKeyNames())
+                {
+                    using var k = uninst.OpenSubKey(sub);
+                    if (k == null) continue;
+                    var loc = k.GetValue("InstallLocation") as string;
+                    var display = k.GetValue("DisplayName") as string;
+                    var uninstStr = k.GetValue("UninstallString") as string ?? "";
+                    bool isAmazon = sub.StartsWith("AmazonGames", StringComparison.OrdinalIgnoreCase)
+                        || uninstStr.Contains("Amazon Games", StringComparison.OrdinalIgnoreCase)
+                        || (loc?.Contains("Amazon Games", StringComparison.OrdinalIgnoreCase) ?? false);
+
+                    if (!isAmazon || string.IsNullOrWhiteSpace(display) || string.IsNullOrWhiteSpace(loc)) continue;
+                    if (display.Contains("Amazon Games", StringComparison.OrdinalIgnoreCase) && !Directory.Exists(Path.Combine(loc, "..", "Library")))
+                        continue;
+                    if (!Directory.Exists(loc) || !seenDirs.Add(loc)) continue;
+
+                    var exe = FindMainExeInDir(loc);
+                    if (exe == null) continue;
+
+                    var slug = Regex.Replace(sub, @"[^a-zA-Z0-9_-]", "_").ToLowerInvariant();
+                    list.Add(new GameItem
+                    {
+                        Id = $"prime:{slug}",
+                        Name = display.Trim(),
+                        Platform = "prime",
+                        PlatformLabel = "Prime Gaming",
+                        ExePath = exe,
+                        InstallDir = loc,
+                        AccentHue = "#38bdf8"
+                    });
+                }
+            }
+        }
+        catch { }
+
+        // 2. Standard Amazon Games\Library folders across fixed drives
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                var libDir = Path.Combine(drive.RootDirectory.FullName, "Amazon Games", "Library");
+                if (!Directory.Exists(libDir)) continue;
+
+                foreach (var dir in Directory.GetDirectories(libDir))
+                {
+                    if (!seenDirs.Add(dir)) continue;
+                    var exe = FindMainExeInDir(dir);
+                    if (exe == null) continue;
+                    var name = Path.GetFileName(dir);
+                    var slug = Regex.Replace(name, @"[^a-zA-Z0-9_-]", "-").ToLowerInvariant();
+                    list.Add(new GameItem
+                    {
+                        Id = $"prime:{slug}",
+                        Name = name,
+                        Platform = "prime",
+                        PlatformLabel = "Prime Gaming",
+                        ExePath = exe,
+                        InstallDir = dir,
+                        AccentHue = "#38bdf8"
+                    });
+                }
+            }
+            catch { }
+        }
+
+        // 3. Amazon Luna Cloud Gaming entry (always available if user has Prime/Luna)
+        var lunaInstalled = File.Exists(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Amazon Games", "App", "Amazon Games.exe"));
+        if (lunaInstalled || list.Count > 0)
+        {
+            list.Add(new GameItem
+            {
+                Id = "prime:amazon-luna-cloud",
+                Name = "Amazon Luna (Cloud Gaming)",
+                Platform = "prime",
+                PlatformLabel = "Prime / Luna",
+                LaunchUri = "https://luna.amazon.com/",
+                AccentHue = "#8b5cf6"
+            });
+        }
+
+        return list;
+    }
+
+    // ─────────────────────────── EA APP ───────────────────────────
+    private List<GameItem> ScanEaApp()
+    {
+        var list = new List<GameItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                string[] roots = [
+                    Path.Combine(drive.RootDirectory.FullName, "Program Files", "EA Games"),
+                    Path.Combine(drive.RootDirectory.FullName, "EA Games")
+                ];
+                foreach (var root in roots)
+                {
+                    if (!Directory.Exists(root)) continue;
+                    foreach (var dir in Directory.GetDirectories(root))
+                    {
+                        if (!seen.Add(dir)) continue;
+                        var name = Path.GetFileName(dir);
+                        var exe = FindMainExeInDir(dir);
+                        if (exe == null) continue;
+                        list.Add(new GameItem
+                        {
+                            Id = $"ea:{Regex.Replace(name, @"[^a-zA-Z0-9_-]", "-").ToLowerInvariant()}",
+                            Name = name,
+                            Platform = "ea",
+                            PlatformLabel = "EA App",
+                            ExePath = exe,
+                            InstallDir = dir,
+                            AccentHue = "#f97316"
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return list;
+    }
+
+    // ─────────────────────────── CUSTOM & RECOMPS ───────────────────────────
+    private List<GameItem> ScanCustomAndRecomps()
+    {
+        var list = new List<GameItem>();
+        foreach (var c in _store.LoadCustomGames())
+        {
+            var plat = string.IsNullOrWhiteSpace(c.Platform) ? "custom" : c.Platform;
+            var label = !string.IsNullOrWhiteSpace(c.PlatformLabel)
+                ? c.PlatformLabel
+                : plat == "recomp"
+                    ? (string.IsNullOrWhiteSpace(c.OriginConsole) ? "Recomp" : $"Recomp · {c.OriginConsole.ToUpperInvariant()}")
+                    : "PC Local";
+
+            list.Add(new GameItem
+            {
+                Id = c.Id,
+                Name = c.Name,
+                Platform = plat,
+                PlatformLabel = label,
+                ExePath = c.ExePath,
+                InstallDir = c.InstallDir,
+                CoverUrl = c.CoverUrl,
+                HeroUrl = c.HeroUrl,
+                RecompId = c.RecompId,
+                IsCustom = true,
+                AccentHue = plat == "recomp" ? "#f43f5e" : PickHue(c.Name)
+            });
+        }
+        return list;
+    }
+
+    // ─────────────────────────── HELPERS & LAUNCH ───────────────────────────
+    private string? CacheLocalImage(string srcPath, string cacheBaseName)
+    {
+        try
+        {
+            if (!File.Exists(srcPath)) return null;
+            var ext = Path.GetExtension(srcPath);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+            var destName = $"{cacheBaseName}{ext}";
+            var destPath = Path.Combine(_store.CustomArtDir, destName);
+            if (!File.Exists(destPath))
+                File.Copy(srcPath, destPath, overwrite: true);
+            return $"https://lume-art.local/{Uri.EscapeDataString(destName)}";
+        }
+        catch { return null; }
+    }
+
+    private static string? FindMainExeInDir(string dir)
+    {
+        try
+        {
+            var candidates = Directory.GetFiles(dir, "*.exe", SearchOption.TopDirectoryOnly)
+                .Concat(Directory.GetDirectories(dir)
+                    .Where(d => !Path.GetFileName(d).StartsWith("_") && !Path.GetFileName(d).Equals("Redist", StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(d =>
+                    {
+                        try { return Directory.GetFiles(d, "*.exe", SearchOption.TopDirectoryOnly); }
+                        catch { return Array.Empty<string>(); }
+                    }))
+                .Where(f =>
+                {
+                    var fn = Path.GetFileName(f).ToLowerInvariant();
+                    return !fn.Contains("unins") && !fn.Contains("crash") && !fn.Contains("cleanup")
+                        && !fn.Contains("redist") && !fn.Contains("dxsetup") && !fn.Contains("prereq")
+                        && !fn.Contains("helper") && !fn.Contains("updater") && !fn.Contains("report")
+                        && !fn.Contains("anticheat") && !fn.Contains("battleye") && !fn.Contains("eac_");
+                })
+                .OrderByDescending(f => { try { return new FileInfo(f).Length; } catch { return 0L; } })
+                .ToList();
+
+            return candidates.FirstOrDefault();
+        }
+        catch { return null; }
+    }
+
+    public (bool Ok, string Message) InstallGame(string id)
+    {
+        var game = _lastCatalog.FirstOrDefault(g => g.Id == id);
+        if (game == null) return (false, "Jogo não encontrado na biblioteca.");
+
+        var uri = game.InstallUri;
+        if (string.IsNullOrWhiteSpace(uri))
+        {
+            uri = game.Platform switch
+            {
+                "steam" when !string.IsNullOrWhiteSpace(game.AppId) => $"steam://install/{game.AppId}",
+                "epic" when !string.IsNullOrWhiteSpace(game.AppId) => $"com.epicgames.launcher://apps/{game.AppId}?action=install",
+                "gog" when !string.IsNullOrWhiteSpace(game.AppId) => $"goggalaxy://openGameView/{game.AppId}",
+                "xbox" => "xbox://",
+                "prime" => "amazon-games://",
+                "ea" => "origin2://",
+                _ => null
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(uri))
+            return (false, "Protocolo de instalação não disponível para este título.");
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = uri, UseShellExecute = true });
+            return (true, $"Iniciando instalação de {game.Name} via {game.PlatformLabel}...");
+        }
+        catch (Exception ex)
+        {
+            // Fallback for GOG if GOG Galaxy client is not installed: open GOG account downloads page
+            if (game.Platform == "gog")
+            {
+                Process.Start(new ProcessStartInfo { FileName = "https://www.gog.com/account", UseShellExecute = true });
+                return (true, $"Abrindo página de download da GOG para {game.Name}...");
+            }
+            return (false, $"Não foi possível acionar o instalador ({game.PlatformLabel}): {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) LaunchGame(string id, EmulatorService? emulators = null)
+    {
+        var game = _lastCatalog.FirstOrDefault(g => g.Id == id);
+        if (game == null) return (false, "Jogo não encontrado na biblioteca.");
+        if (!game.Installed) return InstallGame(id);
+
+        if (game.Platform == "emulator" && emulators != null &&
+            !string.IsNullOrWhiteSpace(game.AppId) && !string.IsNullOrWhiteSpace(game.ExePath))
+        {
+            var r = emulators.LaunchRom(game.AppId, game.ExePath, game.Name);
+            if (r.Ok) RecordPlay(game.Id);
+            return r;
+        }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(game.LaunchUri))
+            {
+                if (game.LaunchUri.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", game.LaunchUri) { UseShellExecute = true });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo { FileName = game.LaunchUri, UseShellExecute = true });
+                }
+                RecordPlay(game.Id);
+                return (true, $"Abrindo {game.Name}...");
+            }
+
+            if (!string.IsNullOrWhiteSpace(game.ExePath) && File.Exists(game.ExePath))
+            {
+                var proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = game.ExePath,
+                    WorkingDirectory = game.InstallDir ?? Path.GetDirectoryName(game.ExePath) ?? "",
+                    UseShellExecute = true
+                });
+                if (proc != null) _launchedPids[game.Id] = proc.Id;
+                RecordPlay(game.Id);
+                return (true, $"Iniciando {game.Name}...");
+            }
+
+            return (false, "Executável ou URI de abertura não encontrado.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao abrir: {ex.Message}");
+        }
+    }
+
+    public RunningGameInfo GetRunningGame()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            if (key?.GetValue("RunningAppID") is int runningAppId && runningAppId > 0)
+            {
+                var steamId = $"steam:{runningAppId}";
+                var found = _lastCatalog.FirstOrDefault(g => g.Id == steamId);
+                return new RunningGameInfo
+                {
+                    Running = true,
+                    GameId = steamId,
+                    Name = found?.Name ?? $"Steam App #{runningAppId}",
+                    Platform = "Steam"
+                };
+            }
+        }
+        catch { }
+
+        foreach (var kv in _launchedPids.ToList())
+        {
+            try
+            {
+                var proc = Process.GetProcessById(kv.Value);
+                if (!proc.HasExited)
+                {
+                    var found = _lastCatalog.FirstOrDefault(g => g.Id == kv.Key);
+                    return new RunningGameInfo
+                    {
+                        Running = true,
+                        GameId = kv.Key,
+                        Name = found?.Name ?? proc.ProcessName,
+                        Platform = found?.PlatformLabel ?? "PC",
+                        Pid = kv.Value
+                    };
+                }
+                _launchedPids.Remove(kv.Key);
+            }
+            catch
+            {
+                _launchedPids.Remove(kv.Key);
+            }
+        }
+
+        return new RunningGameInfo { Running = false };
+    }
+
+    public bool CloseRunningGame()
+    {
+        var running = GetRunningGame();
+        if (!running.Running) return false;
+        if (running.Pid is int pid)
+        {
+            try
+            {
+                Process.GetProcessById(pid).Kill(entireProcessTree: true);
+                return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    public bool OpenFolder(string id)
+    {
+        var game = _lastCatalog.FirstOrDefault(g => g.Id == id);
+        var dir = game?.InstallDir ?? (game?.ExePath != null ? Path.GetDirectoryName(game.ExePath) : null);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        return true;
+    }
+
+    private void RecordPlay(string id)
+    {
+        var prefs = _store.LoadPrefs();
+        prefs.Recent.Remove(id);
+        prefs.Recent.Insert(0, id);
+        if (prefs.Recent.Count > 24) prefs.Recent.RemoveRange(24, prefs.Recent.Count - 24);
+        prefs.PlayCounts[id] = prefs.PlayCounts.GetValueOrDefault(id, 0) + 1;
+        prefs.LastPlayed[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        _store.SavePrefs(prefs);
+    }
+
+    private static string? MatchVdfField(string text, string field)
+    {
+        var m = Regex.Match(text, $@"""{Regex.Escape(field)}""\s+""([^""]*)""", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    private static string PickHue(string seed)
+    {
+        string[] palette = ["#38bdf8", "#818cf8", "#c084fc", "#f472b6", "#34d399", "#fbbf24", "#fb7185", "#22d3ee"];
+        int hash = 0;
+        foreach (char c in seed) hash = (hash * 31 + c) & 0x7fffffff;
+        return palette[hash % palette.Length];
+    }
+}

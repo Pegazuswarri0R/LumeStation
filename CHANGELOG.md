@@ -1,0 +1,89 @@
+# Changelog — LumeStation
+
+Registro oficial de versões, recursos, otimizações e correções do **LumeStation** (Console Launcher para PC).
+Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cronológica reversa.
+
+---
+
+## [v2.6.0] — 2026-12-13
+
+### Novidades
+- **Central de Transmissão (`Transmitir` — barra superior e Central LUME):**
+  - **Jogo Remoto — Apollo (Moonlight + Monitor Virtual) & Parsec Oficial (`Services/RemotePlayService.cs`):**
+    - Detecção automática de **Apollo** (recomendado), **Sunshine** (alternativa clássica) e **Parsec (versão oficial)**.
+    - **Fluxo com Consentimento Explícito:** antes de baixar/instalar qualquer software de terceiros, exibe modal transparente informando aplicativo, publicador, URL oficial e propósito; só baixa e instala após autorização expressa do usuário.
+    - **Auto-Calibração Hardware + Internet:** analisa a GPU (NVIDIA NVENC / AMD AMF / Intel QuickSync), resolução do monitor, IP da rede local, latência e velocidade real de upload para gravar o melhor preset em `sunshine.conf` / `config.txt` (HEVC/AV1, baixa latência, bitrates LAN/WAN) e cadastra automaticamente o **`LumeStation (Console Mode)`** no `apps.json` do Apollo/Sunshine para abrir direto no Moonlight (Smart TV, Xbox, Nintendo Switch desbloqueado, Tablets e Celulares).
+    - Controles integrados: Iniciar/Parar host, copiar IP LAN, abrir tela de pareamento PIN do Moonlight e abrir/calibrar Parsec.
+  - **Live / Broadcast — 2 Modos Completos (`Services/LiveBroadcastService.cs`):**
+    - Suporte a **Twitch**, **YouTube Live**, **Instagram Live** (com suporte a formato **Vertical 9:16**), **Facebook Gaming**, **Kick** e **RTMP Personalizado**, com chaves salvas isoladamente por perfil (`broadcast-config.json`).
+    - **Modo 1 — Modo Console Integrado (FFmpeg + GPU):** transmissão em 1 clique com aceleração hardware (`h264_nvenc`, `h264_amf`, `h264_qsv` ou `libx264`), download oficial do FFmpeg sob consentimento na pasta `Data\tools\ffmpeg`, seleção de microfone, auto-otimização por GPU + teste de upload, indicador pulsante **`🔴 AO VIVO`** no cabeçalho e telemetria ao vivo (tempo, FPS, bitrate).
+    - **Modo 2 — Modo Estúdio (OBS Studio + OBS WebSocket v5 nativo):** detecção/instalação oficial do OBS Studio sob consentimento, geração automática do perfil otimizado `LumeStation` + ativação do OBS WebSocket v5 local e cliente WebSocket nativo (com autenticação SHA-256) para iniciar/parar live, iniciar/parar gravação, trocar cenas e mutar entradas de áudio direto do LumeStation.
+- **Versão atualizada para `v2.6.0`** (selo na tela + metadados do executável).
+
+---
+
+## [v2.5.1] — 2026-12-12
+
+### Novidades
+- **Renomear Jogos Fora das Lojas (`Services/SettingsStore.cs`, `Services/LibraryScanner.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Adicionada opção **`✏️ Renomear Jogo`** no menu de contexto (botão direito) e no modal **Detalhes do Jogo** para todos os títulos instalados fora das lojas oficiais (jogos manuais, jogos encontrados na varredura do PC, **Recomps** e ROMs de emuladores).
+  - Novo modal nativo do LumeStation com foco automático no campo, confirmação por `Enter` e cancelamento por `Esc`.
+  - Persistência automática em `custom-games.json` e `game-title-overrides.json` (totalmente compatível com o modo **Portable**), atualizando o nome instantaneamente em todas as skins, busca, favoritos e biblioteca.
+- **Selo Discreto de Versão & Autoria na Tela (`wwwroot/index.html`, `wwwroot/styles.css`, `wwwroot/app.js`, `LumeConsole.csproj`):**
+  - Exibição discreta e translúcida no canto inferior esquerdo com a versão atual do aplicativo e assinatura: **`LumeStation v2.5.1 · Criado por Pegazuswarri0R`**.
+  - Metadados do executável (`AssemblyVersion` / `Product` / `Authors`) atualizados para `2.5.1` / `Pegazuswarri0R`.
+
+---
+
+## [v2.5.0] — 2026-12-12
+
+### Correções (2026-12-12)
+- **Correção da tela preta intermitente (`Program.cs`, `Services/MemoryOptimizer.cs`):**
+  - Resolvido o bug em que o auto-hibernar ocultava o WebView2 (`_web.Visible = false`) após ~12 s sem foco (por exemplo ao usar o PIP, clicar em outro monitor ou em janelas auxiliares) mesmo com a janela principal ainda aberta na tela.
+  - A suspensão visual (`_web.Visible = false` + `CoreWebView2.TrySuspendAsync()`) agora ocorre **apenas** quando o LumeStation está minimizado ou quando um jogo entra em primeiro plano (minimizando o launcher). Com a janela aberta em segundo plano, aplica-se apenas o modo econômico leve (`_lightBgMode`), sem nunca apagar a tela.
+  - Implementada detecção real de foco via Win32 (`GetForegroundWindow`, `IsChild`, `GetWindowThreadProcessId` + PIDs do WebView2) reconhecendo WebView2, PIP e navegador de lojas como parte ativa do app, além de guarda automática que garante `_web.Visible = true` sempre que a janela não estiver minimizada.
+  - Removido o limite rígido `--js-flags=--max-old-space-size=192` para evitar crash do renderer do WebView2 em listas IPTV grandes com buffers HLS/MPEG-TS.
+  - Adicionada auto-recuperação (`CoreWebView2.ProcessFailed`) para recarregar automaticamente caso o processo GPU/renderer do Chromium reinicie.
+- **Multimídia (`wwwroot/index.html`, `wwwroot/app.js`):**
+  - Removido o atalho **`🏠 Início`** da barra de sub-abas de Multimídia; a aba agora abre diretamente em **`🍿 Streamings`** (seguida de `📡 Ao vivo`, `🎬 Filmes`, `📺 Séries` e `🔖 Minha lista`).
+  - Busca rápida no topo mantida ativa inclusive a partir da aba `🍿 Streamings`.
+
+### Otimização de Desempenho — CPU, RAM & GPU (2026-12-11)
+- **Hibernação Real e Trim Nativo de Memória (`Services/MemoryOptimizer.cs`, `Program.cs`, `LumeConsole.csproj`):**
+  - Criado `MemoryOptimizer` com flags enxutas para WebView2 (`MemoryUsageTargetLevel.Low`, cache de disco limitado a 32 MB, desativação de telemetria/sync/updater/recursos ociosos) e coleta de PIDs via `CoreWebView2Environment.GetProcessInfos()` + árvore de processos Win32.
+  - Implementado trim de working set com handles de privilégio mínimo (`OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION)` + `SetProcessWorkingSetSizeEx(-1, -1)` + `K32EmptyWorkingSet`) compatível com processos filhos em sandbox do `msedgewebview2.exe`, acompanhado de GC Workstation compactado (`ServerGarbageCollection=false`, `RetainVMGarbageCollection=false`).
+  - Redução automática da prioridade do processo para `BelowNormal` durante jogos/hibernação e restauração imediata para `Normal` ao retornar.
+  - Eliminada varredura duplicada de jogos no boot e adicionado trim pós-inicialização.
+- **Zero Polling em Segundo Plano (`Services/MediaControlService.cs`, `Native/XInputBridge.cs`, `PipPlayerForm.cs`, `StoreBrowserForm.cs`):**
+  - `MediaControlService`: pausa total do timer CoreAudio/SMTC enquanto hibernado (0 chamadas COM jogando) e redução do polling em primeiro plano para 4 s.
+  - `XInputBridge`: modo econômico durante jogos (escuta apenas o botão Guide a cada 180 ms) e sono de 650 ms quando não há controle conectado.
+  - `PipPlayerForm` e `StoreBrowserForm`: ao ocultar/fechar, navegam para `about:blank`, suspendem o WebView2 e liberam memória de toda a árvore de processos.
+- **Otimização de Frontend (`wwwroot/styles.css`, `wwwroot/app.js`):**
+  - Aplicado `content-visibility: auto` nas grades extensas e renderização progressiva em lotes de 60 cards (`IntersectionObserver`) na Biblioteca e Lojas.
+  - Congelamento de animações CSS e timers JS (`clock` / barra do player) quando hibernado; mantido efeito cristal/vidro e fundo desfocado em todas as skins, removendo `-webkit-box-reflect` apenas das grades massivas para economia de VRAM.
+- **Benchmarks Reais Medidos (LumeStation + todos os processos WebView2):**
+  - **Instalado (`app\LumeStation.exe`):** de ~602 MB para **121,4 MB** ativo e **58,8 MB / 0,0% CPU** minimizado/jogando (`BelowNormal`).
+  - **Portable (`LumeStation PORTABLE\LumeStation.exe`):** de ~635 MB para **134,0 MB** ativo e **72,8 MB / 0,03% CPU** minimizado/jogando (`BelowNormal`).
+
+### Identidade Visual, Skins, Lojas BR & Streamings (2026-12-11)
+- **Rebrand para LumeStation:** novo logo geométrico esmeralda-lima (`LS`) em SVG (`wwwroot/lume-icon.svg`) e ícone multi-resolução (`assets/lume.ico`).
+- **Ordem das Skins & Barra Global:** ordem atualizada para **PS5 (padrão) → Orbit → LUME Hub → Big Picture → Shelf 3D → Xbox → Switch → Sidebar**; barra global no topo presente em todas as skins exceto `Switch`; fundo suave desfocado do jogo selecionado e efeito vidro/cristal nas capas instaladas em todas as skins.
+- **Player Flutuante Ancorado:** posicionado fixo e alinhado à barra/gaveta Central (`width: 362px; right: 24px; bottom: 92px`), com arraste livre, barra de progresso, volume independente do Windows e atalhos `F5`/`F6`/`F7`/`F10`.
+- **Streamings Oficiais & PIP Sem Bordas (`PipPlayerForm.cs`):** hub com Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Pluto TV e sites personalizados; modo **Borda Infinita** por padrão com controles aparecendo apenas ao passar o mouse e volume independente do sistema.
+- **Lojas Integradas & Promoções em Reais (`Services/StoreDealsService.cs`, `StoreBrowserForm.cs`):** navegador interno de compras estilo Heroic/Orbit, preços oficiais em **R$ (BRL)** (`cc=br` + câmbio USD→BRL ao vivo) e aba **`🏆 Melhores Promoções (GG.deals BR)`**.
+- **Modo Portable Completo:** geração self-contained `win-x64` com `portable.flag` e migração dos perfis, contas, listas IPTV e 373 capas personalizadas para `LumeStation PORTABLE\Data\`.
+
+---
+
+## Histórico Anterior (Resumo)
+
+### [v2.1 – v2.4] — 2026-12-10
+- **Modo Jogo Reversível (`Services/GameModeService.cs`):** plano de energia Alto/Máximo Desempenho, timer 1 ms, GameDVR desativado, pausa de apps/indexadores em segundo plano e limpeza de RAM com restauração 100% segura via `gamemode-snapshot.json`.
+- **Overlay Benchmarks Estilo RTSS (`Overlay/FpsOverlayForm.cs`, `Services/FpsOverlayService.cs`):** layout inspirado em `overlay maior.ovl` (3 gauges segmentados de 11 blocos, NVML, MAHM/RTSS Shared Memory, PresentMon ETW, gráfico Frametime ao vivo, atalhos `F9` / `Shift+F9`).
+- **Central Multimídia & IPTV (`Services/IptvStreamProxy.cs`, `Services/IptvService.cs`):** suporte a Xtream Codes (DNS + login + senha) e M3U/M3U8, proxy HTTP loopback local (`127.0.0.1`) com `hls.min.js` e `mpegts.min.js` embutidos e modo PIP.
+- **Player de Música Integrado:** detecção automática de Spotify, YouTube Music, navegadores e apps instalados via Windows SMTC + controle de volume por sessão CoreAudio.
+- **Skins & Visual:** temas Xbox, Nintendo Switch, Shelf 3D/Crystal, PS5 e Big Picture; capas estilo cristal com brilho/reflexo; tela inicial destacando apenas jogos instalados e Biblioteca diferenciando instalados vs. não instalados.
+- **Capas Automáticas:** download automático de capas ausentes via SteamGridDB com opção de escolha manual por arquivo local e menu de contexto (botão direito) para trocar capa ou abrir pasta do jogo.
+
+### [v1.0 – v2.0] — 2026-12-08 a 2026-12-09
+- Arquitetura nativa `.NET 10 WinForms + Microsoft.Web.WebView2`, navegação completa por controle XInput, perfis de usuário independentes, integração com lojas (Steam, Xbox PC, Epic, GOG, Prime/Luna, EA), catálogo **RecompLauncher** (Novos e Mais Bem Avaliados), varredura de jogos no PC, suporte a emuladores e acompanhamento de troféus/conquistas.

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LUME PIP Stream Player</title>
+  <script src="./lib/hls.min.js"></script>
+  <script src="./lib/mpegts.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; background: #000; overflow: hidden; font-family: 'Segoe UI', sans-serif; color: #fff; }
+    video { width: 100%; height: 100%; object-fit: cover; background: #000; display: block; }
+    .status {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; background: rgba(6, 9, 16, 0.85); text-align: center; padding: 18px; pointer-events: none; transition: opacity 0.25s;
+    }
+    .status.hidden { opacity: 0; }
+    .status strong { font-size: 0.96rem; }
+    .status small { font-size: 0.76rem; color: #94a3b8; max-width: 90%; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <video id="vid" autoplay playsinline></video>
+  <div id="status" class="status">
+    <strong id="st-title">Conectando ao stream...</strong>
+    <small id="st-sub"></small>
+  </div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const id = q.get('id') || '';
+    const title = q.get('title') || 'Stream IPTV';
+    const kind = q.get('kind') || 'live';
+    const poster = q.get('poster') || '';
+    const url = q.get('url') || '';
+    const proxyBase = (q.get('proxy') || '').replace(/\/+$/, '');
+    const startPos = Number(q.get('pos') || 0);
+
+    const video = document.getElementById('vid');
+    document.addEventListener('mouseenter', () => { video.controls = true; });
+    document.addEventListener('mouseleave', () => { video.controls = false; });
+    const st = document.getElementById('status');
+    const stTitle = document.getElementById('st-title');
+    const stSub = document.getElementById('st-sub');
+    stTitle.textContent = `Carregando: ${title}`;
+    stSub.textContent = proxyBase ? 'Conectando via proxy local LUME...' : 'Conectando diretamente...';
+
+    function proxify(rawUrl) {
+      if (!rawUrl || !proxyBase || rawUrl.startsWith(proxyBase)) return rawUrl;
+      return `${proxyBase}/proxy?u=${encodeURIComponent(rawUrl)}`;
+    }
+
+    function hideStatus() { st.classList.add('hidden'); }
+    function setStatus(t, sub = '') { st.classList.remove('hidden'); stTitle.textContent = t; stSub.textContent = sub; }
+
+    video.addEventListener('playing', hideStatus);
+    video.addEventListener('canplay', () => {
+      if (typeof window.__lumePipVol === 'number') video.volume = window.__lumePipVol;
+      if (startPos > 5 && Number.isFinite(video.duration) && startPos < video.duration - 15 && !video.dataset.seeked) {
+        video.dataset.seeked = '1';
+        video.currentTime = startPos;
+      }
+      video.play().catch(() => {});
+    });
+
+    function playMpegTs(streamUrl) {
+      if (window.mpegts && window.mpegts.isSupported()) {
+        try {
+          setStatus(`Carregando TS: ${title}`, 'Aguardando pacotes de vídeo...');
+          const player = window.mpegts.createPlayer(
+            { type: 'mpegts', isLive: kind === 'live', url: proxify(streamUrl) },
+            { enableWorker: true, stashInitialSize: 128 * 1024 }
+          );
+          player.attachMediaElement(video);
+          player.load();
+          player.play().catch(() => {});
+          player.on(window.mpegts.Events.ERROR, (errType, errDetail) => {
+            try { player.destroy(); } catch {}
+            video.src = proxify(streamUrl);
+            video.play().catch(() => setStatus('Canal indisponível ou codec H.265/AC-3.', `${errType || ''} ${errDetail || ''}`.trim()));
+          });
+          return true;
+        } catch {}
+      }
+      return false;
+    }
+
+    function loadStream(rawUrl) {
+      if (!rawUrl) { setStatus('URL de stream vazia.'); return; }
+      const pUrl = proxify(rawUrl);
+      const isTs = /\.ts(\?|$)/i.test(rawUrl);
+      const isHls = /\.m3u8(\?|$)/i.test(rawUrl) || (kind === 'live' && !isTs && !/\.(mp4|mkv|webm)(\?|$)/i.test(rawUrl));
+
+      if (isTs && playMpegTs(rawUrl)) return;
+
+      if (isHls && window.Hls && window.Hls.isSupported()) {
+        const hls = new window.Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 30,
+          liveSyncDurationCount: 3,
+          manifestLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 20000
+        });
+        hls.loadSource(pUrl);
+        hls.attachMedia(video);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          setStatus(`Iniciando: ${title}`, 'Playlist carregada, aguardando quadro de vídeo...');
+          video.play().catch(() => {});
+        });
+        hls.on(window.Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) {
+            const detail = `${data.type || 'erro'} · ${data.details || ''}${data.response?.code ? ` (HTTP ${data.response.code})` : ''}`;
+            hls.destroy();
+            const tsUrl = rawUrl.replace(/\.m3u8(\?|$)/i, '.ts$1');
+            if (!playMpegTs(tsUrl)) {
+              video.src = pUrl;
+              video.play().catch(() => setStatus('Não foi possível reproduzir este canal.', detail));
+            }
+          }
+        });
+      } else {
+        video.src = pUrl;
+        video.play().catch(() => {
+          if (!playMpegTs(rawUrl)) setStatus('Não foi possível reproduzir este stream.');
+        });
+      }
+    }
+
+    loadStream(url);
+
+    setInterval(() => {
+      if (!window.chrome?.webview || !id || video.paused) return;
+      const pos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      if (pos < 3) return;
+      window.chrome.webview.postMessage(JSON.stringify({
+        type: 'pip:progress', id, title, kind, poster, url, pos, dur
+      }));
+    }, 6000);
+  </script>
+</body>
+</html>

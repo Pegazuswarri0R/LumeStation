@@ -1,0 +1,78 @@
+# LumeStation
+
+<p align="center">
+  <img src="./wwwroot/lume-icon.svg" alt="LumeStation Logo" width="96" />
+</p>
+
+<p align="center">
+  <strong>Console Launcher completo, ultraleve e personalizável para PC Windows.</strong><br/>
+  Transforme seu PC em um console de nova geração com 8 skins, lojas integradas em Reais (R$), Modo Jogo reversível, Overlay Benchmarks, Multimídia/Streamings em PIP sem bordas, Jogo Remoto (Apollo/Parsec) e Live Broadcast (FFmpeg GPU + OBS).
+</p>
+
+<p align="center">
+  <strong>Versão atual:</strong> <code>v2.6.0</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+</p>
+
+---
+
+## ⬇ Download para Testers (Versão Portable — Não Precisa Instalar)
+
+1. Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub.
+2. Baixe o arquivo **`LumeStation-v2.6.0-Portable.zip`**.
+3. Extraia em qualquer pasta do seu PC (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`**.
+   - Todos os dados, perfis e capas ficam salvos localmente dentro da pasta `Data\` (modo Portable).
+   - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).
+
+> 💬 **Encontrou algum bug ou tem sugestão de layout?**  
+> Abra uma **[Issue](../../issues/new/choose)** escolhendo *Relatar Bug* ou *Sugestão de Layout / Melhoria*!
+
+---
+
+## ✨ Principais Recursos
+
+- **8 Skins de Console (`F8` para alternar):** `PS5` (padrão), `Orbit`, `LUME Hub`, `Big Picture`, `Shelf 3D`, `Xbox Series`, `Switch` e `Sidebar` — com efeito cristal/vidro nas capas e fundo desfocado dinâmico.
+- **Integração de Lojas & Biblioteca Unificada:** Steam, Xbox PC / Game Pass, Epic Games, GOG Galaxy, Prime Gaming / Luna, EA App, **RecompLauncher** (Novos & Mais Bem Avaliados), Emuladores/ROMs e varredura de jogos locais no PC, com renomeação livre para jogos fora das lojas e capas automáticas via **SteamGridDB**.
+- **Lojas Integradas & Promoções em R$ (BRL):** compre direto dentro do app (estilo Heroic/Orbit) e compare ofertas na aba **Melhores Promoções (GG.deals BR)**.
+- **Desempenho Extremo para Jogar:** hibernação automática real do WebView2 (~60–110 MB de RAM e ~0% de CPU em `BelowNormal` enquanto você joga) + **🚀 Modo Jogo 100% reversível** que pausa tarefas desnecessárias do Windows e restaura tudo ao sair.
+- **Overlay de FPS & Benchmarks (`F9` / `Shift+F9`):** gauges estilo RTSS (GPU, CPU, RAM, VRAM, temperatura, potência, 1%/0.1% Low e gráfico de Frametime).
+- **Multimídia, Streamings Oficiais & PIP Sem Bordas:** Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube, Pluto TV e suporte a listas IPTV (Xtream Codes / M3U8) com janela **PIP Borda Infinita** e volume independente do Windows.
+- **Player de Música Integrado (`F5`/`F6`/`F7`/`F10`):** detecta Spotify, YouTube Music e navegadores via Windows SMTC com controle de volume independente.
+- **📡 Central de Transmissão (`Transmitir`):**
+  - **Jogo Remoto:** instalação sob consentimento e auto-calibração GPU/rede de **Apollo (Moonlight + Monitor Virtual)** e **Parsec (Oficial)** para jogar na Smart TV, Xbox, Nintendo Switch desbloqueado, Tablet ou Celular.
+  - **Live / Broadcast (2 Modos):** **Modo Console Integrado** (FFmpeg acelerado por GPU NVENC/AMF/QSV para Twitch, YouTube, Instagram 9:16, Facebook, Kick e RTMP) + **Modo Estúdio** (OBS Studio + cliente nativo **OBS WebSocket v5**).
+- **Perfis Múltiplos & Controle XInput:** navegação completa por controle Xbox/DualSense/genérico, perfis isolados e acompanhamento de troféus/conquistas.
+
+---
+
+## ⌨ Atalhos Rápidos
+
+| Tecla / Botão | Ação |
+|---|---|
+| `Tab` ou botão **Guide** do controle | Abrir **Central LumeStation** |
+| `F5` / `F6` / `F7` | Música: Anterior / Play-Pause / Próxima |
+| `F8` | Trocar **Skin** do console |
+| `F9` / `Shift+F9` | Ligar/Desligar **Overlay FPS** / Alternar estilo **Benchmarks** |
+| `F10` | Minimizar/Expandir **Player de Música** |
+| `F11` | Alternar **Tela Cheia** |
+| `/` | Pesquisa rápida na Biblioteca |
+| **Clique Direito** em qualquer jogo | Trocar capa (SteamGridDB ou PC), Renomear, Abrir Pasta, Estojo 3D, Favoritar |
+
+---
+
+## 🛠 Compilar do Código-Fonte
+
+Requisitos: **.NET 10 SDK** no Windows x64.
+
+```powershell
+# Build Release (requer .NET 10 Runtime instalado)
+dotnet build LumeConsole.csproj -c Release -o app
+
+# Publicar versão Portable autossuficiente (win-x64)
+dotnet publish LumeConsole.csproj -c Release -r win-x64 --self-contained true -o "LumeStation PORTABLE"
+```
+
+---
+
+## 📋 Histórico de Atualizações
+
+Consulte todas as novidades, otimizações e correções em **[CHANGELOG.md](./CHANGELOG.md)**.

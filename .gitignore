@@ -1,0 +1,32 @@
+# Build outputs & .NET artifacts
+bin/
+obj/
+app/
+*.user
+*.suo
+*.cache
+.vs/
+
+# Portable bundles, archives & personal user data (NEVER commit!)
+Data/
+LumeStation PORTABLE/
+LUME CONSOLE PORTABLE/
+backups/
+releases/
+*.rar
+*.zip
+*.7z
+
+# Local workstation scripts & internal scratch/REA notes
+Estacao_LUME.cmd
+Iniciar LUME CONSOLE.cmd
+CHECKPOINT.md
+ROADMAP.md
+docs/
+
+# Secrets & local configs
+*store-accounts*.json
+*iptv-config*.json
+*broadcast-config*.json
+*prefs*.json
+*.env

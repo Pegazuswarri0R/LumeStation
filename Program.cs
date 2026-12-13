@@ -1,0 +1,2090 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using LumeConsole.Native;
+using LumeConsole.Overlay;
+using LumeConsole.Services;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace LumeConsole;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        bool startWindowed = args.Contains("--windowed", StringComparer.OrdinalIgnoreCase);
+
+        ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, _) => { /* Prevent transient COM/WebView2 abort dialogs */ };
+        Application.Run(new MainForm(startWindowed));
+    }
+}
+
+internal sealed class MainForm : Form
+{
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly ProfileManager _profiles = new();
+    private readonly SettingsStore _store;
+    private readonly LibraryScanner _scanner;
+    private readonly SystemInfoService _sysInfo;
+    private readonly ArtworkColorService _artColors;
+    private readonly RecompCatalogService _recomps;
+    private readonly PcDeepScanner _pcScanner = new();
+    private readonly SteamGridDbService _covers;
+    private readonly StoreAccountsService _accounts;
+    private readonly TrophyService _trophies;
+    private readonly EmulatorService _emulators;
+    private readonly FpsOverlayService _fpsOverlay;
+    private readonly GameModeService _gameMode;
+    private readonly StoreDealsService _deals = new();
+    private readonly IptvService _iptv;
+    private readonly RemotePlayService _remotePlay;
+    private readonly LiveBroadcastService _broadcast;
+    private readonly MediaControlService _media = new();
+    private readonly ToastOverlayForm _toastOverlay = new();
+    private PipPlayerForm? _pipPlayer;
+    private StoreBrowserForm? _storeBrowser;
+    private readonly XInputBridge _xinput = new();
+    private readonly WebView2 _web = new();
+    private readonly System.Windows.Forms.Timer _runningTimer = new() { Interval = 3000 };
+
+    private readonly Dictionary<string, CoreWebView2Environment> _profileWebEnvs = new(StringComparer.OrdinalIgnoreCase);
+
+    private LumePrefs _prefs;
+    private CancellationTokenSource? _autoCoversCts;
+    private bool _isFullscreen;
+    private bool _perfSuspended;
+    private bool _lightBgMode;
+    private int _gameForegroundTicks;
+    private int _unfocusedTicks;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    private Rectangle _savedBounds = new(100, 60, 1440, 860);
+    private string _lastRunningJson = "";
+    private List<GameItem>? _startupGamesCache;
+
+    public MainForm(bool forceWindowed)
+    {
+        _store = new SettingsStore(_profiles);
+        _scanner = new LibraryScanner(_store);
+        _sysInfo = new SystemInfoService(_store);
+        _artColors = new ArtworkColorService(_store);
+        _recomps = new RecompCatalogService(_store);
+        _covers = new SteamGridDbService(_store, _artColors);
+        _accounts = new StoreAccountsService(_store, _profiles);
+        _trophies = new TrophyService(_store);
+        _emulators = new EmulatorService(_store);
+        _fpsOverlay = new FpsOverlayService(_store);
+        _gameMode = new GameModeService(_store);
+        _iptv = new IptvService(_store);
+        _remotePlay = new RemotePlayService(_store, _sysInfo);
+        _broadcast = new LiveBroadcastService(_store, _remotePlay);
+        _prefs = _store.LoadPrefs();
+
+        _remotePlay.OnInstallProgress += (appId, pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("stream:install-progress", new { appId, pct, message = msg }));
+        };
+        _broadcast.OnInstallProgress += (appId, pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("stream:install-progress", new { appId, pct, message = msg }));
+        };
+        _broadcast.OnStatsChanged += stats =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("broadcast:stats", stats));
+        };
+        _broadcast.OnObsStateChanged += obs =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("broadcast:obs-state", obs));
+        };
+
+        Text = "LumeStation";
+        BackColor = Color.FromArgb(7, 8, 12);
+        StartPosition = FormStartPosition.CenterScreen;
+        Size = new Size(1440, 860);
+        MinimumSize = new Size(960, 560);
+        KeyPreview = true;
+
+        try
+        {
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "assets", "lume.ico");
+            Icon = File.Exists(icoPath)
+                ? new Icon(icoPath)
+                : Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        }
+        catch { }
+
+        _web.Dock = DockStyle.Fill;
+        _web.DefaultBackgroundColor = Color.FromArgb(7, 8, 12);
+        Controls.Add(_web);
+
+        ApplyFullscreen(!forceWindowed && _prefs.Fullscreen, persist: false);
+
+        Load += async (_, _) => await InitAsync();
+        Activated += (_, _) => ResumeFromPerformanceMode();
+        MouseDown += (_, _) => ResumeFromPerformanceMode();
+        Resize += async (_, _) =>
+        {
+            if (WindowState == FormWindowState.Minimized && _prefs.AutoPerformanceMode && !_perfSuspended)
+                await EnterPerformanceModeAsync("Minimizado", minimizeWindow: false, showToast: false);
+            else if (WindowState != FormWindowState.Minimized && (_perfSuspended || _lightBgMode || !_web.Visible))
+                ResumeFromPerformanceMode();
+        };
+        FormClosing += (_, _) =>
+        {
+            _runningTimer.Stop();
+            _fpsOverlay.Dispose();
+            _gameMode.Dispose();
+            _broadcast.Dispose();
+            _media.Dispose();
+            _pipPlayer?.ForceDispose();
+            _storeBrowser?.ForceDispose();
+            IptvStreamProxy.Stop();
+            _toastOverlay.Dispose();
+            _xinput.Dispose();
+        };
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F5)
+        {
+            _ = _media.ControlAsync("prev");
+            SendEvent("hotkey:media", new { action = "prev" });
+            return true;
+        }
+        if (keyData == Keys.F6)
+        {
+            _ = _media.ControlAsync("playpause");
+            SendEvent("hotkey:media", new { action = "playpause" });
+            return true;
+        }
+        if (keyData == Keys.F7)
+        {
+            _ = _media.ControlAsync("next");
+            SendEvent("hotkey:media", new { action = "next" });
+            return true;
+        }
+        if (keyData == Keys.F8)
+        {
+            SendEvent("hotkey:skin", new { });
+            return true;
+        }
+        if (keyData == Keys.F9)
+        {
+            SendEvent("hotkey:fps", new { });
+            return true;
+        }
+        if (keyData == (Keys.F9 | Keys.Shift))
+        {
+            SendEvent("hotkey:fps-style", new { });
+            return true;
+        }
+        if (keyData == Keys.F10)
+        {
+            SendEvent("hotkey:player", new { });
+            return true;
+        }
+        if (keyData == Keys.F11)
+        {
+            ApplyFullscreen(!_isFullscreen, persist: true);
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private async Task InitAsync()
+    {
+        var userDataDir = Path.Combine(_store.DataDir, "WebView2");
+        Directory.CreateDirectory(userDataDir);
+
+        var env = await CoreWebView2Environment.CreateAsync(null, userDataDir, MemoryOptimizer.CreateLeanWebViewOptions());
+        _profileWebEnvs["__main__"] = env;
+        await _web.EnsureCoreWebView2Async(env);
+
+        var core = _web.CoreWebView2;
+        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.IsZoomControlEnabled = false;
+
+        // Pre-scan library once so Steam cache directory is discovered before virtual host mapping (reused by bootstrap)
+        _startupGamesCache = _scanner.ScanAll(_accounts, _emulators);
+
+        var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (!Directory.Exists(wwwroot))
+            wwwroot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+
+        core.SetVirtualHostNameToFolderMapping(
+            "lume.app",
+            wwwroot,
+            CoreWebView2HostResourceAccessKind.Allow);
+
+        core.SetVirtualHostNameToFolderMapping(
+            "lume-art.local",
+            _store.CustomArtDir,
+            CoreWebView2HostResourceAccessKind.Allow);
+
+        IptvStreamProxy.EnsureStarted();
+
+        if (!string.IsNullOrWhiteSpace(_scanner.SteamLibraryCacheDir) &&
+            Directory.Exists(_scanner.SteamLibraryCacheDir))
+        {
+            core.SetVirtualHostNameToFolderMapping(
+                "lume-steam.local",
+                _scanner.SteamLibraryCacheDir,
+                CoreWebView2HostResourceAccessKind.Allow);
+        }
+
+        core.WebMessageReceived += OnWebMessage;
+        core.ProcessFailed += (_, args) =>
+        {
+            // Auto-recover if Chromium renderer/GPU process ever crashes (e.g. GPU driver TDR or video decode error)
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                try
+                {
+                    if (!_web.Visible && WindowState != FormWindowState.Minimized)
+                        _web.Visible = true;
+                    if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                        args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                    {
+                        _web.CoreWebView2?.Reload();
+                    }
+                }
+                catch { }
+            });
+        };
+
+        // Wire native XInput -> WebView2 events
+        _xinput.OnAction += action =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                if (ActiveForm == this)
+                    SendEvent("gamepad:action", new { action });
+            });
+        };
+
+        _xinput.OnGuidePressed += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                ResumeFromPerformanceMode();
+                if (WindowState == FormWindowState.Minimized)
+                    WindowState = FormWindowState.Normal;
+                Activate();
+                SendEvent("gamepad:guide", new { at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+            });
+        };
+
+        _xinput.OnConnectionChanged += (connected, slot, battery) =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                SendEvent("gamepad:connection", new { connected, slot, battery });
+                if (_prefs.NativeToastsEnabled)
+                {
+                    _toastOverlay.Enqueue(
+                        connected ? $"Controle #{slot + 1} conectado" : "Controle desconectado",
+                        connected ? $"Bateria: {TranslateBattery(battery)}" : "Navegação via teclado/mouse",
+                        "🎮",
+                        connected ? Color.FromArgb(74, 222, 128) : Color.FromArgb(148, 163, 184));
+                }
+            });
+        };
+
+        _xinput.Start();
+        _media.OnMediaChanged += snap =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => SendEvent("media:update", snap));
+        };
+        _ = _media.StartAsync();
+
+        // Apply saved FPS overlay state
+        _fpsOverlay.ApplySettings(_prefs.FpsOverlayEnabled, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner);
+
+        _runningTimer.Tick += async (_, _) =>
+        {
+            var running = _scanner.GetRunningGame();
+            var json = JsonSerializer.Serialize(running, JsonOpts);
+            if (json != _lastRunningJson)
+            {
+                _lastRunningJson = json;
+                SendEvent("game:running", running);
+            }
+
+            // Safety guard: never allow WebView2 to remain hidden while the main window is visible on screen
+            if (WindowState != FormWindowState.Minimized && !_web.Visible)
+                ResumeFromPerformanceMode();
+
+            // Accurate foreground detection (treats WebView2 child HWNDs, PIP, and StoreBrowser as active app)
+            bool isMinimized = WindowState == FormWindowState.Minimized;
+            bool isAppForeground = !isMinimized && IsAppWindowForeground();
+            bool inBackground = !isAppForeground || isMinimized;
+
+            if (_prefs.AutoPerformanceMode && running.Running && inBackground)
+            {
+                _gameForegroundTicks++;
+                if (_gameForegroundTicks >= 2 && !_perfSuspended) // ~6s in game -> minimize + full hibernate
+                    await EnterPerformanceModeAsync(running.Name ?? "Jogo", minimizeWindow: true, showToast: true);
+            }
+            else if (_prefs.AutoPerformanceMode && isMinimized && !_perfSuspended)
+            {
+                await EnterPerformanceModeAsync("Minimizado", minimizeWindow: false, showToast: false);
+            }
+            else if (_prefs.AutoPerformanceMode && inBackground && !isMinimized && !running.Running)
+            {
+                // Window is still visible on screen (e.g. user clicked PIP or 2nd monitor):
+                // NEVER hide WebView2 or turn screen black — only apply lightweight background trim!
+                _unfocusedTicks++;
+                if (_unfocusedTicks >= 4 && !_lightBgMode && !_perfSuspended)
+                    EnterLightBackgroundMode();
+            }
+            else if (!inBackground)
+            {
+                _gameForegroundTicks = 0;
+                _unfocusedTicks = 0;
+                if (_perfSuspended || _lightBgMode) ResumeFromPerformanceMode();
+            }
+            else if (!running.Running)
+            {
+                _gameForegroundTicks = 0;
+            }
+        };
+        _runningTimer.Start();
+
+        core.Navigate("https://lume.app/index.html");
+    }
+
+    private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            var root = doc.RootElement;
+            var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+            var cmd = root.TryGetProperty("cmd", out var cmdEl) ? cmdEl.GetString() : null;
+            var payload = root.TryGetProperty("payload", out var payEl) ? payEl : default;
+
+            if (string.IsNullOrWhiteSpace(cmd)) return;
+
+            _ = HandleCommandAsync(id, cmd, payload);
+        }
+        catch { }
+    }
+
+    private async Task HandleCommandAsync(string? id, string cmd, JsonElement payload)
+    {
+        object? result = null;
+        try
+        {
+            switch (cmd)
+            {
+                case "bootstrap":
+                {
+                    var cachedGames = _startupGamesCache;
+                    _startupGamesCache = null;
+                    var games = cachedGames ?? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    var sysCached = _sysInfo.LoadCachedOrQuick();
+                    _prefs = _store.LoadPrefs();
+                    result = new
+                    {
+                        games,
+                        prefs = _prefs,
+                        activeProfile = _profiles.ActiveProfile,
+                        profiles = _profiles.GetAllProfiles(),
+                        askProfileOnStartup = _profiles.AskOnStartup,
+                        accounts = _accounts.GetAccountsSnapshot(),
+                        emulators = _emulators.GetAll(),
+                        trophies = _trophies.GetSummary(),
+                        storage = BuildStorageStats(games),
+                        fps = new
+                        {
+                            enabled = _fpsOverlay.IsEnabled,
+                            style = _prefs.FpsOverlayStyle,
+                            corner = _prefs.FpsOverlayCorner,
+                            presentMonInstalled = _fpsOverlay.IsPresentMonInstalled
+                        },
+                        sysinfo = sysCached,
+                        artColors = _artColors.GetCachedSnapshot(),
+                        running = _scanner.GetRunningGame(),
+                        gamepad = new { connected = _xinput.IsConnected, slot = _xinput.ConnectedSlot, battery = _xinput.BatteryStatus },
+                        media = _media.CurrentSnapshot,
+                        gameMode = _gameMode.GetStatusPayload(),
+                        portable = _profiles.IsPortableMode,
+                        streamProxyBase = IptvStreamProxy.EnsureStarted(),
+                        fullscreen = _isFullscreen,
+                        version = "2.6.0"
+                    };
+                    // Refresh full CIM hardware info in background and push update
+                    _ = Task.Run(async () =>
+                    {
+                        var fresh = await _sysInfo.RefreshAsync();
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("sysinfo:update", fresh));
+                    });
+                    // Auto-sync trophies silently in background if cache is empty or older than 12h
+                    var lastTrophySync = _trophies.GetSummary().LastSyncAt;
+                    if (lastTrophySync == 0 || (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lastTrophySync) > 12 * 3600_000L)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            var synced = await _trophies.SyncAllAsync(games, _accounts);
+                            if (!IsDisposed && IsHandleCreated)
+                                BeginInvoke(() => SendEvent("trophies:update", synced));
+                        });
+                    }
+                    // Pre-warm dominant cover colors in background for snappy card halos (capped at 16 installed titles to keep RAM lean)
+                    _ = Task.Run(async () =>
+                    {
+                        foreach (var g in games.Where(x => x.Installed).Take(16))
+                        {
+                            var url = g.CoverUrl ?? g.HeaderUrl ?? g.HeroUrl;
+                            if (string.IsNullOrWhiteSpace(url)) continue;
+                            var color = await _artColors.GetOrExtractAsync(g.Id, url, _scanner.SteamLibraryCacheDir);
+                            if (color != null && !IsDisposed && IsHandleCreated)
+                                BeginInvoke(() => SendEvent("art:color-ready", new { id = g.Id, color }));
+                        }
+                        // Post-startup working-set trim once initial load settles
+                        await Task.Delay(1500);
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(() =>
+                            {
+                                var pids = MemoryOptimizer.GetWebViewProcessIds(_web.CoreWebView2);
+                                MemoryOptimizer.TrimSelfAndWebViewTree(_web.CoreWebView2?.BrowserProcessId, pids);
+                            });
+                        }
+                    });
+                    break;
+                }
+
+                // ── Profiles Management ──
+                case "profile:create":
+                {
+                    var name = payload.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                    var color = payload.TryGetProperty("avatarColor", out var c) ? c.GetString() ?? "#38bdf8" : "#38bdf8";
+                    var icon = payload.TryGetProperty("avatarIcon", out var ic) ? ic.GetString() ?? "🎮" : "🎮";
+                    bool switchNow = !payload.TryGetProperty("switchNow", out var sw) || sw.GetBoolean();
+                    var created = _profiles.CreateProfile(name, color, icon);
+                    if (switchNow)
+                    {
+                        _profiles.SwitchProfile(created.Id);
+                        ReloadActiveProfileState();
+                    }
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = BuildProfileStatePayload(true, $"Perfil \"{created.Name}\" criado!", games);
+                    break;
+                }
+
+                case "profile:switch":
+                {
+                    var profileId = payload.TryGetProperty("id", out var pid) ? pid.GetString() ?? "" : "";
+                    if (!_profiles.SwitchProfile(profileId))
+                    {
+                        result = new { ok = false, message = "Perfil não encontrado." };
+                        break;
+                    }
+                    ReloadActiveProfileState();
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = BuildProfileStatePayload(true, $"Bem-vindo, {_profiles.ActiveProfile.Name}!", games);
+                    break;
+                }
+
+                case "profile:update":
+                {
+                    var profileId = payload.TryGetProperty("id", out var pid) ? pid.GetString() ?? "" : "";
+                    var name = payload.TryGetProperty("name", out var n) ? n.GetString() : null;
+                    var color = payload.TryGetProperty("avatarColor", out var c) ? c.GetString() : null;
+                    var icon = payload.TryGetProperty("avatarIcon", out var ic) ? ic.GetString() : null;
+                    bool ok = _profiles.UpdateProfile(profileId, name, color, icon);
+                    result = new
+                    {
+                        ok,
+                        activeProfile = _profiles.ActiveProfile,
+                        profiles = _profiles.GetAllProfiles()
+                    };
+                    break;
+                }
+
+                case "profile:delete":
+                {
+                    var profileId = payload.TryGetProperty("id", out var pid) ? pid.GetString() ?? "" : "";
+                    var (ok, msg) = _profiles.DeleteProfile(profileId);
+                    if (ok) ReloadActiveProfileState();
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = BuildProfileStatePayload(ok, msg, games);
+                    break;
+                }
+
+                case "profile:ask-startup":
+                {
+                    bool enabled = payload.TryGetProperty("enabled", out var en) && en.GetBoolean();
+                    _profiles.AskOnStartup = enabled;
+                    result = new { ok = true, askProfileOnStartup = _profiles.AskOnStartup };
+                    break;
+                }
+
+                // ── Trophies ──
+                case "trophies:get":
+                {
+                    result = new { ok = true, trophies = _trophies.GetSummary() };
+                    break;
+                }
+
+                case "trophies:sync":
+                {
+                    var games = _scanner.LastCatalog.Count > 0 ? _scanner.LastCatalog : await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    var summary = await _trophies.SyncAllAsync(games, _accounts, (stage, pct) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("trophies:progress", new { stage, pct }));
+                    });
+                    result = new { ok = true, trophies = summary };
+                    break;
+                }
+
+                case "art:color":
+                {
+                    var gameId = payload.TryGetProperty("id", out var gid) ? gid.GetString() ?? "" : "";
+                    var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    var color = await _artColors.GetOrExtractAsync(gameId, url, _scanner.SteamLibraryCacheDir);
+                    result = new { ok = color != null, id = gameId, color };
+                    break;
+                }
+
+                // ── RecompLauncher Catalog ──
+                case "recomp:catalog":
+                {
+                    bool force = payload.TryGetProperty("force", out var f) && f.GetBoolean();
+                    var search = payload.TryGetProperty("search", out var s) ? s.GetString() : null;
+                    var origin = payload.TryGetProperty("origin", out var o) ? o.GetString() : null;
+                    var sort = payload.TryGetProperty("sort", out var so) ? so.GetString() : "popular";
+                    int limit = payload.TryGetProperty("limit", out var l) && l.TryGetInt32(out var li) ? li : 72;
+
+                    var loaded = await _recomps.LoadCatalogAsync(force);
+                    if (!loaded.Ok && loaded.Items.Count == 0)
+                    {
+                        result = loaded;
+                    }
+                    else
+                    {
+                        result = _recomps.Query(search, origin, sort, limit);
+                    }
+                    break;
+                }
+
+                case "recomp:download":
+                {
+                    var recompId = payload.TryGetProperty("id", out var rid) ? rid.GetString() ?? "" : "";
+                    var (ok, msg, added) = await _recomps.DownloadAndInstallAsync(recompId, (stage, pct) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("recomp:progress", new { id = recompId, stage, pct }));
+                    });
+                    var games = ok ? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators)) : null;
+                    result = new { ok, message = msg, added, games };
+                    break;
+                }
+
+                case "recomp:link":
+                {
+                    var recompId = payload.TryGetProperty("id", out var rid) ? rid.GetString() ?? "" : "";
+                    var entry = _recomps.FindById(recompId);
+                    if (entry == null)
+                    {
+                        result = new { ok = false, message = "Recomp não encontrado." };
+                        break;
+                    }
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = $"Selecionar executável de {entry.Name}",
+                        Filter = "Executáveis (*.exe)|*.exe|Todos os arquivos (*.*)|*.*",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        var added = _recomps.RegisterLinkedRecomp(entry, dlg.FileName);
+                        var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                        result = new { ok = true, message = $"{entry.Name} vinculado à biblioteca!", added, games };
+                    }
+                    else
+                    {
+                        result = new { ok = false, cancelled = true };
+                    }
+                    break;
+                }
+
+                case "recomp:open-releases":
+                {
+                    var recompId = payload.TryGetProperty("id", out var rid) ? rid.GetString() : null;
+                    _recomps.OpenReleasesPage(recompId);
+                    result = new { ok = true };
+                    break;
+                }
+
+                // ── Deep PC Game Scanner ──
+                case "scan:pc":
+                {
+                    bool pickFolder = payload.TryGetProperty("pickFolder", out var pf) && pf.GetBoolean();
+                    string? folder = null;
+                    if (pickFolder)
+                    {
+                        using var fbd = new FolderBrowserDialog
+                        {
+                            Description = "Escolha uma pasta onde seus jogos estão instalados",
+                            UseDescriptionForTitle = true
+                        };
+                        if (fbd.ShowDialog(this) != DialogResult.OK)
+                        {
+                            result = new { ok = false, cancelled = true };
+                            break;
+                        }
+                        folder = fbd.SelectedPath;
+                    }
+
+                    var candidates = await _pcScanner.ScanAsync(folder, _scanner.LastCatalog, (stage, pct) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("scan:progress", new { stage, pct }));
+                    });
+                    result = new { ok = true, folder, candidates };
+                    break;
+                }
+
+                case "scan:import":
+                {
+                    var customList = _store.LoadCustomGames();
+                    int addedCount = 0;
+                    if (payload.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in itemsEl.EnumerateArray())
+                        {
+                            var name = el.TryGetProperty("name", out var n) ? n.GetString() : null;
+                            var exe = el.TryGetProperty("exePath", out var ex) ? ex.GetString() : null;
+                            var dir = el.TryGetProperty("installDir", out var dr) ? dr.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(exe)) continue;
+                            if (customList.Any(c => c.ExePath.Equals(exe, StringComparison.OrdinalIgnoreCase))) continue;
+
+                            customList.Add(new CustomGameEntry
+                            {
+                                Id = $"custom:{Guid.NewGuid():N}",
+                                Name = name.Trim(),
+                                ExePath = exe,
+                                InstallDir = dir ?? Path.GetDirectoryName(exe) ?? "",
+                                Platform = "custom",
+                                AddedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                            });
+                            addedCount++;
+                        }
+                    }
+                    if (addedCount > 0) _store.SaveCustomGames(customList);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok = true, addedCount, games };
+                    break;
+                }
+
+                // ── SteamGridDB Cover Search & Overrides ──
+                case "covers:save-key":
+                {
+                    var key = payload.TryGetProperty("apiKey", out var ak) ? ak.GetString() ?? "" : "";
+                    _prefs.SteamGridDbApiKey = key.Trim();
+                    _store.SavePrefs(_prefs);
+                    result = new { ok = true, hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey) };
+                    break;
+                }
+
+                case "covers:search":
+                {
+                    var query = payload.TryGetProperty("query", out var q) ? q.GetString() ?? "" : "";
+                    var (ok, source, found, error) = await _covers.SearchGamesAsync(query, _prefs.SteamGridDbApiKey);
+                    result = new { ok, source, games = found, error, hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey) };
+                    break;
+                }
+
+                case "covers:assets":
+                {
+                    var providerId = payload.TryGetProperty("providerId", out var pid) ? pid.GetString() ?? "" : "";
+                    var source = payload.TryGetProperty("source", out var src) ? src.GetString() ?? "steam-public" : "steam-public";
+                    var kind = payload.TryGetProperty("kind", out var k) ? k.GetString() ?? "grid" : "grid";
+                    var (ok, assets, error) = await _covers.GetAssetsAsync(providerId, source, kind, _prefs.SteamGridDbApiKey);
+                    result = new { ok, assets, error };
+                    break;
+                }
+
+                case "covers:apply":
+                {
+                    var gameId = payload.TryGetProperty("gameId", out var gid) ? gid.GetString() ?? "" : "";
+                    var kind = payload.TryGetProperty("kind", out var k) ? k.GetString() ?? "grid" : "grid";
+                    var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+
+                    var (ok, localUrl, error) = await _covers.ApplyArtworkAsync(gameId, kind, url);
+                    ArtworkColorDto? newColor = null;
+                    if (ok && kind != "hero" && !string.IsNullOrWhiteSpace(localUrl))
+                        newColor = await _artColors.GetOrExtractAsync(gameId, localUrl, _scanner.SteamLibraryCacheDir);
+
+                    var games = ok ? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators)) : null;
+                    result = new { ok, localUrl, error, color = newColor, games };
+                    break;
+                }
+
+                case "covers:pick-local":
+                {
+                    var gameId = payload.TryGetProperty("gameId", out var gid) ? gid.GetString() ?? "" : "";
+                    var kind = payload.TryGetProperty("kind", out var k) ? k.GetString() ?? "grid" : "grid";
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = kind == "hero" ? "Escolher imagem de fundo (Hero)" : "Escolher capa do jogo",
+                        Filter = "Imagens (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) != DialogResult.OK)
+                    {
+                        result = new { ok = false, cancelled = true };
+                        break;
+                    }
+                    var (ok, localUrl, error) = await _covers.ApplyArtworkAsync(gameId, kind, null, dlg.FileName);
+                    ArtworkColorDto? newColor = null;
+                    if (ok && kind != "hero" && !string.IsNullOrWhiteSpace(localUrl))
+                        newColor = await _artColors.GetOrExtractAsync(gameId, localUrl, _scanner.SteamLibraryCacheDir);
+
+                    var games = ok ? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators)) : null;
+                    result = new { ok, localUrl, error, color = newColor, games };
+                    break;
+                }
+
+                case "covers:auto-fetch":
+                {
+                    if (_autoCoversCts != null)
+                    {
+                        result = new { ok = false, busy = true, message = "Download automático de capas já está em andamento." };
+                        break;
+                    }
+
+                    _autoCoversCts = new CancellationTokenSource();
+                    var ct = _autoCoversCts.Token;
+                    try
+                    {
+                        var catalog = _scanner.LastCatalog.Count > 0
+                            ? _scanner.LastCatalog.ToList()
+                            : await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+
+                        var summary = await _covers.AutoFetchMissingCoversAsync(
+                            catalog,
+                            _prefs.SteamGridDbApiKey,
+                            _scanner.SteamLibraryCacheDir,
+                            (cur, total, found, name) =>
+                            {
+                                if (IsDisposed || !IsHandleCreated) return;
+                                int pct = total > 0 ? Math.Min(100, (int)Math.Round(cur * 100.0 / total)) : 100;
+                                BeginInvoke(() => SendEvent("covers:auto-progress", new
+                                {
+                                    current = cur,
+                                    total,
+                                    found,
+                                    gameName = name,
+                                    pct
+                                }));
+                            },
+                            ct);
+
+                        var refreshed = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                        result = new
+                        {
+                            ok = true,
+                            updated = summary.UpdatedCount,
+                            total = summary.TotalCandidates,
+                            skipped = summary.SkippedCount,
+                            cancelled = summary.Cancelled,
+                            games = refreshed,
+                            artColors = _artColors.GetCachedSnapshot()
+                        };
+                    }
+                    finally
+                    {
+                        _autoCoversCts?.Dispose();
+                        _autoCoversCts = null;
+                    }
+                    break;
+                }
+
+                case "covers:auto-cancel":
+                {
+                    _autoCoversCts?.Cancel();
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "shell:open-url":
+                {
+                    var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(url) &&
+                        (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                         url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+                        result = new { ok = true };
+                    }
+                    else
+                    {
+                        result = new { ok = false };
+                    }
+                    break;
+                }
+
+                case "library:refresh":
+                {
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok = true, games, accounts = _accounts.GetAccountsSnapshot() };
+                    break;
+                }
+
+                case "game:launch":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    var (ok, msg) = _scanner.LaunchGame(gameId, _emulators);
+                    _prefs = _store.LoadPrefs();
+                    if (ok && _prefs.NativeToastsEnabled)
+                        _toastOverlay.Enqueue("Iniciando jogo", msg, "▶", Color.FromArgb(56, 189, 248));
+                    result = new { ok, message = msg, prefs = _prefs };
+                    break;
+                }
+
+                // ── FPS Overlay & PS5 Native Toasts ──
+                case "fps:config":
+                {
+                    bool enabled = payload.TryGetProperty("enabled", out var en) ? en.GetBoolean() : _prefs.FpsOverlayEnabled;
+                    var style = payload.TryGetProperty("style", out var st) ? st.GetString() ?? _prefs.FpsOverlayStyle : _prefs.FpsOverlayStyle;
+                    var corner = payload.TryGetProperty("corner", out var co) ? co.GetString() ?? _prefs.FpsOverlayCorner : _prefs.FpsOverlayCorner;
+
+                    _prefs.FpsOverlayEnabled = enabled;
+                    _prefs.FpsOverlayStyle = style;
+                    _prefs.FpsOverlayCorner = corner;
+                    _store.SavePrefs(_prefs);
+                    _fpsOverlay.ApplySettings(enabled, style, corner);
+
+                    result = new
+                    {
+                        ok = true,
+                        enabled = _fpsOverlay.IsEnabled,
+                        style,
+                        corner,
+                        presentMonInstalled = _fpsOverlay.IsPresentMonInstalled
+                    };
+                    break;
+                }
+
+                case "fps:install-presentmon":
+                {
+                    var (ok, msg) = await _fpsOverlay.InstallPresentMonAsync();
+                    result = new { ok, message = msg, presentMonInstalled = _fpsOverlay.IsPresentMonInstalled };
+                    break;
+                }
+
+                case "toast:test":
+                {
+                    _toastOverlay.Enqueue("LUME CONSOLE", "Notificação estilo PS5 ativa por cima de jogos!", "🏆", Color.FromArgb(124, 92, 255));
+                    result = new { ok = true };
+                    break;
+                }
+
+                // ── Emulators & Classic Consoles ──
+                case "emu:list":
+                {
+                    result = new { ok = true, emulators = _emulators.GetAll() };
+                    break;
+                }
+
+                case "emu:pick-exe":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = $"Selecionar executável do emulador ({emuId.ToUpperInvariant()})",
+                        Filter = "Executáveis (*.exe)|*.exe",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    bool ok = _emulators.SetEmulatorExe(emuId, dlg.FileName);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok, emulators = _emulators.GetAll(), games };
+                    break;
+                }
+
+                case "emu:pick-roms":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    using var fbd = new FolderBrowserDialog
+                    {
+                        Description = $"Escolha a pasta de ROMs / ISOs para {emuId.ToUpperInvariant()}",
+                        UseDescriptionForTitle = true
+                    };
+                    if (fbd.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    bool ok = _emulators.SetRomsDir(emuId, fbd.SelectedPath);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok, emulators = _emulators.GetAll(), games };
+                    break;
+                }
+
+                case "emu:open":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    _emulators.OpenEmulatorApp(emuId);
+                    result = new { ok = true };
+                    break;
+                }
+
+                // ── Media Controls (Live SMTC + Spotify / YouTube Music / Browser / Apps) ──
+                case "media:cmd":
+                {
+                    var action = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+                    bool ok = await _media.ControlAsync(action);
+                    result = new { ok, media = _media.CurrentSnapshot };
+                    break;
+                }
+
+                case "media:state":
+                {
+                    var snap = await _media.RefreshAsync();
+                    result = new { ok = true, media = snap };
+                    break;
+                }
+
+                case "media:cycle-session":
+                {
+                    var snap = await _media.CycleSessionAsync();
+                    result = new { ok = true, media = snap };
+                    break;
+                }
+
+                case "media:open-app":
+                {
+                    var app = payload.TryGetProperty("app", out var ap) ? ap.GetString() ?? "" : "";
+                    result = new { ok = MediaControlService.OpenMusicApp(app) };
+                    break;
+                }
+
+                case "media:seek":
+                {
+                    double pos = payload.TryGetProperty("position", out var ps) && ps.TryGetDouble(out var p) ? p : 0;
+                    bool ok = await _media.SeekAsync(pos);
+                    result = new { ok, media = _media.CurrentSnapshot };
+                    break;
+                }
+
+                case "media:volume":
+                {
+                    int pct = payload.TryGetProperty("percent", out var pc) && pc.TryGetInt32(out var v) ? v : 100;
+                    var snap = _media.SetVolume(pct);
+                    result = new { ok = true, media = snap };
+                    break;
+                }
+
+                case "media:youtube-pip":
+                {
+                    var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+                    OpenYouTubePipNonModal(url);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "pip:open-stream":
+                {
+                    var itemId = payload.TryGetProperty("id", out var iEl) ? iEl.GetString() ?? "" : "";
+                    var title = payload.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "Stream IPTV" : "Stream IPTV";
+                    var kind = payload.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "live" : "live";
+                    var poster = payload.TryGetProperty("poster", out var pEl) ? pEl.GetString() : null;
+                    var url = payload.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? "" : "";
+                    double pos = payload.TryGetProperty("pos", out var psEl) && psEl.TryGetDouble(out var pv) ? pv : 0;
+                    OpenStreamPipNonModal(itemId, title, kind, poster, url, pos);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "pip:open-service":
+                {
+                    var name = payload.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "Streaming" : "Streaming";
+                    var url = payload.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(url)) { result = new { ok = false }; break; }
+                    OpenServicePipNonModal(name, url);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "streaming:open-window":
+                {
+                    var name = payload.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "Streaming" : "Streaming";
+                    var url = payload.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(url)) { result = new { ok = false }; break; }
+                    OpenStreamingWindowNonModal(name, url);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "store:open-browser":
+                {
+                    var store = payload.TryGetProperty("store", out var stEl) ? stEl.GetString() ?? "steam" : "steam";
+                    var customUrl = payload.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                    OpenStoreBrowserNonModal(store, customUrl);
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "store:deals":
+                {
+                    var search = payload.TryGetProperty("search", out var q) ? q.GetString() : null;
+                    var storeFilter = payload.TryGetProperty("store", out var sf) ? sf.GetString() : "all";
+                    var sort = payload.TryGetProperty("sort", out var sr) ? sr.GetString() : "dealrating";
+                    int page = payload.TryGetProperty("page", out var pg) && pg.TryGetInt32(out var pv) ? pv : 0;
+                    var (ok, items, err) = await _deals.GetDealsAsync(search, storeFilter, sort, page);
+                    result = new { ok, items, error = err };
+                    break;
+                }
+
+                case "store:deals-br":
+                {
+                    var (ok, items, rate, err) = await _deals.GetBrazilFeaturedDealsAsync();
+                    result = new { ok, items, rateBrl = Math.Round(rate, 2), error = err };
+                    break;
+                }
+
+                case "store:deal-detail":
+                {
+                    var gameId = payload.TryGetProperty("gameId", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var steamAppId = payload.TryGetProperty("steamAppId", out var saEl) ? saEl.GetString() : null;
+                    var (ok, title, thumb, best, offers, err) = await _deals.GetGameComparisonAsync(gameId, steamAppId);
+                    result = new { ok, title, thumbUrl = thumb, bestPrice = best, offers, error = err };
+                    break;
+                }
+
+                // ── Multimídia / IPTV (Xtream Codes & M3U8) ──
+                case "iptv:overview":
+                {
+                    result = new { ok = true, overview = _iptv.GetOverviewPayload(), streamProxyBase = IptvStreamProxy.EnsureStarted() };
+                    break;
+                }
+
+                case "iptv:open-external":
+                {
+                    var url = payload.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(url)) { result = new { ok = false }; break; }
+                    try
+                    {
+                        var vlcPaths = new[]
+                        {
+                            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VideoLAN", "VLC", "vlc.exe"),
+                            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "VideoLAN", "VLC", "vlc.exe"),
+                            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "mpv", "mpv.exe")
+                        };
+                        var playerExe = vlcPaths.FirstOrDefault(File.Exists);
+                        if (!string.IsNullOrWhiteSpace(playerExe))
+                        {
+                            Process.Start(new ProcessStartInfo { FileName = playerExe, Arguments = $"\"{url}\"", UseShellExecute = false });
+                            result = new { ok = true, player = Path.GetFileNameWithoutExtension(playerExe) };
+                        }
+                        else
+                        {
+                            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+                            result = new { ok = true, player = "Sistema" };
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result = new { ok = false, error = ex.Message };
+                    }
+                    break;
+                }
+
+                case "iptv:add-source":
+                {
+                    var name = payload.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                    var type = payload.TryGetProperty("type", out var t) ? t.GetString() ?? "xtream" : "xtream";
+                    var server = payload.TryGetProperty("serverUrl", out var s) ? s.GetString() ?? "" : "";
+                    var user = payload.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
+                    var pass = payload.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+                    var (ok, msg, src) = await _iptv.AddAndLoadSourceAsync(name, type, server, user, pass);
+                    result = new { ok, message = msg, source = src, overview = _iptv.GetOverviewPayload() };
+                    break;
+                }
+
+                case "iptv:pick-m3u":
+                {
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = "Selecionar lista M3U / M3U8 local",
+                        Filter = "Listas IPTV (*.m3u;*.m3u8)|*.m3u;*.m3u8|Todos os arquivos (*.*)|*.*",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) != DialogResult.OK)
+                    {
+                        result = new { ok = false, cancelled = true };
+                        break;
+                    }
+                    result = new { ok = true, path = dlg.FileName, name = Path.GetFileNameWithoutExtension(dlg.FileName) };
+                    break;
+                }
+
+                case "iptv:load":
+                {
+                    var sid = payload.TryGetProperty("sourceId", out var si) ? si.GetString() : null;
+                    var (ok, msg) = await _iptv.LoadActiveSourceAsync(sid);
+                    result = new { ok, message = msg, overview = _iptv.GetOverviewPayload() };
+                    break;
+                }
+
+                case "iptv:remove-source":
+                {
+                    var sid = payload.TryGetProperty("id", out var si) ? si.GetString() ?? "" : "";
+                    bool ok = _iptv.RemoveSource(sid);
+                    result = new { ok, overview = _iptv.GetOverviewPayload() };
+                    break;
+                }
+
+                case "iptv:query":
+                {
+                    var kind = payload.TryGetProperty("kind", out var k) ? k.GetString() ?? "live" : "live";
+                    var cat = payload.TryGetProperty("category", out var c) ? c.GetString() : null;
+                    var search = payload.TryGetProperty("search", out var s) ? s.GetString() : null;
+                    int limit = payload.TryGetProperty("limit", out var l) && l.TryGetInt32(out var lv) ? lv : 90;
+                    result = _iptv.QueryItems(kind, cat, search, limit);
+                    break;
+                }
+
+                case "iptv:series-info":
+                {
+                    var streamId = payload.TryGetProperty("streamId", out var si) ? si.GetString() ?? "" : "";
+                    var (ok, eps, plot, backdrop, err) = await _iptv.GetSeriesEpisodesAsync(streamId);
+                    result = new { ok, episodes = eps, plot, backdrop, error = err };
+                    break;
+                }
+
+                case "iptv:toggle-mylist":
+                {
+                    var itemId = payload.TryGetProperty("id", out var iid) ? iid.GetString() ?? "" : "";
+                    bool added = _iptv.ToggleMyList(itemId);
+                    result = new { ok = true, added, overview = _iptv.GetOverviewPayload() };
+                    break;
+                }
+
+                case "iptv:save-progress":
+                {
+                    var prog = new IptvWatchProgress
+                    {
+                        ItemId = payload.TryGetProperty("itemId", out var ii) ? ii.GetString() ?? "" : "",
+                        Title = payload.TryGetProperty("title", out var tt) ? tt.GetString() ?? "" : "",
+                        SubTitle = payload.TryGetProperty("subTitle", out var st) ? st.GetString() ?? "" : "",
+                        Kind = payload.TryGetProperty("kind", out var kk) ? kk.GetString() ?? "movie" : "movie",
+                        PosterUrl = payload.TryGetProperty("posterUrl", out var pu) ? pu.GetString() : null,
+                        StreamUrl = payload.TryGetProperty("streamUrl", out var su) ? su.GetString() ?? "" : "",
+                        PositionSec = payload.TryGetProperty("positionSec", out var ps) && ps.TryGetDouble(out var psv) ? psv : 0,
+                        DurationSec = payload.TryGetProperty("durationSec", out var ds) && ds.TryGetDouble(out var dsv) ? dsv : 0
+                    };
+                    _iptv.SaveWatchProgress(prog);
+                    result = new { ok = true, overview = _iptv.GetOverviewPayload() };
+                    break;
+                }
+
+                case "media:youtube-tv":
+                {
+                    OpenYouTubeTvNonModal();
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "perf:suspend":
+                {
+                    await EnterPerformanceModeAsync("Manual");
+                    result = new { ok = true, suspended = _perfSuspended };
+                    break;
+                }
+
+                // ── Modo Jogo (100% Reversível) ──
+                case "gamemode:status":
+                {
+                    result = new { ok = true, gameMode = _gameMode.GetStatusPayload() };
+                    break;
+                }
+
+                case "gamemode:enable":
+                {
+                    var runningPid = _scanner.GetRunningGame().Pid;
+                    var (ok, msg, st) = await Task.Run(() => _gameMode.Enable(runningPid));
+                    if (ok && _prefs.NativeToastsEnabled)
+                        _toastOverlay.Enqueue("🚀 MODO JOGO ATIVADO", "Energia máxima + processos otimizados para FPS", "🚀", Color.FromArgb(74, 222, 128));
+                    result = new { ok, message = msg, gameMode = st };
+                    break;
+                }
+
+                case "gamemode:disable":
+                {
+                    var (ok, msg, st) = await Task.Run(() => _gameMode.Disable());
+                    if (ok && _prefs.NativeToastsEnabled)
+                        _toastOverlay.Enqueue("↩ MODO NORMAL RESTAURADO", "Plano de energia, apps e serviços reativados", "✅", Color.FromArgb(56, 189, 248));
+                    result = new { ok, message = msg, gameMode = st };
+                    break;
+                }
+
+                case "gamemode:elevate":
+                {
+                    bool launched = _gameMode.TryRelaunchAsAdmin();
+                    if (launched)
+                    {
+                        BeginInvoke(() => Close());
+                    }
+                    result = new { ok = launched, message = launched ? "Reiniciando como Administrador..." : "Elevação cancelada pelo usuário." };
+                    break;
+                }
+
+                case "game:install":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    var (ok, msg) = _scanner.InstallGame(gameId);
+                    result = new { ok, message = msg };
+                    break;
+                }
+
+                case "store:login":
+                {
+                    var store = payload.TryGetProperty("store", out var st) ? st.GetString() ?? "steam" : "steam";
+                    var (synced, syncMsg) = await OpenStoreLoginNonModalAsync(store);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new
+                    {
+                        ok = synced,
+                        store,
+                        message = string.IsNullOrWhiteSpace(syncMsg)
+                            ? "Janela de login fechada."
+                            : syncMsg,
+                        accounts = _accounts.GetAccountsSnapshot(),
+                        storage = BuildStorageStats(games),
+                        games
+                    };
+                    break;
+                }
+
+                case "store:sync":
+                {
+                    var store = payload.TryGetProperty("store", out var st) ? st.GetString() ?? "" : "";
+                    bool ok = false;
+                    string msg = "Use Fazer Login para sincronizar esta loja.";
+                    if (store.Equals("steam", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var r = await _accounts.SyncSteamOwnedAsync();
+                        ok = r.Ok; msg = r.Message;
+                    }
+                    else if (store.Equals("epic", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var r = _accounts.SyncEpicLocalCatalog();
+                        ok = r.Ok; msg = r.Message;
+                    }
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok, message = msg, accounts = _accounts.GetAccountsSnapshot(), games };
+                    break;
+                }
+
+                case "store:disconnect":
+                {
+                    var store = payload.TryGetProperty("store", out var st) ? st.GetString() ?? "" : "";
+                    _accounts.Disconnect(store);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok = true, message = $"Conta {store.ToUpperInvariant()} desconectada.", accounts = _accounts.GetAccountsSnapshot(), games };
+                    break;
+                }
+
+                case "game:open-folder":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    result = new { ok = _scanner.OpenFolder(gameId) };
+                    break;
+                }
+
+                case "game:close-running":
+                {
+                    result = new { ok = _scanner.CloseRunningGame() };
+                    break;
+                }
+
+                case "game:add-custom":
+                {
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = "Selecionar executável do jogo (.exe)",
+                        Filter = "Executáveis (*.exe;*.lnk;*.bat)|*.exe;*.lnk;*.bat|Todos os arquivos (*.*)|*.*",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        var exe = dlg.FileName;
+                        var name = Path.GetFileNameWithoutExtension(exe);
+                        var customList = _store.LoadCustomGames();
+                        var entry = new CustomGameEntry
+                        {
+                            Id = $"custom:{Guid.NewGuid():N}",
+                            Name = name,
+                            ExePath = exe,
+                            InstallDir = Path.GetDirectoryName(exe) ?? "",
+                            AddedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        };
+                        customList.Add(entry);
+                        _store.SaveCustomGames(customList);
+                        var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                        result = new { ok = true, added = entry, games };
+                    }
+                    else
+                    {
+                        result = new { ok = false, cancelled = true };
+                    }
+                    break;
+                }
+
+                case "game:rename":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    var newName = payload.TryGetProperty("name", out var n) ? (n.GetString() ?? "").Trim() : "";
+                    if (string.IsNullOrWhiteSpace(gameId))
+                    {
+                        result = new { ok = false, message = "Jogo inválido." };
+                        break;
+                    }
+
+                    // Update custom-games.json directly when present (manual games, PC deep-scanned games, recomps)
+                    var customList = _store.LoadCustomGames();
+                    var customEntry = customList.FirstOrDefault(c => c.Id.Equals(gameId, StringComparison.OrdinalIgnoreCase));
+                    if (customEntry != null && !string.IsNullOrWhiteSpace(newName))
+                    {
+                        customEntry.Name = newName;
+                        _store.SaveCustomGames(customList);
+                    }
+
+                    // Also persist in game-title-overrides.json (covers emulator ROMs & any other non-store entries)
+                    var titleMap = _store.LoadTitleOverrides();
+                    if (string.IsNullOrWhiteSpace(newName))
+                        titleMap.Remove(gameId);
+                    else
+                        titleMap[gameId] = newName;
+                    _store.SaveTitleOverrides(titleMap);
+
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok = true, id = gameId, name = newName, games };
+                    break;
+                }
+
+                case "game:remove-custom":
+                {
+                    var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
+                    var customList = _store.LoadCustomGames();
+                    int removed = customList.RemoveAll(c => c.Id == gameId);
+                    if (removed > 0) _store.SaveCustomGames(customList);
+                    var titleMap = _store.LoadTitleOverrides();
+                    if (titleMap.Remove(gameId)) _store.SaveTitleOverrides(titleMap);
+                    var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    result = new { ok = removed > 0, games };
+                    break;
+                }
+
+                case "prefs:save":
+                {
+                    var incoming = JsonSerializer.Deserialize<LumePrefs>(payload.GetRawText(), JsonOpts);
+                    if (incoming != null)
+                    {
+                        _prefs = incoming;
+                        _store.SavePrefs(_prefs);
+                        if (_prefs.Fullscreen != _isFullscreen)
+                            ApplyFullscreen(_prefs.Fullscreen, persist: false);
+                    }
+                    result = new { ok = true, prefs = _prefs };
+                    break;
+                }
+
+                // ── Remote Play (Apollo / Sunshine + Parsec Official) ──
+                case "remote:status":
+                {
+                    var st = await Task.Run(() => _remotePlay.GetStatus());
+                    result = new { ok = true, status = st };
+                    break;
+                }
+
+                case "remote:diagnose":
+                {
+                    var diag = await _remotePlay.RunDiagnosticsAsync();
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok = true, diag, status = st };
+                    break;
+                }
+
+                case "remote:install":
+                {
+                    var appId = payload.TryGetProperty("appId", out var a) ? a.GetString() ?? "" : "";
+                    var (ok, msg) = await _remotePlay.InstallAppAsync(appId);
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "remote:auto-config":
+                {
+                    var hostId = payload.TryGetProperty("hostId", out var h) ? h.GetString() : null;
+                    var (ok, msg) = await _remotePlay.AutoConfigureHostAsync(hostId);
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "remote:start-host":
+                {
+                    var hostId = payload.TryGetProperty("hostId", out var h) ? h.GetString() : null;
+                    var (ok, msg) = await _remotePlay.StartHostAsync(hostId);
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "remote:stop-host":
+                {
+                    var hostId = payload.TryGetProperty("hostId", out var h) ? h.GetString() : null;
+                    var (ok, msg) = await _remotePlay.StopHostAsync(hostId);
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "remote:open-pin":
+                {
+                    var pinUrl = payload.TryGetProperty("url", out var u) && !string.IsNullOrWhiteSpace(u.GetString())
+                        ? u.GetString()!
+                        : "https://localhost:47990/pin";
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo { FileName = pinUrl, UseShellExecute = true });
+                        result = new { ok = true, url = pinUrl };
+                    }
+                    catch (Exception ex)
+                    {
+                        result = new { ok = false, message = ex.Message };
+                    }
+                    break;
+                }
+
+                case "remote:launch-parsec":
+                {
+                    var (ok, msg) = _remotePlay.LaunchParsec();
+                    var st = _remotePlay.GetStatus();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                // ── Live Broadcast (Mode 1: FFmpeg GPU Console Engine + Mode 2: OBS Studio WebSocket v5) ──
+                case "broadcast:overview":
+                {
+                    var devices = await _broadcast.ListAudioDevicesAsync();
+                    var ov = _broadcast.GetOverview(devices);
+                    var diag = _remotePlay.BuildQuickDiag();
+                    result = new { ok = true, overview = ov, diag };
+                    break;
+                }
+
+                case "broadcast:save-config":
+                {
+                    var cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(payload.GetRawText(), JsonOpts);
+                    var saved = _broadcast.SaveConfig(cfg ?? new BroadcastConfigDto());
+                    result = new { ok = true, config = saved };
+                    break;
+                }
+
+                case "broadcast:auto-optimize":
+                {
+                    var cfg = await _broadcast.AutoOptimizeConfigAsync();
+                    var diag = _remotePlay.BuildQuickDiag();
+                    result = new { ok = true, config = cfg, diag };
+                    break;
+                }
+
+                case "broadcast:install-ffmpeg":
+                {
+                    var (ok, msg) = await _broadcast.InstallFfmpegAsync();
+                    var devices = ok ? await _broadcast.ListAudioDevicesAsync() : new List<string>();
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview(devices) };
+                    break;
+                }
+
+                case "broadcast:list-audio":
+                {
+                    var devices = await _broadcast.ListAudioDevicesAsync();
+                    result = new { ok = true, devices };
+                    break;
+                }
+
+                case "broadcast:start":
+                {
+                    BroadcastConfigDto? cfg = null;
+                    if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
+                        cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
+                    var (ok, msg) = await _broadcast.StartConsoleStreamAsync(cfg);
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:stop":
+                {
+                    var (ok, msg) = await _broadcast.StopConsoleStreamAsync();
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:obs-install":
+                {
+                    var (ok, msg) = await _broadcast.InstallObsAsync();
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:obs-autoconfig":
+                {
+                    var (ok, msg) = await _broadcast.AutoConfigureObsAsync();
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:obs-launch":
+                {
+                    bool min = payload.TryGetProperty("minimized", out var m) && m.GetBoolean();
+                    var (ok, msg) = _broadcast.LaunchObs(min);
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:obs-connect":
+                {
+                    var host = payload.TryGetProperty("host", out var h) ? h.GetString() : null;
+                    int? port = payload.TryGetProperty("port", out var p) && p.TryGetInt32(out var pv) ? pv : null;
+                    var pwd = payload.TryGetProperty("password", out var pw) ? pw.GetString() : null;
+                    var (ok, msg, obsState) = await _broadcast.ConnectObsAsync(host, port, pwd);
+                    result = new { ok, message = msg, obs = obsState };
+                    break;
+                }
+
+                case "broadcast:obs-disconnect":
+                {
+                    await _broadcast.DisconnectObsAsync();
+                    result = new { ok = true, overview = _broadcast.GetOverview() };
+                    break;
+                }
+
+                case "broadcast:obs-action":
+                {
+                    var act = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+                    var tgt = payload.TryGetProperty("target", out var t) ? t.GetString() : null;
+                    var (ok, msg, obsState) = await _broadcast.ObsActionAsync(act, tgt);
+                    result = new { ok, message = msg, obs = obsState };
+                    break;
+                }
+
+                case "window:fullscreen":
+                {
+                    bool next = payload.TryGetProperty("enabled", out var en)
+                        ? en.GetBoolean()
+                        : !_isFullscreen;
+                    ApplyFullscreen(next, persist: true);
+                    result = new { ok = true, fullscreen = _isFullscreen };
+                    break;
+                }
+
+                case "window:minimize":
+                {
+                    WindowState = FormWindowState.Minimized;
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "window:quit":
+                {
+                    result = new { ok = true };
+                    BeginInvoke(Close);
+                    break;
+                }
+
+                default:
+                    result = new { ok = false, error = $"Unknown command: {cmd}" };
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            result = new { ok = false, error = ex.Message };
+        }
+
+        if (!string.IsNullOrEmpty(id))
+            SendResponse(id, result);
+    }
+
+    private void OpenYouTubeTvNonModal()
+    {
+        var ytDir = Path.Combine(_store.ProfileWebViewDir, "youtube-tv");
+        BeginInvoke(() =>
+        {
+            try
+            {
+                var form = new YouTubeTvForm(ytDir, Icon);
+                form.FormClosed += (_, _) =>
+                {
+                    form.Dispose();
+                    if (!IsDisposed) Activate();
+                };
+                form.Show(this);
+                form.BringToFront();
+                form.Activate();
+            }
+            catch { }
+        });
+    }
+
+    private PipPlayerForm EnsurePipForm()
+    {
+        if (_pipPlayer == null || _pipPlayer.IsDisposed)
+        {
+            var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
+            var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+            if (!Directory.Exists(wwwroot)) wwwroot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+            _pipPlayer = new PipPlayerForm(pipDir, wwwroot, Icon);
+            _pipPlayer.OnWatchProgress += (id, title, kind, poster, url, pos, dur) =>
+            {
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(url)) return;
+                _iptv.SaveWatchProgress(new IptvWatchProgress
+                {
+                    ItemId = id,
+                    Title = title,
+                    Kind = kind,
+                    PosterUrl = poster,
+                    StreamUrl = url,
+                    PositionSec = pos,
+                    DurationSec = dur
+                });
+            };
+        }
+        return _pipPlayer;
+    }
+
+    private void OpenYouTubePipNonModal(string? url)
+    {
+        BeginInvoke(async () =>
+        {
+            try { await EnsurePipForm().OpenYouTubePipAsync(url); }
+            catch { }
+        });
+    }
+
+    private void OpenStreamPipNonModal(string itemId, string title, string kind, string? poster, string streamUrl, double pos)
+    {
+        BeginInvoke(async () =>
+        {
+            try { await EnsurePipForm().OpenStreamPipAsync(itemId, title, kind, poster, streamUrl, pos); }
+            catch { }
+        });
+    }
+
+    private void OpenServicePipNonModal(string serviceName, string url)
+    {
+        BeginInvoke(async () =>
+        {
+            try { await EnsurePipForm().OpenServicePipAsync(serviceName, url); }
+            catch { }
+        });
+    }
+
+    private void OpenStreamingWindowNonModal(string serviceName, string url)
+    {
+        var pipDir = Path.Combine(_store.ProfileWebViewDir, "pip-player");
+        BeginInvoke(async () =>
+        {
+            try
+            {
+                var form = new Form
+                {
+                    Text = $"LumeStation — {serviceName}",
+                    Size = new Size(1280, 780),
+                    MinimumSize = new Size(860, 520),
+                    StartPosition = FormStartPosition.CenterScreen,
+                    BackColor = Color.Black,
+                    Icon = Icon
+                };
+                var top = new Panel
+                {
+                    Dock = DockStyle.Top,
+                    Height = 38,
+                    BackColor = Color.FromArgb(14, 18, 28),
+                    Padding = new Padding(10, 4, 10, 4)
+                };
+                var lbl = new Label
+                {
+                    Text = $"📺 {serviceName} — Sessão compartilhada com o PIP",
+                    ForeColor = Color.FromArgb(203, 213, 225),
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                };
+                var btnToPip = new Button
+                {
+                    Text = "🪟 Passar para PIP sem bordas",
+                    Dock = DockStyle.Right,
+                    Width = 200,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.FromArgb(16, 185, 129),
+                    ForeColor = Color.FromArgb(4, 14, 10),
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    Cursor = Cursors.Hand
+                };
+                btnToPip.FlatAppearance.BorderSize = 0;
+
+                var wv = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Black };
+                btnToPip.Click += (_, _) =>
+                {
+                    var curUrl = wv.CoreWebView2?.Source;
+                    if (string.IsNullOrWhiteSpace(curUrl)) curUrl = url;
+                    form.Close();
+                    OpenServicePipNonModal(serviceName, curUrl);
+                };
+
+                top.Controls.Add(lbl);
+                top.Controls.Add(btnToPip);
+                form.Controls.Add(wv);
+                form.Controls.Add(top);
+                form.Show(this);
+                form.BringToFront();
+
+                Directory.CreateDirectory(pipDir);
+                var env = await CoreWebView2Environment.CreateAsync(null, pipDir);
+                await wv.EnsureCoreWebView2Async(env);
+                wv.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                wv.CoreWebView2.NewWindowRequested += (_, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Uri))
+                    {
+                        e.Handled = true;
+                        wv.CoreWebView2.Navigate(e.Uri);
+                    }
+                };
+                wv.CoreWebView2.Navigate(url);
+            }
+            catch { }
+        });
+    }
+
+    private void OpenStoreBrowserNonModal(string storeId, string? customUrl = null)
+    {
+        BeginInvoke(async () =>
+        {
+            try
+            {
+                if (_storeBrowser == null || _storeBrowser.IsDisposed)
+                {
+                    var loginDir = Path.Combine(_store.ProfileWebViewDir, "login-browser");
+                    _storeBrowser = new StoreBrowserForm(loginDir, Icon);
+                    _storeBrowser.OnRequestSync += store =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke(() => SendEvent("store:browser-sync", new { store }));
+                    };
+                }
+                await _storeBrowser.NavigateToStoreAsync(storeId, customUrl);
+            }
+            catch { }
+        });
+    }
+
+    private bool IsAppWindowForeground()
+    {
+        if (ActiveForm != null) return true;
+        try
+        {
+            var fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            if (fg == Handle || IsChild(Handle, fg)) return true;
+            GetWindowThreadProcessId(fg, out uint fgPid);
+            if (fgPid == (uint)Environment.ProcessId) return true;
+            var wvPids = MemoryOptimizer.GetWebViewProcessIds(_web.CoreWebView2);
+            if (wvPids.Contains(fgPid)) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private void EnterLightBackgroundMode()
+    {
+        if (_lightBgMode || _perfSuspended) return;
+        _lightBgMode = true;
+        try
+        {
+            _xinput.SetLowPowerMode(true);
+            MemoryOptimizer.SetProcessLowPriority(true);
+            var wvPids = MemoryOptimizer.GetWebViewProcessIds(_web.CoreWebView2);
+            MemoryOptimizer.TrimSelfAndWebViewTree(_web.CoreWebView2?.BrowserProcessId, wvPids);
+        }
+        catch { }
+    }
+
+    private async Task EnterPerformanceModeAsync(string reason, bool minimizeWindow = true, bool showToast = true)
+    {
+        if (_perfSuspended || _web.CoreWebView2 == null) return;
+        try
+        {
+            if (minimizeWindow && WindowState != FormWindowState.Minimized)
+                WindowState = FormWindowState.Minimized;
+
+            // Only hide & visually suspend WebView2 when the window is actually minimized — NEVER blank a visible window!
+            if (WindowState != FormWindowState.Minimized)
+            {
+                EnterLightBackgroundMode();
+                return;
+            }
+
+            _perfSuspended = true;
+            _lightBgMode = false;
+            SendEvent("perf:hibernate", new { reason });
+            _media.SetSuspended(true);
+            _xinput.SetLowPowerMode(true);
+            MemoryOptimizer.SetProcessLowPriority(true);
+
+            await Task.Delay(120);
+            if (!_perfSuspended || _web.CoreWebView2 == null || IsDisposed || WindowState != FormWindowState.Minimized)
+            {
+                if (WindowState != FormWindowState.Minimized) ResumeFromPerformanceMode();
+                return;
+            }
+
+            var core = _web.CoreWebView2;
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            // WebView2 requires the control to be hidden before TrySuspendAsync() will actually suspend Chromium's renderer!
+            _web.Visible = false;
+            await core.TrySuspendAsync();
+
+            if (showToast && _prefs.NativeToastsEnabled)
+                _toastOverlay.Enqueue("Modo Desempenho Ativo", $"LumeStation hibernado ({reason}) · ~0% CPU", "⚡", Color.FromArgb(101, 232, 23));
+
+            var wvPids = MemoryOptimizer.GetWebViewProcessIds(core);
+            MemoryOptimizer.TrimSelfAndWebViewTree(core.BrowserProcessId, wvPids, secondPassDelayMs: 650);
+        }
+        catch { }
+    }
+
+    private void ResumeFromPerformanceMode()
+    {
+        _unfocusedTicks = 0;
+        _gameForegroundTicks = 0;
+        bool wasSuspended = _perfSuspended;
+        bool wasLight = _lightBgMode;
+        _perfSuspended = false;
+        _lightBgMode = false;
+        if (!wasSuspended && !wasLight && _web.Visible) return;
+        try
+        {
+            MemoryOptimizer.SetProcessLowPriority(false);
+            if (!_web.Visible) _web.Visible = true;
+            if (wasSuspended) _web.CoreWebView2?.Resume();
+            _media.SetSuspended(false);
+            _xinput.SetLowPowerMode(false);
+            if (wasSuspended) SendEvent("perf:wake", new { });
+        }
+        catch { }
+    }
+
+    private static string TranslateBattery(string b) => b switch
+    {
+        "wired" => "Conectado por cabo",
+        "full" => "Cheia (100%)",
+        "medium" => "Média (~65%)",
+        "low" => "Baixa (~25%)",
+        "empty" => "Crítica!",
+        _ => "Ativo"
+    };
+
+    private Task<(bool Synced, string Message)> OpenStoreLoginNonModalAsync(string store)
+    {
+        var tcs = new TaskCompletionSource<(bool, string)>();
+        var loginDir = Path.Combine(_store.ProfileWebViewDir, "login-browser");
+
+        // Post to the UI message loop so we are completely outside WebMessageReceived's COM stack!
+        BeginInvoke(() =>
+        {
+            try
+            {
+                var form = new StoreLoginForm(store, loginDir, _accounts, Icon);
+                form.FormClosed += (_, _) =>
+                {
+                    tcs.TrySetResult((form.Synced, form.SyncMessage));
+                    form.Dispose();
+                    if (!IsDisposed) Activate();
+                };
+                form.Show(this);
+                form.BringToFront();
+                form.Activate();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetResult((false, $"Não foi possível abrir login: {ex.Message}"));
+            }
+        });
+
+        return tcs.Task;
+    }
+
+    private void ReloadActiveProfileState()
+    {
+        _prefs = _store.LoadPrefs();
+        _accounts.ReloadForActiveProfile();
+        _trophies.ReloadForActiveProfile();
+        _iptv.ReloadForActiveProfile();
+        _broadcast.ReloadForActiveProfile();
+    }
+
+    private async Task<CoreWebView2Environment> GetActiveProfileWebEnvAsync()
+    {
+        var pid = _profiles.ActiveProfile.Id;
+        if (_profileWebEnvs.TryGetValue(pid, out var cached))
+            return cached;
+
+        var dir = _store.ProfileWebViewDir;
+        Directory.CreateDirectory(dir);
+        var env = await CoreWebView2Environment.CreateAsync(null, dir, MemoryOptimizer.CreateLeanWebViewOptions());
+        _profileWebEnvs[pid] = env;
+        return env;
+    }
+
+    private object BuildProfileStatePayload(bool ok, string message, List<GameItem> games) => new
+    {
+        ok,
+        message,
+        activeProfile = _profiles.ActiveProfile,
+        profiles = _profiles.GetAllProfiles(),
+        askProfileOnStartup = _profiles.AskOnStartup,
+        prefs = _prefs,
+        accounts = _accounts.GetAccountsSnapshot(),
+        trophies = _trophies.GetSummary(),
+        storage = BuildStorageStats(games),
+        games
+    };
+
+    private object BuildStorageStats(IReadOnlyList<GameItem> games)
+    {
+        var gamesBytesByDrive = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in games)
+        {
+            if (!g.Installed || g.SizeBytes <= 0 || string.IsNullOrWhiteSpace(g.InstallDir)) continue;
+            var root = Path.GetPathRoot(g.InstallDir);
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            var letter = root.TrimEnd('\\');
+            gamesBytesByDrive[letter] = gamesBytesByDrive.GetValueOrDefault(letter, 0) + g.SizeBytes;
+        }
+
+        var drives = new List<object>();
+        long totalFreeBytes = 0;
+        long totalCapacityBytes = 0;
+
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!d.IsReady || d.DriveType != DriveType.Fixed) continue;
+                var letter = d.Name.TrimEnd('\\');
+                long total = d.TotalSize;
+                long free = d.AvailableFreeSpace;
+                long used = Math.Max(0, total - free);
+                long gameBytes = Math.Min(used, gamesBytesByDrive.GetValueOrDefault(letter, 0));
+                long otherBytes = Math.Max(0, used - gameBytes);
+
+                totalFreeBytes += free;
+                totalCapacityBytes += total;
+
+                drives.Add(new
+                {
+                    letter,
+                    label = string.IsNullOrWhiteSpace(d.VolumeLabel) ? "Disco Local" : d.VolumeLabel,
+                    totalGb = Math.Round(total / 1073741824.0, 1),
+                    freeGb = Math.Round(free / 1073741824.0, 1),
+                    gamesPct = total > 0 ? Math.Round(100.0 * gameBytes / total, 1) : 0,
+                    otherPct = total > 0 ? Math.Round(100.0 * otherBytes / total, 1) : 0,
+                    usedPct = total > 0 ? Math.Round(100.0 * used / total, 1) : 0
+                });
+            }
+            catch { }
+        }
+
+        return new
+        {
+            totalFreeGb = Math.Round(totalFreeBytes / 1073741824.0, 1),
+            totalFreeTb = Math.Round(totalFreeBytes / 1099511627776.0, 2),
+            totalCapacityGb = Math.Round(totalCapacityBytes / 1073741824.0, 1),
+            drives
+        };
+    }
+
+    private void ApplyFullscreen(bool enabled, bool persist)
+    {
+        if (enabled == _isFullscreen && FormBorderStyle == (enabled ? FormBorderStyle.None : FormBorderStyle.Sizable))
+            return;
+
+        if (enabled)
+        {
+            if (!_isFullscreen && WindowState == FormWindowState.Normal)
+                _savedBounds = Bounds;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Normal;
+            Bounds = Screen.FromControl(this).Bounds;
+            _isFullscreen = true;
+        }
+        else
+        {
+            FormBorderStyle = FormBorderStyle.Sizable;
+            WindowState = FormWindowState.Normal;
+            Bounds = _savedBounds;
+            _isFullscreen = false;
+        }
+
+        if (persist)
+        {
+            _prefs.Fullscreen = _isFullscreen;
+            _store.SavePrefs(_prefs);
+        }
+
+        SendEvent("window:fullscreen", new { fullscreen = _isFullscreen });
+    }
+
+    private void SendResponse(string id, object? data)
+    {
+        if (_web.CoreWebView2 == null || IsDisposed) return;
+        var json = JsonSerializer.Serialize(new { type = "response", id, data }, JsonOpts);
+        _web.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    private void SendEvent(string name, object? data)
+    {
+        if (_web.CoreWebView2 == null || IsDisposed) return;
+        var json = JsonSerializer.Serialize(new { type = "event", name, data }, JsonOpts);
+        _web.CoreWebView2.PostWebMessageAsJson(json);
+    }
+}
