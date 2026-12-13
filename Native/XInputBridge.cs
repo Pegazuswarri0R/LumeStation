@@ -43,12 +43,53 @@ public sealed class XInputBridge : IDisposable
     [DllImport("xinput1_4.dll", EntryPoint = "XInputGetBatteryInformation")]
     private static extern uint XInputGetBatteryInformation(uint dwUserIndex, byte devType, out XInputBatteryInformation pBatteryInformation);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] private readonly long _pad1;
+        [FieldOffset(8)] private readonly long _pad2;
+        [FieldOffset(16)] private readonly long _pad3;
+        [FieldOffset(24)] private readonly long _pad4;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public InputUnion U;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    private const uint INPUT_MOUSE = 0;
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
+
     private const ushort BTN_UP = 0x0001;
     private const ushort BTN_DOWN = 0x0002;
     private const ushort BTN_LEFT = 0x0004;
     private const ushort BTN_RIGHT = 0x0008;
     private const ushort BTN_START = 0x0010;
     private const ushort BTN_BACK = 0x0020;
+    private const ushort BTN_LS = 0x0040;
+    private const ushort BTN_RS = 0x0080;
     private const ushort BTN_LB = 0x0100;
     private const ushort BTN_RB = 0x0200;
     private const ushort BTN_GUIDE = 0x0400;
@@ -58,6 +99,8 @@ public sealed class XInputBridge : IDisposable
     private const ushort BTN_Y = 0x8000;
 
     private const short StickDeadzone = 12000;
+    private const float RightStickDeadzone = 5200f;
+    private const byte TriggerClickThreshold = 155;
     private const int RepeatDelayMs = 420;
     private const int RepeatRateMs = 140;
 
@@ -86,7 +129,13 @@ public sealed class XInputBridge : IDisposable
 
     public event Action<string>? OnAction;
     public event Action? OnGuidePressed;
+    public event Action? OnRightStickMouseActive;
     public event Action<bool, int, string>? OnConnectionChanged;
+
+    /// <summary>
+    /// Guard predicate evaluated before emulating mouse via Right Stick (returns true only when LumeStation is foreground).
+    /// </summary>
+    public Func<bool>? ShouldEmulateMouse { get; set; }
 
     public bool IsConnected { get; private set; }
     public int ConnectedSlot { get; private set; } = -1;
@@ -126,12 +175,12 @@ public sealed class XInputBridge : IDisposable
 
     public void Start() => _thread.Start();
 
-    private bool TryRead(out ushort buttons, out int slot)
+    private bool TryRead(out ushort buttons, out XInputGamepad rawPad, out int slot)
     {
         // Fast path: if a controller is already connected, poll ONLY its active slot first (avoids 3x USB HID checks)
         if (IsConnected && ConnectedSlot is >= 0 and < 4)
         {
-            if (TryReadSlot((uint)ConnectedSlot, out buttons))
+            if (TryReadSlot((uint)ConnectedSlot, out buttons, out rawPad))
             {
                 slot = ConnectedSlot;
                 return true;
@@ -141,7 +190,7 @@ public sealed class XInputBridge : IDisposable
         for (uint i = 0; i < 4; i++)
         {
             if (IsConnected && i == (uint)ConnectedSlot) continue;
-            if (TryReadSlot(i, out buttons))
+            if (TryReadSlot(i, out buttons, out rawPad))
             {
                 slot = (int)i;
                 return true;
@@ -149,11 +198,12 @@ public sealed class XInputBridge : IDisposable
         }
 
         buttons = 0;
+        rawPad = default;
         slot = -1;
         return false;
     }
 
-    private bool TryReadSlot(uint i, out ushort buttons)
+    private bool TryReadSlot(uint i, out ushort buttons, out XInputGamepad rawPad)
     {
         uint res;
         XInputState state;
@@ -176,6 +226,7 @@ public sealed class XInputBridge : IDisposable
 
         if (res == 0)
         {
+            rawPad = state.Gamepad;
             ushort b = state.Gamepad.wButtons;
             if (!_lowPower)
             {
@@ -188,7 +239,27 @@ public sealed class XInputBridge : IDisposable
             return true;
         }
         buttons = 0;
+        rawPad = default;
         return false;
+    }
+
+    private static void SendMouseEvent(uint flags, int dx = 0, int dy = 0, int mouseData = 0)
+    {
+        var input = new INPUT
+        {
+            type = INPUT_MOUSE,
+            U = new InputUnion
+            {
+                mi = new MOUSEINPUT
+                {
+                    dx = dx,
+                    dy = dy,
+                    mouseData = unchecked((uint)mouseData),
+                    dwFlags = flags
+                }
+            }
+        };
+        SendInput(1, [input], Marshal.SizeOf<INPUT>());
     }
 
     private void PollLoop()
@@ -199,13 +270,20 @@ public sealed class XInputBridge : IDisposable
         var held = new Dictionary<string, (long Since, long LastRepeat)>();
 
         long lastBatteryPoll = 0;
+        long lastMouseNotify = 0;
+        float accumX = 0f;
+        float accumY = 0f;
+        float accumWheel = 0f;
+        bool mouseLeftDown = false;
+        bool mouseRightDown = false;
 
         while (!_cts.IsCancellationRequested)
         {
+            bool rightStickActive = false;
             try
             {
                 long now = Environment.TickCount64;
-                bool connected = TryRead(out ushort buttons, out int slot);
+                bool connected = TryRead(out ushort buttons, out XInputGamepad rawPad, out int slot);
                 bool pollBattery = connected && (now - lastBatteryPoll > 15000 || !IsConnected || slot != ConnectedSlot);
                 string bat = BatteryStatus;
                 if (!connected) bat = "unknown";
@@ -247,6 +325,100 @@ public sealed class XInputBridge : IDisposable
                 else if (!comboNow)
                 {
                     comboFired = false;
+                }
+
+                // Right Analog Stick -> Full-Controller Virtual Mouse (ONLY when LumeStation is foreground!)
+                bool canMouse = connected && !_lowPower && (ShouldEmulateMouse?.Invoke() ?? false);
+                if (canMouse)
+                {
+                    float rx = rawPad.sThumbRX;
+                    float ry = rawPad.sThumbRY;
+                    float mag = MathF.Sqrt(rx * rx + ry * ry);
+                    bool lsHeld = (rawPad.wButtons & BTN_LS) != 0;
+
+                    if (mag > RightStickDeadzone)
+                    {
+                        rightStickActive = true;
+                        float norm = Math.Clamp((mag - RightStickDeadzone) / (32767f - RightStickDeadzone), 0f, 1f);
+                        // Quadratic + linear blend: pixel-precise at small tilts, fast sweep across ultrawide at full tilt
+                        float curved = norm * (0.28f + 0.72f * norm);
+                        float dirX = rx / mag;
+                        float dirY = -ry / mag; // Invert Y for screen coordinates
+
+                        if (lsHeld)
+                        {
+                            // Hold L3 + Right Stick Up/Down -> Smooth Mouse Wheel Scroll
+                            accumWheel += -dirY * curved * 95f;
+                            int wheelStep = (int)accumWheel;
+                            if (Math.Abs(wheelStep) >= 24)
+                            {
+                                SendMouseEvent(MOUSEEVENTF_WHEEL, mouseData: wheelStep);
+                                accumWheel -= wheelStep;
+                            }
+                        }
+                        else
+                        {
+                            const float maxSpeedPx = 22.0f; // ~1375 px/s at 60Hz (16ms tick)
+                            accumX += dirX * curved * maxSpeedPx;
+                            accumY += dirY * curved * maxSpeedPx;
+                            int dx = (int)MathF.Truncate(accumX);
+                            int dy = (int)MathF.Truncate(accumY);
+                            if (dx != 0 || dy != 0)
+                            {
+                                SendMouseEvent(MOUSEEVENTF_MOVE, dx: dx, dy: dy);
+                                accumX -= dx;
+                                accumY -= dy;
+                            }
+                        }
+
+                        if (now - lastMouseNotify >= 220)
+                        {
+                            lastMouseNotify = now;
+                            OnRightStickMouseActive?.Invoke();
+                        }
+                    }
+                    else
+                    {
+                        accumX = 0f;
+                        accumY = 0f;
+                        accumWheel = 0f;
+                    }
+
+                    // R3 (Right Stick Click) or RT (Right Trigger) -> Left Mouse Click / Hold / Drag
+                    bool wantLeft = (rawPad.wButtons & BTN_RS) != 0 || rawPad.bRightTrigger >= TriggerClickThreshold;
+                    if (wantLeft && !mouseLeftDown)
+                    {
+                        mouseLeftDown = true;
+                        OnRightStickMouseActive?.Invoke();
+                        SendMouseEvent(MOUSEEVENTF_LEFTDOWN);
+                    }
+                    else if (!wantLeft && mouseLeftDown)
+                    {
+                        mouseLeftDown = false;
+                        SendMouseEvent(MOUSEEVENTF_LEFTUP);
+                    }
+
+                    // LT (Left Trigger) -> Right Mouse Click (Context Menu!)
+                    bool wantRight = rawPad.bLeftTrigger >= TriggerClickThreshold;
+                    if (wantRight && !mouseRightDown)
+                    {
+                        mouseRightDown = true;
+                        OnRightStickMouseActive?.Invoke();
+                        SendMouseEvent(MOUSEEVENTF_RIGHTDOWN);
+                    }
+                    else if (!wantRight && mouseRightDown)
+                    {
+                        mouseRightDown = false;
+                        SendMouseEvent(MOUSEEVENTF_RIGHTUP);
+                    }
+                }
+                else
+                {
+                    if (mouseLeftDown) { mouseLeftDown = false; SendMouseEvent(MOUSEEVENTF_LEFTUP); }
+                    if (mouseRightDown) { mouseRightDown = false; SendMouseEvent(MOUSEEVENTF_RIGHTUP); }
+                    accumX = 0f;
+                    accumY = 0f;
+                    accumWheel = 0f;
                 }
 
                 // In low-power mode (gaming/background), ONLY listen for Guide/Start+Back to wake LumeStation
@@ -291,10 +463,13 @@ public sealed class XInputBridge : IDisposable
                 // Ignore transient DLL errors and continue polling
             }
 
-            // Adaptive sleep: 650ms if no gamepad attached, 180ms when gaming/hibernated, 28ms when actively navigating
-            int sleepMs = !IsConnected ? 650 : (_lowPower ? 180 : 28);
+            // Adaptive sleep: 650ms disconnected, 180ms gaming/hibernated, 16ms (60Hz) when moving Right Stick mouse, 28ms navigating
+            int sleepMs = !IsConnected ? 650 : (_lowPower ? 180 : (rightStickActive ? 16 : 28));
             Thread.Sleep(sleepMs);
         }
+
+        if (mouseLeftDown) { try { SendMouseEvent(MOUSEEVENTF_LEFTUP); } catch { } }
+        if (mouseRightDown) { try { SendMouseEvent(MOUSEEVENTF_RIGHTUP); } catch { } }
     }
 
     public void Dispose()

@@ -5,6 +5,20 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.0.1] — 2026-12-13
+
+### Novidades & Correções
+- **🖥 Correção do Modo Big Picture acima da Barra de Tarefas do Windows (`Program.cs`):**
+  - Corrigida a ordem de entrada em tela cheia sem bordas (`WindowState = Normal` antes de `FormBorderStyle.None`) com posicionamento Win32 `SetWindowPos(HWND_TOP)` e registro nativo no Shell via **`ITaskbarList2.MarkFullscreenWindow(Handle, true)`** (reforçado em `Shown` e `Activated`). Agora o Modo Big Picture ocupa **100% da tela física cobrindo totalmente a barra do Windows**, sem cortar a barra de atalhos inferior (e mantendo PiP e Player Flutuante por cima!).
+- **🎮 Mouse Nativo no Analógico Direito para Navegação Full Controle (`Native/XInputBridge.cs`, `Program.cs`, `wwwroot/app.js`):**
+  - **Analógico Direito (`RS`)**: move o ponteiro do mouse a 60Hz com curva quadrática suave (precisão em toques leves, velocidade rápida em monitores ultrawide/4K), exibindo o cursor automaticamente mesmo no Modo Big Picture.
+  - **Clique no Analógico Direito (`R3`) ou Gatilho Direito (`RT`)**: clique esquerdo (com suporte a segurar/arrastar sliders, players e janelas).
+  - **Gatilho Esquerdo (`LT`)**: clique direito (abre menus de contexto dos jogos — trocar capa, abrir pasta, renomear, estojo 3D — 100% pelo controle!).
+  - **Segurar `L3` + Analógico Direito Cima/Baixo**: rolagem suave (scroll do mouse).
+  - **Proteção total em jogos:** o mouse virtual só atua enquanto o LumeStation (ou suas janelas de Streamings/Lojas/PiP) está em primeiro plano — nunca interfere dentro dos jogos!
+
+---
+
 ## [v3.0.0] — 2026-12-13 — BIG PICTURE EDITION
 
 ### Novidades Principais

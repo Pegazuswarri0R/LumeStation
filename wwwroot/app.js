@@ -2893,6 +2893,7 @@
             <span class="bph-pill"><kbd>${g.lb}/${g.rb}</kbd> Abas</span>
             <span class="bph-pill"><kbd>${g.sel}</kbd> Skins</span>
             <span class="bph-pill"><kbd>${g.start}</kbd> Menu</span>
+            <span class="bph-pill"><kbd>RS</kbd> Mouse · <kbd>RT/R3</kbd> Clique · <kbd>LT</kbd> Opções</span>
           `;
         }
       }
@@ -5534,6 +5535,7 @@
     }
   });
   onEvent('gamepad:action', (d) => d?.action && handleNavAction(d.action));
+  onEvent('gamepad:mouse-active', () => revealCursorTemporarily());
   onEvent('gamepad:guide', () => {
     if (bpState.skinSwitcherOpen) { closeSkinSwitcher(false); return; }
     toggleCentral();

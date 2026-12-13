@@ -87,6 +87,26 @@ internal sealed class MainForm : Form
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+
+    [ComImport, Guid("602D4995-B13A-429b-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList2
+    {
+        void HrInit();
+        void AddTab(IntPtr hwnd);
+        void DeleteTab(IntPtr hwnd);
+        void ActivateTab(IntPtr hwnd);
+        void SetActiveAlt(IntPtr hwnd);
+        void MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
+    }
+
+    private static readonly Guid CLSID_TaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
 
     private const int WM_HOTKEY = 0x0312;
     private const uint MOD_CONTROL = 0x0002;
@@ -94,6 +114,7 @@ internal sealed class MainForm : Form
     private const int HOTKEY_AUDIO_OVERLAY = 9101;
     private const int HOTKEY_PIP_GHOST = 9102;
     private Rectangle _savedBounds = new(100, 60, 1440, 860);
+    private FormWindowState _savedWindowState = FormWindowState.Normal;
     private string _lastRunningJson = "";
     private List<GameItem>? _startupGamesCache;
 
@@ -229,7 +250,17 @@ internal sealed class MainForm : Form
         ApplyFullscreen(!forceWindowed && _prefs.Fullscreen, persist: false);
 
         Load += async (_, _) => await InitAsync();
-        Activated += (_, _) => ResumeFromPerformanceMode();
+        Shown += (_, _) =>
+        {
+            if (_isFullscreen)
+                EnforceFullscreenOverTaskbar();
+        };
+        Activated += (_, _) =>
+        {
+            ResumeFromPerformanceMode();
+            if (_isFullscreen)
+                EnforceFullscreenOverTaskbar();
+        };
         MouseDown += (_, _) => ResumeFromPerformanceMode();
         Resize += async (_, _) =>
         {
@@ -416,7 +447,20 @@ internal sealed class MainForm : Form
             });
         };
 
-        // Wire native XInput -> WebView2 events
+        // Wire native XInput -> WebView2 events + Right Stick Virtual Mouse (only when LumeStation is foreground)
+        _xinput.ShouldEmulateMouse = () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return false;
+            var fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(fg, out uint fgPid);
+            return fgPid == (uint)Environment.ProcessId;
+        };
+        _xinput.OnRightStickMouseActive += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => SendEvent("gamepad:mouse-active", new { }));
+        };
         _xinput.OnAction += action =>
         {
             if (IsDisposed || !IsHandleCreated) return;
@@ -2846,26 +2890,76 @@ internal sealed class MainForm : Form
         };
     }
 
+    private void MarkTaskbarFullscreen(bool fullscreen)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            var t = Type.GetTypeFromCLSID(CLSID_TaskbarList);
+            if (t == null) return;
+            var obj = Activator.CreateInstance(t);
+            if (obj is ITaskbarList2 tb)
+            {
+                tb.HrInit();
+                tb.MarkFullscreenWindow(Handle, fullscreen);
+                Marshal.ReleaseComObject(tb);
+            }
+        }
+        catch { }
+    }
+
+    private void EnforceFullscreenOverTaskbar()
+    {
+        if (IsDisposed || !IsHandleCreated || !_isFullscreen) return;
+        try
+        {
+            var scr = Screen.FromControl(this).Bounds;
+            if (WindowState != FormWindowState.Normal)
+                WindowState = FormWindowState.Normal;
+            if (FormBorderStyle != FormBorderStyle.None)
+                FormBorderStyle = FormBorderStyle.None;
+            Bounds = scr;
+            SetWindowPos(Handle, HWND_TOP, scr.X, scr.Y, scr.Width, scr.Height,
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+            MarkTaskbarFullscreen(true);
+        }
+        catch { }
+    }
+
     private void ApplyFullscreen(bool enabled, bool persist)
     {
         if (enabled == _isFullscreen && FormBorderStyle == (enabled ? FormBorderStyle.None : FormBorderStyle.Sizable))
+        {
+            if (enabled) EnforceFullscreenOverTaskbar();
             return;
+        }
 
         if (enabled)
         {
-            if (!_isFullscreen && WindowState == FormWindowState.Normal)
-                _savedBounds = Bounds;
-            FormBorderStyle = FormBorderStyle.None;
+            if (!_isFullscreen)
+            {
+                _savedWindowState = WindowState;
+                if (WindowState == FormWindowState.Normal)
+                    _savedBounds = Bounds;
+            }
+            // CRITICAL ORDER for Windows 10/11: exit Maximized BEFORE removing border, then cover full Screen.Bounds + notify Explorer Taskbar!
             WindowState = FormWindowState.Normal;
-            Bounds = Screen.FromControl(this).Bounds;
+            FormBorderStyle = FormBorderStyle.None;
+            var scr = Screen.FromControl(this).Bounds;
+            Bounds = scr;
             _isFullscreen = true;
+            EnforceFullscreenOverTaskbar();
+            try { Activate(); } catch { }
         }
         else
         {
+            _isFullscreen = false;
+            MarkTaskbarFullscreen(false);
             FormBorderStyle = FormBorderStyle.Sizable;
             WindowState = FormWindowState.Normal;
             Bounds = _savedBounds;
-            _isFullscreen = false;
+            if (_savedWindowState == FormWindowState.Maximized)
+                WindowState = FormWindowState.Maximized;
         }
 
         if (persist)
