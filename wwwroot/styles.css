@@ -6549,6 +6549,12 @@ body.lume-hibernated *::after {
   color: var(--muted);
 }
 
+.bc-field .mm-select,
+.bc-field .search-input {
+  width: 100%;
+  max-width: none !important;
+}
+
 .bc-go-live-btn {
   background: linear-gradient(135deg, #ef4444, #dc2626) !important;
   color: #fff !important;

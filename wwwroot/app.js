@@ -4571,7 +4571,6 @@
     $('#tx-remote-view')?.classList.toggle('hidden', txState.subTab !== 'remote');
     $('#tx-live-view')?.classList.toggle('hidden', txState.subTab !== 'live');
     $('#tx-record-view')?.classList.toggle('hidden', txState.subTab !== 'record');
-    if (txState.subTab === 'record') updateRecordingSummaryBadge();
   }
 
   function renderTxDiag(diag) {
@@ -4740,20 +4739,14 @@
     const mode = $('#bc-audio-mode')?.value || 'system_mic';
     const hasSys = mode === 'system' || mode === 'system_mic';
     const hasMic = mode === 'mic' || mode === 'system_mic';
-    const sysWrap = $('#bc-sys-vol-wrap');
-    const micWrap = $('#bc-mic-vol-wrap');
-    if (sysWrap) sysWrap.style.opacity = hasSys ? '1' : '0.38';
-    if (micWrap) micWrap.style.opacity = hasMic ? '1' : '0.38';
-  }
+    if ($('#bc-sys-vol-wrap')) $('#bc-sys-vol-wrap').style.opacity = hasSys ? '1' : '0.38';
+    if ($('#bc-mic-vol-wrap')) $('#bc-mic-vol-wrap').style.opacity = hasMic ? '1' : '0.38';
 
-  function updateRecordingSummaryBadge() {
-    const el = $('#rec-active-summary');
-    if (!el) return;
-    const cfg = readBroadcastFormConfig();
-    const mon = txState.broadcastOv?.monitorLabel || 'Monitor';
-    const resTxt = cfg.resolution === 'native' ? `Nativa (${mon})` : cfg.resolution;
-    const audMap = { system_mic: `Sistema ${cfg.systemAudioVolume}% + Mic ${cfg.micVolume}%`, system: `Sistema ${cfg.systemAudioVolume}%`, mic: `Mic ${cfg.micVolume}%`, none: 'Mudo' };
-    el.textContent = `🖥 ${resTxt} · ${cfg.fps} FPS · 🎛 ${audMap[cfg.audioMode] || 'Sistema + Mic'}`;
+    const rMode = $('#rec-audio-mode')?.value || 'system_mic';
+    const rHasSys = rMode === 'system' || rMode === 'system_mic';
+    const rHasMic = rMode === 'mic' || rMode === 'system_mic';
+    if ($('#rec-sys-vol-wrap')) $('#rec-sys-vol-wrap').style.opacity = rHasSys ? '1' : '0.38';
+    if ($('#rec-mic-vol-wrap')) $('#rec-mic-vol-wrap').style.opacity = rHasMic ? '1' : '0.38';
   }
 
   function renderRecordingsList(list) {
@@ -4823,14 +4816,23 @@
     applyBroadcastMode(cfg.mode || 'console');
     applyBroadcastPlatform(cfg.platform || 'twitch');
 
-    // Monitor native resolution detection
-    const monLabel = ov.monitorLabel || `${ov.monitorWidth || 1920}x${ov.monitorHeight || 1080}`;
-    if ($('#bc-monitor-chip')) $('#bc-monitor-chip').textContent = `Monitor: ${monLabel}`;
-    if ($('#bc-res-native-opt')) $('#bc-res-native-opt').textContent = `🖥 Nativa do Monitor (${monLabel})`;
+    // Monitor native resolution detection (both Live & Independent Recording selectors)
+    const monW = ov.monitorWidth || 1920;
+    const monH = ov.monitorHeight || 1080;
+    const monLabel = ov.monitorLabel || `${monW}x${monH}`;
+    const isUltrawide = monH > 0 && (monW / monH) >= 2.05;
+    const defaultAspect = isUltrawide ? '21:9' : '16:9';
 
+    if ($('#bc-monitor-chip')) $('#bc-monitor-chip').textContent = `Monitor: ${monLabel}${isUltrawide ? ' (21:9)' : ''}`;
+    if ($('#bc-res-native-opt')) $('#bc-res-native-opt').textContent = `🖥 Nativa do Monitor (${monLabel})`;
+    if ($('#rec-monitor-chip')) $('#rec-monitor-chip').textContent = `Monitor: ${monLabel}${isUltrawide ? ' (21:9)' : ''}`;
+    if ($('#rec-res-native-opt')) $('#rec-res-native-opt').textContent = `🖥 Nativa do Monitor (${monLabel})`;
+
+    // Live Broadcast settings
     if ($('#bc-server-url')) $('#bc-server-url').value = cfg.customServerUrl || '';
     if ($('#bc-stream-key')) $('#bc-stream-key').value = cfg.streamKey || '';
     if ($('#bc-res')) $('#bc-res').value = cfg.resolution || 'native';
+    if ($('#bc-aspect')) $('#bc-aspect').value = cfg.aspectRatio || (cfg.verticalMode ? '9:16' : defaultAspect);
     if ($('#bc-quality')) $('#bc-quality').value = cfg.outputQuality || 'high';
     if ($('#bc-fps')) $('#bc-fps').value = String(cfg.fps || 60);
     if ($('#bc-bitrate')) $('#bc-bitrate').value = String(cfg.bitrateKbps || 6000);
@@ -4841,8 +4843,18 @@
     if ($('#bc-mic-vol')) $('#bc-mic-vol').value = String(cfg.micVolume ?? 100);
     if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${cfg.micVolume ?? 100}%`;
 
+    // Independent Local Recording settings
     if ($('#rec-folder-display')) $('#rec-folder-display').textContent = ov.effectiveRecordingDir || cfg.recordingDir || '';
+    if ($('#rec-res')) $('#rec-res').value = cfg.recResolution || 'native';
+    if ($('#rec-aspect')) $('#rec-aspect').value = (cfg.recAspectRatio && cfg.recAspectRatio !== 'auto') ? cfg.recAspectRatio : defaultAspect;
+    if ($('#rec-fps')) $('#rec-fps').value = String(cfg.recFps || 60);
     if ($('#rec-quality')) $('#rec-quality').value = cfg.recordingQuality || 'max';
+    if ($('#rec-encoder')) $('#rec-encoder').value = cfg.recEncoder || 'auto';
+    if ($('#rec-audio-mode')) $('#rec-audio-mode').value = cfg.recAudioMode || 'system_mic';
+    if ($('#rec-sys-vol')) $('#rec-sys-vol').value = String(cfg.recSystemAudioVolume ?? 100);
+    if ($('#rec-sys-vol-lbl')) $('#rec-sys-vol-lbl').textContent = `${cfg.recSystemAudioVolume ?? 100}%`;
+    if ($('#rec-mic-vol')) $('#rec-mic-vol').value = String(cfg.recMicVolume ?? 100);
+    if ($('#rec-mic-vol-lbl')) $('#rec-mic-vol-lbl').textContent = `${cfg.recMicVolume ?? 100}%`;
     if ($('#hb-preset')) $('#hb-preset').value = cfg.handBrakePreset || 'hevc_gpu';
     if ($('#hb-rf')) $('#hb-rf').value = String(cfg.handBrakeRf || 22);
 
@@ -4850,17 +4862,16 @@
     if ($('#obs-port')) $('#obs-port').value = String(cfg.obsPort || 4455);
     if ($('#obs-pass')) $('#obs-pass').value = cfg.obsPassword || '';
 
-    const vBtn = $('#bc-vertical-toggle');
-    if (vBtn) {
-      vBtn.classList.toggle('on', !!cfg.verticalMode);
-      vBtn.textContent = cfg.verticalMode ? '📱 Vertical 9:16 (Instagram / Shorts)' : '🖥 Horizontal 16:9';
-    }
-
+    const devs = ov.audioDevices || [];
     const audSel = $('#bc-audio');
     if (audSel) {
-      const devs = ov.audioDevices || [];
       audSel.innerHTML = `<option value="">Nenhum microfone selecionado</option>` +
         devs.map((d) => `<option value="${escapeHtml(d)}" ${d === cfg.audioDevice ? 'selected' : ''}>🎙 ${escapeHtml(d)}</option>`).join('');
+    }
+    const recAudSel = $('#rec-audio');
+    if (recAudSel) {
+      recAudSel.innerHTML = `<option value="">Nenhum microfone selecionado</option>` +
+        devs.map((d) => `<option value="${escapeHtml(d)}" ${d === cfg.recAudioDevice ? 'selected' : ''}>🎙 ${escapeHtml(d)}</option>`).join('');
     }
     updateAudioMixerVisibility();
 
@@ -4881,29 +4892,38 @@
     renderBroadcastStats(ov.stats);
     renderObsState(ov.obs);
     renderRecordingsList(ov.recordings || []);
-    updateRecordingSummaryBadge();
   }
 
   function readBroadcastFormConfig() {
     const activeMode = $('#bc-mode-picker button.active')?.dataset.bcMode || 'console';
     const activePlat = $('#bc-platforms .bc-plat-btn.active')?.dataset.bcPlat || 'twitch';
+    const liveAspect = $('#bc-aspect')?.value || '16:9';
     return {
       mode: activeMode,
       platform: activePlat,
       customServerUrl: ($('#bc-server-url')?.value || '').trim(),
       streamKey: ($('#bc-stream-key')?.value || '').trim(),
       resolution: $('#bc-res')?.value || 'native',
+      aspectRatio: liveAspect,
       outputQuality: $('#bc-quality')?.value || 'high',
       fps: Number($('#bc-fps')?.value || 60),
       bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
       encoder: $('#bc-encoder')?.value || 'auto',
-      verticalMode: !!$('#bc-vertical-toggle')?.classList.contains('on'),
+      verticalMode: liveAspect === '9:16',
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
       audioDevice: $('#bc-audio')?.value || '',
       systemAudioVolume: Number($('#bc-sys-vol')?.value ?? 100),
       micVolume: Number($('#bc-mic-vol')?.value ?? 100),
       recordingDir: txState.broadcastOv?.effectiveRecordingDir || txState.broadcastOv?.config?.recordingDir || '',
       recordingQuality: $('#rec-quality')?.value || 'max',
+      recResolution: $('#rec-res')?.value || 'native',
+      recAspectRatio: $('#rec-aspect')?.value || '21:9',
+      recFps: Number($('#rec-fps')?.value || 60),
+      recEncoder: $('#rec-encoder')?.value || 'auto',
+      recAudioMode: $('#rec-audio-mode')?.value || 'system_mic',
+      recAudioDevice: $('#rec-audio')?.value || '',
+      recSystemAudioVolume: Number($('#rec-sys-vol')?.value ?? 100),
+      recMicVolume: Number($('#rec-mic-vol')?.value ?? 100),
       handBrakePreset: $('#hb-preset')?.value || 'hevc_gpu',
       handBrakeRf: Number($('#hb-rf')?.value || 22),
       obsHost: ($('#obs-host')?.value || '127.0.0.1').trim(),
@@ -5604,7 +5624,7 @@
   $('#btn-obs-install')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
   $('#btn-hb-install')?.addEventListener('click', () => requestThirdPartyConsent('handbrake'));
 
-  // Output Quality -> smart default bitrate suggestion + Audio Mixer live sliders
+  // Output Quality -> smart default bitrate suggestion + Audio Mixer live sliders (Live & Independent Recording)
   $('#bc-quality')?.addEventListener('change', (e) => {
     const q = e.target.value;
     const br = $('#bc-bitrate');
@@ -5614,18 +5634,20 @@
       else if (q === 'medium') br.value = '4000';
       else if (q === 'low') br.value = '2500';
     }
-    updateRecordingSummaryBadge();
   });
-  $('#bc-res')?.addEventListener('change', updateRecordingSummaryBadge);
-  $('#bc-fps')?.addEventListener('change', updateRecordingSummaryBadge);
-  $('#bc-audio-mode')?.addEventListener('change', () => { updateAudioMixerVisibility(); updateRecordingSummaryBadge(); });
+  $('#bc-audio-mode')?.addEventListener('change', updateAudioMixerVisibility);
+  $('#rec-audio-mode')?.addEventListener('change', updateAudioMixerVisibility);
   $('#bc-sys-vol')?.addEventListener('input', (e) => {
     if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${e.target.value}%`;
-    updateRecordingSummaryBadge();
   });
   $('#bc-mic-vol')?.addEventListener('input', (e) => {
     if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${e.target.value}%`;
-    updateRecordingSummaryBadge();
+  });
+  $('#rec-sys-vol')?.addEventListener('input', (e) => {
+    if ($('#rec-sys-vol-lbl')) $('#rec-sys-vol-lbl').textContent = `${e.target.value}%`;
+  });
+  $('#rec-mic-vol')?.addEventListener('input', (e) => {
+    if ($('#rec-mic-vol-lbl')) $('#rec-mic-vol-lbl').textContent = `${e.target.value}%`;
   });
 
   // Local Maximum-Quality Recording & HandBrake Compression listeners
@@ -5638,7 +5660,11 @@
     }
   });
   $('#btn-rec-open-folder')?.addEventListener('click', () => invoke('broadcast:open-rec-folder'));
-  $('#btn-rec-go-mixer')?.addEventListener('click', () => { applyTxSubTab('live'); SFX.move(); });
+  $('#btn-rec-save')?.addEventListener('click', async () => {
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.confirm();
+    showToast('Gravação Salva', 'Configurações independentes de gravação salvas no perfil.');
+  });
   $('#btn-rec-refresh')?.addEventListener('click', async () => {
     const r = await invoke('broadcast:rec-list');
     if (r?.recordings) renderRecordingsList(r.recordings);
@@ -5737,9 +5763,8 @@
   $$('#bc-platforms .bc-plat-btn').forEach((b) => b.addEventListener('click', () => {
     const plat = b.dataset.bcPlat;
     applyBroadcastPlatform(plat);
-    if (plat === 'instagram') {
-      const vBtn = $('#bc-vertical-toggle');
-      if (vBtn) { vBtn.classList.add('on'); vBtn.textContent = '📱 Vertical 9:16 (Instagram / Shorts)'; }
+    if (plat === 'instagram' && $('#bc-aspect')) {
+      $('#bc-aspect').value = '9:16';
     }
     invoke('broadcast:save-config', readBroadcastFormConfig());
     SFX.move();
@@ -5747,13 +5772,6 @@
   $('#btn-bc-toggle-key')?.addEventListener('click', () => {
     const inp = $('#bc-stream-key');
     if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
-  });
-  $('#bc-vertical-toggle')?.addEventListener('click', (e) => {
-    const btn = e.currentTarget;
-    const on = !btn.classList.contains('on');
-    btn.classList.toggle('on', on);
-    btn.textContent = on ? '📱 Vertical 9:16 (Instagram / Shorts)' : '🖥 Horizontal 16:9';
-    SFX.move();
   });
   $('#btn-bc-save')?.addEventListener('click', async () => {
     await invoke('broadcast:save-config', readBroadcastFormConfig());

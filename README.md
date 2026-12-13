@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Versão atual:</strong> <code>v2.7.0</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+  <strong>Versão atual:</strong> <code>v2.7.01</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
 </p>
 
 ---
@@ -18,7 +18,7 @@
 ## ⬇ Download para Testers (Versão Portable — Não Precisa Instalar)
 
 1. Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub.
-2. Baixe o arquivo **`LumeStation-v2.7.0-Portable.zip`**.
+2. Baixe o arquivo **`LumeStation-v2.7.01-Portable.zip`**.
 3. Extraia em qualquer pasta do seu PC (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`**.
    - Todos os dados, perfis e capas ficam salvos localmente dentro da pasta `Data\` (modo Portable).
    - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).

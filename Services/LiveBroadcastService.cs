@@ -18,22 +18,31 @@ public sealed class BroadcastConfigDto
     public string Platform { get; set; } = "twitch"; // twitch | youtube | instagram | facebook | kick | custom
     public string CustomServerUrl { get; set; } = "";
     public string StreamKey { get; set; } = "";
-    public string Resolution { get; set; } = "native"; // native | 3840x2160 | 2560x1440 | 1920x1080 | 1600x900 | 1280x720 | 854x480
+    public string Resolution { get; set; } = "native"; // native | 3440x1440 | 2560x1080 | 3840x2160 | 2560x1440 | 1920x1080 | 1600x900 | 1280x720 | 854x480
+    public string AspectRatio { get; set; } = "16:9"; // 16:9 | 21:9 | 9:16
     public string OutputQuality { get; set; } = "high"; // ultra | high | medium | low
     public int Fps { get; set; } = 60; // 30 | 60 default (supports 24..120)
     public int BitrateKbps { get; set; } = 6000;
     public string Encoder { get; set; } = "auto"; // auto | nvenc | amf | qsv | x264
-    public bool VerticalMode { get; set; } = false; // 9:16 for Instagram / Shorts / TikTok
+    public bool VerticalMode { get; set; } = false; // legacy compat -> synced with AspectRatio == "9:16"
 
-    // Audio Mixer
+    // Live Audio Mixer
     public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
     public string AudioDevice { get; set; } = ""; // DirectShow microphone name
     public int SystemAudioVolume { get; set; } = 100; // 0..200%
     public int MicVolume { get; set; } = 100; // 0..200%
 
-    // Local Recording (Maximum Quality) & HandBrake Video Compression
+    // Local Recording (100% independent settings from Live!) & HandBrake Video Compression
     public string RecordingDir { get; set; } = "";
     public string RecordingQuality { get; set; } = "max"; // max | lossless_near | high
+    public string RecResolution { get; set; } = "native";
+    public string RecAspectRatio { get; set; } = "auto"; // auto | 21:9 | 16:9 | 9:16
+    public int RecFps { get; set; } = 60;
+    public string RecEncoder { get; set; } = "auto";
+    public string RecAudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
+    public string RecAudioDevice { get; set; } = "";
+    public int RecSystemAudioVolume { get; set; } = 100;
+    public int RecMicVolume { get; set; } = 100;
     public string HandBrakePreset { get; set; } = "hevc_gpu"; // hevc_gpu | h264_compat | av1_gpu
     public int HandBrakeRf { get; set; } = 22; // 18..28
 
@@ -168,7 +177,7 @@ public sealed class LiveBroadcastService : IDisposable
     private static HttpClient CreateHttpClient()
     {
         var h = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "2.7.0"));
+        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "2.7.01"));
         h.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return h;
     }
@@ -209,6 +218,14 @@ public sealed class LiveBroadcastService : IDisposable
                 {
                     if (string.IsNullOrWhiteSpace(loaded.AudioMode)) loaded.AudioMode = "system_mic";
                     if (string.IsNullOrWhiteSpace(loaded.OutputQuality)) loaded.OutputQuality = "high";
+                    if (string.IsNullOrWhiteSpace(loaded.AspectRatio))
+                        loaded.AspectRatio = loaded.VerticalMode ? "9:16" : GetDefaultMonitorAspect();
+                    if (string.IsNullOrWhiteSpace(loaded.RecResolution)) loaded.RecResolution = "native";
+                    if (string.IsNullOrWhiteSpace(loaded.RecAspectRatio) || loaded.RecAspectRatio == "auto")
+                        loaded.RecAspectRatio = GetDefaultMonitorAspect();
+                    if (loaded.RecFps <= 0) loaded.RecFps = 60;
+                    if (string.IsNullOrWhiteSpace(loaded.RecEncoder)) loaded.RecEncoder = "auto";
+                    if (string.IsNullOrWhiteSpace(loaded.RecAudioMode)) loaded.RecAudioMode = "system_mic";
                     if (string.IsNullOrWhiteSpace(loaded.RecordingDir)) loaded.RecordingDir = GetDefaultVideosDir();
                     _config = loaded;
                     return;
@@ -216,7 +233,19 @@ public sealed class LiveBroadcastService : IDisposable
             }
         }
         catch { }
-        _config = new BroadcastConfigDto { RecordingDir = GetDefaultVideosDir() };
+        var defAspect = GetDefaultMonitorAspect();
+        _config = new BroadcastConfigDto
+        {
+            RecordingDir = GetDefaultVideosDir(),
+            AspectRatio = defAspect,
+            RecAspectRatio = defAspect
+        };
+    }
+
+    private static string GetDefaultMonitorAspect()
+    {
+        var (w, h) = GetPrimaryMonitorResolution();
+        return (h > 0 && ((double)w / h) >= 2.05) ? "21:9" : "16:9";
     }
 
     private string GetDefaultVideosDir()
@@ -230,8 +259,15 @@ public sealed class LiveBroadcastService : IDisposable
         _config = incoming ?? new BroadcastConfigDto();
         if (string.IsNullOrWhiteSpace(_config.RecordingDir))
             _config.RecordingDir = GetDefaultVideosDir();
+        if (string.IsNullOrWhiteSpace(_config.AspectRatio))
+            _config.AspectRatio = _config.VerticalMode ? "9:16" : GetDefaultMonitorAspect();
+        _config.VerticalMode = _config.AspectRatio.Equals("9:16", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(_config.RecAspectRatio) || _config.RecAspectRatio == "auto")
+            _config.RecAspectRatio = GetDefaultMonitorAspect();
         _config.SystemAudioVolume = Math.Clamp(_config.SystemAudioVolume, 0, 200);
         _config.MicVolume = Math.Clamp(_config.MicVolume, 0, 200);
+        _config.RecSystemAudioVolume = Math.Clamp(_config.RecSystemAudioVolume, 0, 200);
+        _config.RecMicVolume = Math.Clamp(_config.RecMicVolume, 0, 200);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_store.BroadcastConfigPath)!);
@@ -313,6 +349,7 @@ public sealed class LiveBroadcastService : IDisposable
         };
         if (_config.Platform.Equals("instagram", StringComparison.OrdinalIgnoreCase))
         {
+            _config.AspectRatio = "9:16";
             _config.VerticalMode = true;
             _config.BitrateKbps = Math.Min(_config.BitrateKbps, 4000);
             _config.Fps = 30;
@@ -456,15 +493,18 @@ public sealed class LiveBroadcastService : IDisposable
     ///   - none       (Clean silent stereo AAC track)
     /// </summary>
     private static (string InputArgs, string FilterAndMapArgs, WasapiLoopbackCapture? Loopback) BuildAudioPipeline(
-        BroadcastConfigDto cfg,
+        string? audioMode,
+        string? audioDevice,
+        int systemVolPct,
+        int micVolPct,
         string videoFilterExpr)
     {
-        var mode = (cfg.AudioMode ?? "system_mic").ToLowerInvariant();
+        var mode = (audioMode ?? "system_mic").ToLowerInvariant();
         bool wantSys = mode is "system" or "system_mic";
-        bool wantMic = (mode is "mic" or "system_mic") && !string.IsNullOrWhiteSpace(cfg.AudioDevice);
+        bool wantMic = (mode is "mic" or "system_mic") && !string.IsNullOrWhiteSpace(audioDevice);
 
-        double sysVol = Math.Clamp(cfg.SystemAudioVolume, 0, 200) / 100.0;
-        double micVol = Math.Clamp(cfg.MicVolume, 0, 200) / 100.0;
+        double sysVol = Math.Clamp(systemVolPct, 0, 200) / 100.0;
+        double micVol = Math.Clamp(micVolPct, 0, 200) / 100.0;
         var sysVolStr = sysVol.ToString("0.00", CultureInfo.InvariantCulture);
         var micVolStr = micVol.ToString("0.00", CultureInfo.InvariantCulture);
 
@@ -482,10 +522,9 @@ public sealed class LiveBroadcastService : IDisposable
 
         if (wantSys && wantMic && loopback != null)
         {
-            // Input 0: desktop video | Input 1: WASAPI loopback pipe | Input 2: DirectShow microphone
             string inputs =
                 $"-thread_queue_size 1024 -f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\" " +
-                $"-thread_queue_size 1024 -f dshow -i audio=\"{cfg.AudioDevice.Replace("\"", "\\\"")}\"";
+                $"-thread_queue_size 1024 -f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
 
             string fc =
                 $"-filter_complex \"[0:v]{videoFilterExpr}[vout];" +
@@ -506,15 +545,58 @@ public sealed class LiveBroadcastService : IDisposable
 
         if (wantMic)
         {
-            string inputs = $"-thread_queue_size 1024 -f dshow -i audio=\"{cfg.AudioDevice.Replace("\"", "\\\"")}\"";
+            string inputs = $"-thread_queue_size 1024 -f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
             string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={micVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
             return (inputs, fc, null);
         }
 
-        // Silent fallback (required by Twitch/YouTube/Facebook/Instagram RTMP)
         string silentIn = "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100";
         string silentMap = $"-vf \"{videoFilterExpr}\" -map 0:v -map 1:a";
         return (silentIn, silentMap, null);
+    }
+
+    /// <summary>
+    /// Computes the exact FFmpeg video filter + output dimensions for 16:9, 21:9 Ultrawide, or 9:16 Vertical
+    /// without stretching or distorting gameplay on ultrawide monitors (e.g. 3440x1440).
+    /// </summary>
+    private static (string VideoFilter, int OutW, int OutH) BuildVideoFilterForAspect(
+        string? resolution,
+        string? aspectRatio,
+        bool isHighQualityRecord)
+    {
+        var aspect = (aspectRatio ?? "16:9").Trim();
+        var scaleAlgo = isHighQualityRecord ? "lanczos" : "fast_bilinear";
+
+        if (aspect == "9:16")
+        {
+            int vw = isHighQualityRecord ? 1080 : 720;
+            int vh = isHighQualityRecord ? 1920 : 1280;
+            return ($"crop=ih*9/16:ih,scale={vw}:{vh}:flags=lanczos", vw, vh);
+        }
+
+        var (w, h) = ResolveOutputResolution(resolution);
+
+        if (aspect == "21:9")
+        {
+            // Keep true 21:9 ultrawide aspect (if user selected a 16:9 preset height like 1080 or 1440, widen cleanly to 21:9)
+            double curRatio = (double)w / Math.Max(1, h);
+            if (curRatio < 2.05)
+            {
+                w = ((int)Math.Round(h * (21.0 / 9.0))) & ~1;
+                w = Math.Clamp(w, 1280, 3840);
+            }
+            return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", w, h);
+        }
+
+        // Standard 16:9 (preserves aspect cleanly with letterbox padding if capturing a 21:9 monitor into 16:9)
+        var (mw, mh) = GetPrimaryMonitorResolution();
+        double monRatio = (double)mw / Math.Max(1, mh);
+        if (monRatio >= 2.05 && string.Equals(resolution, "native", StringComparison.OrdinalIgnoreCase))
+        {
+            // User explicitly asked for 16:9 output while on a 21:9 monitor with "native" -> standard 16:9 at monitor height
+            w = ((int)Math.Round(h * (16.0 / 9.0))) & ~1;
+        }
+        return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", w, h);
     }
 
     public async Task<(bool Ok, string Message)> StartConsoleStreamAsync(BroadcastConfigDto? overrideConfig = null)
@@ -535,18 +617,18 @@ public sealed class LiveBroadcastService : IDisposable
         await StopConsoleStreamAsync();
 
         var encChoice = ResolveEncoderChoice(_config.Encoder);
-        var (w, h) = ResolveOutputResolution(_config.Resolution);
         int fps = Math.Clamp(_config.Fps, 24, 120);
         int kbps = Math.Clamp(_config.BitrateKbps, 1200, 20000);
         int gop = fps * 2;
         var quality = (_config.OutputQuality ?? "high").ToLowerInvariant();
+        var aspect = string.IsNullOrWhiteSpace(_config.AspectRatio)
+            ? (_config.VerticalMode ? "9:16" : "16:9")
+            : _config.AspectRatio;
 
-        var vf = _config.VerticalMode
-            ? "crop=ih*9/16:ih,scale=720:1280:flags=lanczos"
-            : $"scale={w}:{h}:flags=fast_bilinear";
-
+        var (vf, w, h) = BuildVideoFilterForAspect(_config.Resolution, aspect, isHighQualityRecord: false);
         string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
-        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(_config, vf);
+        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
+            _config.AudioMode, _config.AudioDevice, _config.SystemAudioVolume, _config.MicVolume, vf);
 
         string args =
             $"-hide_banner -loglevel warning -stats " +
@@ -637,17 +719,19 @@ public sealed class LiveBroadcastService : IDisposable
         var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
         var outFile = Path.Combine(dir, $"LumeStation_{stamp}.mp4");
 
-        var encChoice = ResolveEncoderChoice(_config.Encoder);
-        var (w, h) = ResolveOutputResolution(_config.Resolution);
-        int fps = Math.Clamp(_config.Fps, 24, 120);
+        var encChoice = ResolveEncoderChoice(_config.RecEncoder);
+        int fps = Math.Clamp(_config.RecFps > 0 ? _config.RecFps : 60, 24, 120);
         int gop = fps * 2;
-        var vf = _config.VerticalMode
-            ? "crop=ih*9/16:ih,scale=1080:1920:flags=lanczos"
-            : $"scale={w}:{h}:flags=lanczos";
+        var recAspect = string.IsNullOrWhiteSpace(_config.RecAspectRatio) || _config.RecAspectRatio == "auto"
+            ? GetDefaultMonitorAspect()
+            : _config.RecAspectRatio;
+
+        var (vf, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
 
         // Maximum quality GPU CQP / CRF capture (near-lossless visual fidelity for later HandBrake compression!)
         string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
-        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(_config, vf);
+        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
+            _config.RecAudioMode, _config.RecAudioDevice, _config.RecSystemAudioVolume, _config.RecMicVolume, vf);
 
         string args =
             $"-hide_banner -loglevel warning -stats " +

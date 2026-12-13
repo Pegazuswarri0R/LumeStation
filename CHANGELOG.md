@@ -5,6 +5,19 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v2.7.01] — 2026-12-13
+
+### Melhorias & Novidades
+- **Suporte Nativo a Proporção Ultrawide `21:9` (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Substituído o alternador simples de formato da tela por seletor completo com **`🖥 Horizontal 16:9`**, **`🖥 Ultrawide 21:9 (Widescreen)`** e **`📱 Vertical 9:16 (Instagram / Shorts)`**, adicionando também resoluções ultrawide **`3440×1440`** e **`2560×1080`**.
+  - Pipeline FFmpeg calibrado com preservação automática de proporção (`force_original_aspect_ratio=decrease` + padding centralizado quando necessário), evitando qualquer esticamento ou achatamento em monitores 21:9.
+- **Gravação Local 100% Independente da Aba Live (`🎥 Gravação & HandBrake`):**
+  - A aba **Gravação & HandBrake** agora possui seus próprios controles independentes (salvos separadamente no perfil): **Resolução da Gravação** (com detecção nativa do monitor), **Formato da Tela (`21:9` / `16:9` / `9:16`)**, **FPS (`60`/`30` padrão, `120`, `48`, `24`)**, **Qualidade CQP**, **Encoder GPU** e **Mixer de Áudio exclusivo** (**Áudio do Sistema + Microfone** com sliders de volume `0%–200%` independentes dos da Live).
+- **Polimento Visual em Telas Ultrawide (`wwwroot/styles.css`):**
+  - Corrigida a largura dos menus `<select>` dentro de `Transmitir` (`width: 100%; max-width: none`) para exibir os textos completos sem corte.
+
+---
+
 ## [v2.7.0] — 2026-12-13
 
 ### Novidades — Transmissão, Mixer de Áudio, Gravação Máxima & HandBrake

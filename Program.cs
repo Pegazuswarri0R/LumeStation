@@ -445,7 +445,7 @@ internal sealed class MainForm : Form
                         portable = _profiles.IsPortableMode,
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
-                        version = "2.7.0"
+                        version = "2.7.01"
                     };
                     // Refresh full CIM hardware info in background and push update
                     _ = Task.Run(async () =>

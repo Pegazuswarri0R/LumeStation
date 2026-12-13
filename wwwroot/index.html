@@ -719,6 +719,8 @@
               <label>Resolução de Saída <span id="bc-monitor-chip" class="meta-chip" style="margin-left:4px;">Monitor: --</span></label>
               <select id="bc-res" class="mm-select">
                 <option id="bc-res-native-opt" value="native">🖥 Nativa do Monitor (Detectada)</option>
+                <option value="3440x1440">Ultrawide 21:9 QHD (3440×1440)</option>
+                <option value="2560x1080">Ultrawide 21:9 FHD (2560×1080)</option>
                 <option value="3840x2160">4K UHD (3840×2160)</option>
                 <option value="2560x1440">1440p QHD (2560×1440)</option>
                 <option value="1920x1080">1080p Full HD (1920×1080)</option>
@@ -762,14 +764,18 @@
             </div>
             <div class="bc-field">
               <label>Formato da Tela</label>
-              <button id="bc-vertical-toggle" class="toggle-btn" style="width:100%;">🖥 Horizontal 16:9</button>
+              <select id="bc-aspect" class="mm-select">
+                <option value="16:9">🖥 Horizontal 16:9 (Padrão)</option>
+                <option value="21:9">🖥 Ultrawide 21:9 (Widescreen)</option>
+                <option value="9:16">📱 Vertical 9:16 (Instagram / Shorts)</option>
+              </select>
             </div>
           </div>
 
-          <!-- Audio Mixer Block (System Audio WASAPI + Microphone + Independent Volume Sliders) -->
+          <!-- Audio Mixer Block (Live Broadcast) -->
           <div class="bc-audio-mixer" id="bc-audio-mixer">
             <div class="bc-mixer-head">
-              <strong>🎛 Mixer de Áudio (Live &amp; Gravação Local)</strong>
+              <strong>🎛 Mixer de Áudio — Transmissão ao Vivo</strong>
               <small>Captura nativa do áudio do Windows (WASAPI) + Microfone com altura independente</small>
             </div>
             <div class="bc-form-grid">
@@ -865,7 +871,7 @@
               </div>
               <span id="rec-status-pill" class="tx-status-pill">○ Pronto</span>
             </div>
-            <p class="tx-card-desc">Grava sua tela com a <strong>máxima fidelidade visual possível</strong> (usando a resolução, FPS e Mixer de Áudio configurados na aba Live — incluindo <strong>Áudio do Sistema + Microfone</strong> com volumes independentes).</p>
+            <p class="tx-card-desc">Grava sua tela em <strong>qualidade máxima</strong> com configurações <strong>100% independentes da aba Live</strong> — escolha livremente resolução (incluindo 21:9 nativo), FPS, qualidade, encoder e alturas de Áudio do Sistema + Microfone.</p>
 
             <div class="tx-info-strip">
               <span style="flex:1; min-width:200px; word-break:break-all;">📁 Pasta de Gravações: <strong id="rec-folder-display">--</strong></span>
@@ -875,6 +881,36 @@
 
             <div class="bc-form-grid">
               <div class="bc-field">
+                <label>Resolução da Gravação <span id="rec-monitor-chip" class="meta-chip" style="margin-left:4px;">Monitor: --</span></label>
+                <select id="rec-res" class="mm-select">
+                  <option id="rec-res-native-opt" value="native">🖥 Nativa do Monitor (Detectada)</option>
+                  <option value="3440x1440">Ultrawide 21:9 QHD (3440×1440)</option>
+                  <option value="2560x1080">Ultrawide 21:9 FHD (2560×1080)</option>
+                  <option value="3840x2160">4K UHD (3840×2160)</option>
+                  <option value="2560x1440">1440p QHD (2560×1440)</option>
+                  <option value="1920x1080">1080p Full HD (1920×1080)</option>
+                  <option value="1280x720">720p HD (1280×720)</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>Formato da Tela (Gravação)</label>
+                <select id="rec-aspect" class="mm-select">
+                  <option value="21:9">🖥 Ultrawide 21:9 (Widescreen)</option>
+                  <option value="16:9">🖥 Horizontal 16:9 (Padrão)</option>
+                  <option value="9:16">📱 Vertical 9:16 (Reels / Shorts)</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>FPS da Gravação (30 / 60 padrão)</label>
+                <select id="rec-fps" class="mm-select">
+                  <option value="60" selected>60 FPS (Padrão Fluido)</option>
+                  <option value="30">30 FPS (Padrão Clássico)</option>
+                  <option value="120">120 FPS (Ultra Fluido)</option>
+                  <option value="48">48 FPS</option>
+                  <option value="24">24 FPS (Cinema)</option>
+                </select>
+              </div>
+              <div class="bc-field">
                 <label>Qualidade da Gravação Local</label>
                 <select id="rec-quality" class="mm-select">
                   <option value="max">⭐ Máxima Qualidade (CQP 15 — Ideal p/ HandBrake)</option>
@@ -883,15 +919,54 @@
                 </select>
               </div>
               <div class="bc-field">
-                <label>Resumo Ativo (Resolução · FPS · Áudio)</label>
-                <div id="rec-active-summary" class="tx-info-strip" style="margin:0; padding:9px 12px;">--</div>
+                <label>Encoder da Gravação</label>
+                <select id="rec-encoder" class="mm-select">
+                  <option value="auto">Automático (Melhor GPU)</option>
+                  <option value="nvenc">NVIDIA NVENC</option>
+                  <option value="amf">AMD AMF</option>
+                  <option value="qsv">Intel QuickSync</option>
+                  <option value="x264">CPU x264</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Independent Audio Mixer for Local Recording -->
+            <div class="bc-audio-mixer" id="rec-audio-mixer">
+              <div class="bc-mixer-head">
+                <strong>🎛 Mixer de Áudio — Gravação Local (Independente)</strong>
+                <small>Áudio do Sistema (WASAPI) + Microfone exclusivos da gravação</small>
+              </div>
+              <div class="bc-form-grid">
+                <div class="bc-field">
+                  <label>Modo de Áudio</label>
+                  <select id="rec-audio-mode" class="mm-select">
+                    <option value="system_mic">🔊 Áudio do Sistema + 🎙 Microfone</option>
+                    <option value="system">🔊 Somente Áudio do Sistema</option>
+                    <option value="mic">🎙 Somente Microfone</option>
+                    <option value="none">🔇 Sem Áudio (Mudo)</option>
+                  </select>
+                </div>
+                <div class="bc-field">
+                  <label>Dispositivo de Microfone</label>
+                  <select id="rec-audio" class="mm-select">
+                    <option value="">Nenhum microfone selecionado</option>
+                  </select>
+                </div>
+                <div class="bc-field" id="rec-sys-vol-wrap">
+                  <label>🔊 Altura — Áudio do Sistema: <strong id="rec-sys-vol-lbl">100%</strong></label>
+                  <input id="rec-sys-vol" class="mp-range vol" type="range" min="0" max="200" step="5" value="100" />
+                </div>
+                <div class="bc-field" id="rec-mic-vol-wrap">
+                  <label>🎙 Altura — Microfone: <strong id="rec-mic-vol-lbl">100%</strong></label>
+                  <input id="rec-mic-vol" class="mp-range vol" type="range" min="0" max="200" step="5" value="100" />
+                </div>
               </div>
             </div>
 
             <div class="tx-card-actions">
               <button id="btn-rec-start" class="btn-primary bc-go-live-btn">⏺ Iniciar Gravação (Qualidade Máxima)</button>
               <button id="btn-rec-stop" class="btn-ghost danger hidden">⏹ Parar Gravação</button>
-              <button id="btn-rec-go-mixer" class="btn-ghost">🎛 Ajustar Resolução / FPS / Áudio</button>
+              <button id="btn-rec-save" class="btn-ghost">💾 Salvar Config. Gravação</button>
             </div>
           </div>
 
@@ -1720,7 +1795,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v2.7.0</span>
+    <span id="app-credit-ver" class="acb-ver">v2.7.01</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
