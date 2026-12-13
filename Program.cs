@@ -116,6 +116,11 @@ internal sealed class MainForm : Form
             if (!IsDisposed && IsHandleCreated)
                 BeginInvoke(() => SendEvent("broadcast:obs-state", obs));
         };
+        _broadcast.OnHandBrakeProgress += hb =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("handbrake:progress", hb));
+        };
 
         Text = "LumeStation";
         BackColor = Color.FromArgb(7, 8, 12);
@@ -440,7 +445,7 @@ internal sealed class MainForm : Form
                         portable = _profiles.IsPortableMode,
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
-                        version = "2.6.0"
+                        version = "2.7.0"
                     };
                     // Refresh full CIM hardware info in background and push update
                     _ = Task.Run(async () =>
@@ -1602,6 +1607,105 @@ internal sealed class MainForm : Form
                     var tgt = payload.TryGetProperty("target", out var t) ? t.GetString() : null;
                     var (ok, msg, obsState) = await _broadcast.ObsActionAsync(act, tgt);
                     result = new { ok, message = msg, obs = obsState };
+                    break;
+                }
+
+                // ── Local Maximum-Quality Recording & HandBrake Compression ──
+                case "broadcast:pick-rec-folder":
+                {
+                    using var fbd = new FolderBrowserDialog
+                    {
+                        Description = "Escolha a pasta para salvar as gravações do LumeStation",
+                        SelectedPath = _broadcast.GetEffectiveRecordingDir(),
+                        UseDescriptionForTitle = true
+                    };
+                    if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath))
+                    {
+                        var cur = _broadcast.GetOverview().Config;
+                        cur.RecordingDir = fbd.SelectedPath;
+                        _broadcast.SaveConfig(cur);
+                        var devs = await _broadcast.ListAudioDevicesAsync();
+                        result = new { ok = true, folder = fbd.SelectedPath, overview = _broadcast.GetOverview(devs) };
+                    }
+                    else
+                    {
+                        result = new { ok = false, cancelled = true };
+                    }
+                    break;
+                }
+
+                case "broadcast:open-rec-folder":
+                {
+                    var dir = _broadcast.GetEffectiveRecordingDir();
+                    Directory.CreateDirectory(dir);
+                    Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+                    result = new { ok = true, folder = dir };
+                    break;
+                }
+
+                case "broadcast:rec-start":
+                {
+                    BroadcastConfigDto? cfg = null;
+                    if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
+                        cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
+                    var (ok, msg, file) = await _broadcast.StartLocalRecordingAsync(cfg);
+                    var devs = await _broadcast.ListAudioDevicesAsync();
+                    result = new { ok, message = msg, filePath = file, overview = _broadcast.GetOverview(devs) };
+                    break;
+                }
+
+                case "broadcast:rec-stop":
+                {
+                    var (ok, msg, saved) = await _broadcast.StopLocalRecordingAsync();
+                    var devs = await _broadcast.ListAudioDevicesAsync();
+                    result = new { ok, message = msg, savedFile = saved, overview = _broadcast.GetOverview(devs) };
+                    break;
+                }
+
+                case "broadcast:rec-list":
+                {
+                    result = new { ok = true, recordings = _broadcast.ListRecordings() };
+                    break;
+                }
+
+                case "broadcast:hb-install":
+                {
+                    var (ok, msg) = await _broadcast.InstallHandBrakeAsync();
+                    var devs = await _broadcast.ListAudioDevicesAsync();
+                    result = new { ok, message = msg, overview = _broadcast.GetOverview(devs) };
+                    break;
+                }
+
+                case "broadcast:hb-pick-video":
+                {
+                    using var ofd = new OpenFileDialog
+                    {
+                        Title = "Selecionar vídeo para comprimir com HandBrake",
+                        InitialDirectory = Directory.Exists(_broadcast.GetEffectiveRecordingDir()) ? _broadcast.GetEffectiveRecordingDir() : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+                        Filter = "Vídeos (*.mp4;*.mkv;*.mov;*.avi;*.webm)|*.mp4;*.mkv;*.mov;*.avi;*.webm|Todos (*.*)|*.*"
+                    };
+                    if (ofd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(ofd.FileName))
+                        result = new { ok = true, path = ofd.FileName };
+                    else
+                        result = new { ok = false, cancelled = true };
+                    break;
+                }
+
+                case "broadcast:hb-convert":
+                {
+                    var inputPath = payload.TryGetProperty("path", out var pEl) ? pEl.GetString() ?? "" : "";
+                    var preset = payload.TryGetProperty("preset", out var prEl) ? prEl.GetString() : null;
+                    int? rf = payload.TryGetProperty("rf", out var rfEl) && rfEl.TryGetInt32(out var rfv) ? rfv : null;
+                    var (ok, msg, hbRes) = await _broadcast.ConvertVideoWithHandBrakeAsync(inputPath, preset, rf);
+                    var devs = await _broadcast.ListAudioDevicesAsync();
+                    result = new { ok, message = msg, result = hbRes, overview = _broadcast.GetOverview(devs) };
+                    break;
+                }
+
+                case "broadcast:hb-cancel":
+                {
+                    _broadcast.CancelHandBrake();
+                    result = new { ok = true, message = "Compressão HandBrake cancelada." };
                     break;
                 }
 

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
@@ -7,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Forms;
 
 namespace LumeConsole.Services;
 
@@ -16,12 +18,26 @@ public sealed class BroadcastConfigDto
     public string Platform { get; set; } = "twitch"; // twitch | youtube | instagram | facebook | kick | custom
     public string CustomServerUrl { get; set; } = "";
     public string StreamKey { get; set; } = "";
-    public string Resolution { get; set; } = "1920x1080";
-    public int Fps { get; set; } = 60;
+    public string Resolution { get; set; } = "native"; // native | 3840x2160 | 2560x1440 | 1920x1080 | 1600x900 | 1280x720 | 854x480
+    public string OutputQuality { get; set; } = "high"; // ultra | high | medium | low
+    public int Fps { get; set; } = 60; // 30 | 60 default (supports 24..120)
     public int BitrateKbps { get; set; } = 6000;
     public string Encoder { get; set; } = "auto"; // auto | nvenc | amf | qsv | x264
     public bool VerticalMode { get; set; } = false; // 9:16 for Instagram / Shorts / TikTok
-    public string AudioDevice { get; set; } = "";
+
+    // Audio Mixer
+    public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
+    public string AudioDevice { get; set; } = ""; // DirectShow microphone name
+    public int SystemAudioVolume { get; set; } = 100; // 0..200%
+    public int MicVolume { get; set; } = 100; // 0..200%
+
+    // Local Recording (Maximum Quality) & HandBrake Video Compression
+    public string RecordingDir { get; set; } = "";
+    public string RecordingQuality { get; set; } = "max"; // max | lossless_near | high
+    public string HandBrakePreset { get; set; } = "hevc_gpu"; // hevc_gpu | h264_compat | av1_gpu
+    public int HandBrakeRf { get; set; } = 22; // 18..28
+
+    // OBS Studio WebSocket v5
     public string ObsHost { get; set; } = "127.0.0.1";
     public int ObsPort { get; set; } = 4455;
     public string ObsPassword { get; set; } = "";
@@ -37,8 +53,34 @@ public sealed class BroadcastStatsDto
     public double Fps { get; set; }
     public double BitrateKbps { get; set; }
     public long ElapsedSeconds { get; set; }
+    public long RecordingElapsedSeconds { get; set; }
+    public string? RecordingFilePath { get; set; }
     public string StatusText { get; set; } = "Pronto para transmitir";
     public string? LastError { get; set; }
+}
+
+public sealed class RecordedVideoDto
+{
+    public string Name { get; set; } = "";
+    public string FullPath { get; set; } = "";
+    public double SizeMb { get; set; }
+    public string ModifiedLabel { get; set; } = "";
+    public bool IsCompressed { get; set; }
+}
+
+public sealed class HandBrakeProgressDto
+{
+    public bool Running { get; set; }
+    public bool Done { get; set; }
+    public bool Ok { get; set; }
+    public double Percent { get; set; }
+    public string Eta { get; set; } = "";
+    public string StatusText { get; set; } = "";
+    public string? InputPath { get; set; }
+    public string? OutputPath { get; set; }
+    public double InputMb { get; set; }
+    public double OutputMb { get; set; }
+    public double SavedPercent { get; set; }
 }
 
 public sealed class ObsStateDto
@@ -62,7 +104,14 @@ public sealed class BroadcastOverviewDto
     public ObsStateDto Obs { get; set; } = new();
     public bool FfmpegInstalled { get; set; }
     public string? FfmpegPath { get; set; }
+    public bool HandBrakeInstalled { get; set; }
+    public string? HandBrakePath { get; set; }
+    public int MonitorWidth { get; set; } = 1920;
+    public int MonitorHeight { get; set; } = 1080;
+    public string MonitorLabel { get; set; } = "1920x1080";
+    public string EffectiveRecordingDir { get; set; } = "";
     public List<string> AudioDevices { get; set; } = new();
+    public List<RecordedVideoDto> Recordings { get; set; } = new();
 }
 
 public sealed class LiveBroadcastService : IDisposable
@@ -81,10 +130,22 @@ public sealed class LiveBroadcastService : IDisposable
     private BroadcastConfigDto _config = new();
     private BroadcastStatsDto _stats = new();
 
-    // Mode 1: Integrated Console FFmpeg Engine
+    // Mode 1: Integrated Console FFmpeg Engine (Live)
     private Process? _ffmpegProc;
+    private WasapiLoopbackCapture? _liveLoopback;
     private DateTimeOffset _streamStartedAt;
     private readonly object _procLock = new();
+
+    // Local Maximum-Quality Recording Engine (FFmpeg)
+    private Process? _recProc;
+    private WasapiLoopbackCapture? _recLoopback;
+    private DateTimeOffset _recStartedAt;
+    private string? _recCurrentFile;
+    private readonly object _recLock = new();
+
+    // HandBrakeCLI Video Compression Engine
+    private Process? _hbProc;
+    private readonly object _hbLock = new();
 
     // Mode 2: Native OBS WebSocket v5 Client
     private ClientWebSocket? _obsWs;
@@ -95,6 +156,7 @@ public sealed class LiveBroadcastService : IDisposable
     public event Action<BroadcastStatsDto>? OnStatsChanged;
     public event Action<ObsStateDto>? OnObsStateChanged;
     public event Action<string, int, string>? OnInstallProgress;
+    public event Action<HandBrakeProgressDto>? OnHandBrakeProgress;
 
     public LiveBroadcastService(SettingsStore store, RemotePlayService remote)
     {
@@ -105,10 +167,34 @@ public sealed class LiveBroadcastService : IDisposable
 
     private static HttpClient CreateHttpClient()
     {
-        var h = new HttpClient { Timeout = TimeSpan.FromMinutes(8) };
-        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "2.6.0"));
+        var h = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        h.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LumeStation", "2.7.0"));
         h.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return h;
+    }
+
+    public static (int W, int H) GetPrimaryMonitorResolution()
+    {
+        try
+        {
+            var b = Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+            int w = b.Width > 0 ? (b.Width & ~1) : 1920;
+            int h = b.Height > 0 ? (b.Height & ~1) : 1080;
+            return (w, h);
+        }
+        catch
+        {
+            return (1920, 1080);
+        }
+    }
+
+    public string GetEffectiveRecordingDir()
+    {
+        if (!string.IsNullOrWhiteSpace(_config.RecordingDir))
+            return _config.RecordingDir;
+        var vids = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (string.IsNullOrWhiteSpace(vids)) vids = _store.DataDir;
+        return Path.Combine(vids, "LumeStation");
     }
 
     public void ReloadForActiveProfile()
@@ -119,16 +205,33 @@ public sealed class LiveBroadcastService : IDisposable
             {
                 var loaded = JsonSerializer.Deserialize<BroadcastConfigDto>(
                     File.ReadAllText(_store.BroadcastConfigPath), JsonOpts);
-                if (loaded != null) { _config = loaded; return; }
+                if (loaded != null)
+                {
+                    if (string.IsNullOrWhiteSpace(loaded.AudioMode)) loaded.AudioMode = "system_mic";
+                    if (string.IsNullOrWhiteSpace(loaded.OutputQuality)) loaded.OutputQuality = "high";
+                    if (string.IsNullOrWhiteSpace(loaded.RecordingDir)) loaded.RecordingDir = GetDefaultVideosDir();
+                    _config = loaded;
+                    return;
+                }
             }
         }
         catch { }
-        _config = new BroadcastConfigDto();
+        _config = new BroadcastConfigDto { RecordingDir = GetDefaultVideosDir() };
+    }
+
+    private string GetDefaultVideosDir()
+    {
+        var vids = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        return Path.Combine(string.IsNullOrWhiteSpace(vids) ? _store.DataDir : vids, "LumeStation");
     }
 
     public BroadcastConfigDto SaveConfig(BroadcastConfigDto incoming)
     {
         _config = incoming ?? new BroadcastConfigDto();
+        if (string.IsNullOrWhiteSpace(_config.RecordingDir))
+            _config.RecordingDir = GetDefaultVideosDir();
+        _config.SystemAudioVolume = Math.Clamp(_config.SystemAudioVolume, 0, 200);
+        _config.MicVolume = Math.Clamp(_config.MicVolume, 0, 200);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_store.BroadcastConfigPath)!);
@@ -141,7 +244,9 @@ public sealed class LiveBroadcastService : IDisposable
     public BroadcastOverviewDto GetOverview(List<string>? cachedAudioDevices = null)
     {
         var ffmpeg = FindFfmpegPath();
+        var hb = FindHandBrakePath();
         var obsExe = FindObsPath();
+        var (mw, mh) = GetPrimaryMonitorResolution();
         _obsState.Installed = obsExe != null;
         _obsState.ExePath = obsExe;
         _obsState.Running = IsProcessRunning("obs64") || IsProcessRunning("obs32");
@@ -153,8 +258,43 @@ public sealed class LiveBroadcastService : IDisposable
             Obs = _obsState,
             FfmpegInstalled = ffmpeg != null,
             FfmpegPath = ffmpeg,
-            AudioDevices = cachedAudioDevices ?? new List<string>()
+            HandBrakeInstalled = hb != null,
+            HandBrakePath = hb,
+            MonitorWidth = mw,
+            MonitorHeight = mh,
+            MonitorLabel = $"{mw}x{mh}",
+            EffectiveRecordingDir = GetEffectiveRecordingDir(),
+            AudioDevices = cachedAudioDevices ?? new List<string>(),
+            Recordings = ListRecordings()
         };
+    }
+
+    public List<RecordedVideoDto> ListRecordings()
+    {
+        var list = new List<RecordedVideoDto>();
+        var dir = GetEffectiveRecordingDir();
+        if (!Directory.Exists(dir)) return list;
+        string[] exts = { ".mp4", ".mkv", ".mov", ".webm" };
+        try
+        {
+            foreach (var f in new DirectoryInfo(dir).GetFiles()
+                         .Where(x => exts.Contains(x.Extension.ToLowerInvariant()))
+                         .OrderByDescending(x => x.LastWriteTimeUtc)
+                         .Take(25))
+            {
+                list.Add(new RecordedVideoDto
+                {
+                    Name = f.Name,
+                    FullPath = f.FullName,
+                    SizeMb = Math.Round(f.Length / 1048576.0, 1),
+                    ModifiedLabel = f.LastWriteTime.ToString("dd/MM HH:mm"),
+                    IsCompressed = f.Name.Contains("_compacto", StringComparison.OrdinalIgnoreCase) ||
+                                   f.Name.Contains("_handbrake", StringComparison.OrdinalIgnoreCase)
+                });
+            }
+        }
+        catch { }
+        return list;
     }
 
     public async Task<BroadcastConfigDto> AutoOptimizeConfigAsync(CancellationToken ct = default)
@@ -163,6 +303,7 @@ public sealed class LiveBroadcastService : IDisposable
         _config.Resolution = diag.RecommendedLiveRes;
         _config.Fps = diag.RecommendedLiveFps;
         _config.BitrateKbps = diag.RecommendedLiveKbps;
+        _config.OutputQuality = diag.UploadMbps >= 12 ? "ultra" : (diag.UploadMbps >= 7 ? "high" : "medium");
         _config.Encoder = diag.GpuVendor switch
         {
             "nvidia" => "nvenc",
@@ -179,7 +320,7 @@ public sealed class LiveBroadcastService : IDisposable
         return SaveConfig(_config);
     }
 
-    // ═══════════════════════ MODE 1: INTEGRATED CONSOLE ENGINE (FFMPEG + GPU) ═══════════════════════
+    // ═══════════════════════ MODE 1: INTEGRATED CONSOLE ENGINE (FFMPEG + GPU + WASAPI MIXER) ═══════════════════════
 
     public string? FindFfmpegPath()
     {
@@ -195,7 +336,6 @@ public sealed class LiveBroadcastService : IDisposable
         var hit = common.FirstOrDefault(File.Exists);
         if (hit != null) return hit;
 
-        // Check PATH quickly
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -308,13 +448,82 @@ public sealed class LiveBroadcastService : IDisposable
         return devices;
     }
 
+    /// <summary>
+    /// Builds the audio inputs + filter_complex for FFmpeg supporting:
+    ///   - system_mic (WASAPI Loopback + DirectShow Mic with independent 0..200% volume sliders)
+    ///   - system     (WASAPI Loopback with 0..200% volume slider)
+    ///   - mic        (DirectShow Mic with 0..200% volume slider)
+    ///   - none       (Clean silent stereo AAC track)
+    /// </summary>
+    private static (string InputArgs, string FilterAndMapArgs, WasapiLoopbackCapture? Loopback) BuildAudioPipeline(
+        BroadcastConfigDto cfg,
+        string videoFilterExpr)
+    {
+        var mode = (cfg.AudioMode ?? "system_mic").ToLowerInvariant();
+        bool wantSys = mode is "system" or "system_mic";
+        bool wantMic = (mode is "mic" or "system_mic") && !string.IsNullOrWhiteSpace(cfg.AudioDevice);
+
+        double sysVol = Math.Clamp(cfg.SystemAudioVolume, 0, 200) / 100.0;
+        double micVol = Math.Clamp(cfg.MicVolume, 0, 200) / 100.0;
+        var sysVolStr = sysVol.ToString("0.00", CultureInfo.InvariantCulture);
+        var micVolStr = micVol.ToString("0.00", CultureInfo.InvariantCulture);
+
+        WasapiLoopbackCapture? loopback = null;
+        if (wantSys)
+        {
+            loopback = new WasapiLoopbackCapture();
+            if (!loopback.Start())
+            {
+                loopback.Dispose();
+                loopback = null;
+                wantSys = false;
+            }
+        }
+
+        if (wantSys && wantMic && loopback != null)
+        {
+            // Input 0: desktop video | Input 1: WASAPI loopback pipe | Input 2: DirectShow microphone
+            string inputs =
+                $"-thread_queue_size 1024 -f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\" " +
+                $"-thread_queue_size 1024 -f dshow -i audio=\"{cfg.AudioDevice.Replace("\"", "\\\"")}\"";
+
+            string fc =
+                $"-filter_complex \"[0:v]{videoFilterExpr}[vout];" +
+                $"[1:a]volume={sysVolStr}[sys];" +
+                $"[2:a]volume={micVolStr}[mic];" +
+                $"[sys][mic]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]\" " +
+                $"-map \"[vout]\" -map \"[aout]\"";
+
+            return (inputs, fc, loopback);
+        }
+
+        if (wantSys && loopback != null)
+        {
+            string inputs = $"-thread_queue_size 1024 -f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\"";
+            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={sysVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
+            return (inputs, fc, loopback);
+        }
+
+        if (wantMic)
+        {
+            string inputs = $"-thread_queue_size 1024 -f dshow -i audio=\"{cfg.AudioDevice.Replace("\"", "\\\"")}\"";
+            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={micVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
+            return (inputs, fc, null);
+        }
+
+        // Silent fallback (required by Twitch/YouTube/Facebook/Instagram RTMP)
+        string silentIn = "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100";
+        string silentMap = $"-vf \"{videoFilterExpr}\" -map 0:v -map 1:a";
+        return (silentIn, silentMap, null);
+    }
+
     public async Task<(bool Ok, string Message)> StartConsoleStreamAsync(BroadcastConfigDto? overrideConfig = null)
     {
         if (overrideConfig != null) SaveConfig(overrideConfig);
 
         var ffmpeg = FindFfmpegPath();
         if (ffmpeg == null)
-            return (false, "Motor FFmpeg não instalado. Autorize a instalação na tela de Live para transmitir pelo Modo Console.");
+            return (false, "Motor FFmpeg não instalado. Autorize a instalação para transmitir pelo Modo Console.");
 
         if (string.IsNullOrWhiteSpace(_config.StreamKey) && !_config.Platform.Equals("custom", StringComparison.OrdinalIgnoreCase))
             return (false, "Cole a Chave de Transmissão (Stream Key) da sua plataforma antes de iniciar a live.");
@@ -325,86 +534,67 @@ public sealed class LiveBroadcastService : IDisposable
 
         await StopConsoleStreamAsync();
 
-        var diag = _remote.BuildQuickDiag();
-        var encChoice = _config.Encoder.Equals("auto", StringComparison.OrdinalIgnoreCase)
-            ? (diag.GpuVendor switch { "nvidia" => "nvenc", "amd" => "amf", "intel" => "qsv", _ => "x264" })
-            : _config.Encoder.ToLowerInvariant();
-
-        var (w, h) = ParseResolution(_config.Resolution);
-        int fps = Math.Clamp(_config.Fps, 24, 60);
-        int kbps = Math.Clamp(_config.BitrateKbps, 1200, 15000);
+        var encChoice = ResolveEncoderChoice(_config.Encoder);
+        var (w, h) = ResolveOutputResolution(_config.Resolution);
+        int fps = Math.Clamp(_config.Fps, 24, 120);
+        int kbps = Math.Clamp(_config.BitrateKbps, 1200, 20000);
         int gop = fps * 2;
+        var quality = (_config.OutputQuality ?? "high").ToLowerInvariant();
 
         var vf = _config.VerticalMode
             ? "crop=ih*9/16:ih,scale=720:1280:flags=lanczos"
             : $"scale={w}:{h}:flags=fast_bilinear";
 
-        string videoArgs = encChoice switch
-        {
-            "nvenc" => $"-c:v h264_nvenc -preset p4 -tune ll -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-            "amf" => $"-c:v h264_amf -usage ultralowlatency -quality balanced -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-            "qsv" => $"-c:v h264_qsv -preset veryfast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-            _ => $"-c:v libx264 -preset veryfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
-        };
-
-        string audioInput = !string.IsNullOrWhiteSpace(_config.AudioDevice)
-            ? $"-f dshow -i audio=\"{_config.AudioDevice.Replace("\"", "\\\"")}\""
-            : "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100";
+        string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
+        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(_config, vf);
 
         string args =
             $"-hide_banner -loglevel warning -stats " +
-            $"-f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
-            $"{audioInput} " +
-            $"-vf \"{vf}\" {videoArgs} " +
-            $"-c:a aac -b:a 160k -ar 44100 " +
+            $"-thread_queue_size 512 -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"{audioInputs} " +
+            $"{filterAndMap} " +
+            $"{videoArgs} " +
+            $"-c:a aac -b:a 160k -ar 48000 " +
             $"-f flv \"{rtmpUrl}\"";
 
         try
         {
-            var psi = new ProcessStartInfo
+            var proc = StartFfmpegHidden(ffmpeg, args);
+            if (proc == null)
             {
-                FileName = ffmpeg,
-                Arguments = args,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-
-            var proc = Process.Start(psi);
-            if (proc == null) return (false, "Falha ao iniciar o processo FFmpeg.");
+                loopback?.Dispose();
+                return (false, "Falha ao iniciar o processo FFmpeg.");
+            }
 
             lock (_procLock)
             {
                 _ffmpegProc = proc;
+                _liveLoopback = loopback;
                 _streamStartedAt = DateTimeOffset.UtcNow;
             }
 
-            _stats = new BroadcastStatsDto
-            {
-                IsLive = true,
-                Mode = "console",
-                Platform = _config.Platform,
-                EncoderUsed = encChoice.ToUpperInvariant(),
-                StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({encChoice.ToUpperInvariant()})"
-            };
+            _stats.IsLive = true;
+            _stats.Mode = "console";
+            _stats.Platform = _config.Platform;
+            _stats.EncoderUsed = encChoice.ToUpperInvariant();
+            _stats.LastError = null;
+            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()})";
             OnStatsChanged?.Invoke(_stats);
 
-            _ = Task.Run(() => MonitorFfmpegProcessAsync(proc));
+            _ = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: false));
 
-            // Wait briefly to catch immediate auth/connection errors
             await Task.Delay(1200);
             if (proc.HasExited)
             {
+                loopback?.Dispose();
                 return (false, _stats.LastError ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
             }
 
-            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} via {encChoice.ToUpperInvariant()}!");
+            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()})!");
         }
         catch (Exception ex)
         {
+            loopback?.Dispose();
             return (false, $"Erro ao iniciar live: {ex.Message}");
         }
     }
@@ -412,12 +602,423 @@ public sealed class LiveBroadcastService : IDisposable
     public async Task<(bool Ok, string Message)> StopConsoleStreamAsync()
     {
         Process? proc;
+        WasapiLoopbackCapture? lb;
         lock (_procLock)
         {
             proc = _ffmpegProc;
             _ffmpegProc = null;
+            lb = _liveLoopback;
+            _liveLoopback = null;
         }
 
+        await StopFfmpegGracefullyAsync(proc, lb);
+
+        _stats.IsLive = false;
+        _stats.ElapsedSeconds = 0;
+        _stats.StatusText = _stats.IsRecording ? "Gravando localmente (Qualidade Máxima)" : "Transmissão encerrada";
+        OnStatsChanged?.Invoke(_stats);
+        return (true, "Transmissão encerrada.");
+    }
+
+    // ═══════════════════════ LOCAL MAXIMUM-QUALITY RECORDING ENGINE ═══════════════════════
+
+    public async Task<(bool Ok, string Message, string? FilePath)> StartLocalRecordingAsync(BroadcastConfigDto? overrideConfig = null)
+    {
+        if (overrideConfig != null) SaveConfig(overrideConfig);
+
+        var ffmpeg = FindFfmpegPath();
+        if (ffmpeg == null)
+            return (false, "Motor FFmpeg não instalado. Autorize a instalação do FFmpeg para gravar em qualidade máxima.", null);
+
+        await StopLocalRecordingAsync();
+
+        var dir = GetEffectiveRecordingDir();
+        Directory.CreateDirectory(dir);
+        var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+        var outFile = Path.Combine(dir, $"LumeStation_{stamp}.mp4");
+
+        var encChoice = ResolveEncoderChoice(_config.Encoder);
+        var (w, h) = ResolveOutputResolution(_config.Resolution);
+        int fps = Math.Clamp(_config.Fps, 24, 120);
+        int gop = fps * 2;
+        var vf = _config.VerticalMode
+            ? "crop=ih*9/16:ih,scale=1080:1920:flags=lanczos"
+            : $"scale={w}:{h}:flags=lanczos";
+
+        // Maximum quality GPU CQP / CRF capture (near-lossless visual fidelity for later HandBrake compression!)
+        string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
+        var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(_config, vf);
+
+        string args =
+            $"-hide_banner -loglevel warning -stats " +
+            $"-thread_queue_size 1024 -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"{audioInputs} " +
+            $"{filterAndMap} " +
+            $"{videoArgs} " +
+            $"-c:a aac -b:a 256k -ar 48000 " +
+            $"-movflags +frag_keyframe+empty_moov+faststart " +
+            $"\"{outFile}\"";
+
+        try
+        {
+            var proc = StartFfmpegHidden(ffmpeg, args);
+            if (proc == null)
+            {
+                loopback?.Dispose();
+                return (false, "Falha ao iniciar o gravador FFmpeg.", null);
+            }
+
+            lock (_recLock)
+            {
+                _recProc = proc;
+                _recLoopback = loopback;
+                _recStartedAt = DateTimeOffset.UtcNow;
+                _recCurrentFile = outFile;
+            }
+
+            _stats.IsRecording = true;
+            _stats.RecordingFilePath = outFile;
+            _stats.RecordingElapsedSeconds = 0;
+            _stats.EncoderUsed = encChoice.ToUpperInvariant();
+            if (!_stats.IsLive)
+                _stats.StatusText = $"⏺ Gravando ({w}x{h}@{fps}fps · Máxima Qualidade · {encChoice.ToUpperInvariant()})";
+            OnStatsChanged?.Invoke(_stats);
+
+            _ = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: true));
+
+            await Task.Delay(900);
+            if (proc.HasExited)
+            {
+                loopback?.Dispose();
+                return (false, _stats.LastError ?? "A gravação foi encerrada inesperadamente. Verifique a pasta e o encoder.", null);
+            }
+
+            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps)!", outFile);
+        }
+        catch (Exception ex)
+        {
+            loopback?.Dispose();
+            return (false, $"Erro ao gravar: {ex.Message}", null);
+        }
+    }
+
+    public async Task<(bool Ok, string Message, string? SavedFile)> StopLocalRecordingAsync()
+    {
+        Process? proc;
+        WasapiLoopbackCapture? lb;
+        string? saved;
+        lock (_recLock)
+        {
+            proc = _recProc;
+            _recProc = null;
+            lb = _recLoopback;
+            _recLoopback = null;
+            saved = _recCurrentFile;
+            _recCurrentFile = null;
+        }
+
+        await StopFfmpegGracefullyAsync(proc, lb);
+
+        _stats.IsRecording = false;
+        _stats.RecordingElapsedSeconds = 0;
+        if (!_stats.IsLive)
+            _stats.StatusText = saved != null ? $"Gravação salva: {Path.GetFileName(saved)}" : "Pronto para transmitir";
+        OnStatsChanged?.Invoke(_stats);
+        return (true, saved != null ? $"Vídeo salvo em: {saved}" : "Gravação parada.", saved);
+    }
+
+    // ═══════════════════════ HANDBRAKE CLI — CONSENT-GATED INSTALL & VIDEO COMPRESSION ═══════════════════════
+
+    public string? FindHandBrakePath()
+    {
+        var local = Path.Combine(_store.ToolsDir, "handbrake", "HandBrakeCLI.exe");
+        if (File.Exists(local)) return local;
+
+        string[] common =
+        {
+            @"C:\Program Files\HandBrake\HandBrakeCLI.exe",
+            @"C:\Program Files (x86)\HandBrake\HandBrakeCLI.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "HandBrake", "HandBrakeCLI.exe")
+        };
+        var hit = common.FirstOrDefault(File.Exists);
+        if (hit != null) return hit;
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var p = Path.Combine(dir.Trim(), "HandBrakeCLI.exe");
+                if (File.Exists(p)) return p;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    public async Task<(bool Ok, string Message)> InstallHandBrakeAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var existing = FindHandBrakePath();
+            if (existing != null) return (true, $"HandBrakeCLI já disponível em {existing}.");
+
+            OnInstallProgress?.Invoke("handbrake", 8, "Consultando versão oficial mais recente do HandBrakeCLI no GitHub...");
+            using var resp = await Http.GetAsync("https://api.github.com/repos/HandBrake/HandBrake/releases/latest", ct);
+            resp.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+
+            string url = "";
+            if (doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var a in assets.EnumerateArray())
+                {
+                    var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                    var dl = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
+                    if (name.StartsWith("HandBrakeCLI", StringComparison.OrdinalIgnoreCase) &&
+                        name.Contains("win-x86_64", StringComparison.OrdinalIgnoreCase) &&
+                        name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        url = dl;
+                        break;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(url))
+                return (false, "Não foi possível localizar o pacote oficial HandBrakeCLI win-x86_64 no GitHub.");
+
+            var targetDir = Path.Combine(_store.ToolsDir, "handbrake");
+            Directory.CreateDirectory(targetDir);
+            var targetExe = Path.Combine(targetDir, "HandBrakeCLI.exe");
+            var zipPath = Path.Combine(Path.GetTempPath(), "LumeStation-Installers", "HandBrakeCLI-win-x86_64.zip");
+            Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
+
+            await DownloadWithProgressAsync(url, zipPath, (pct, mbDone, mbTotal) =>
+            {
+                int mapped = 12 + (int)Math.Round(pct * 0.72);
+                var sz = mbTotal > 0 ? $"{mbDone:0.0} / {mbTotal:0.0} MB" : $"{mbDone:0.0} MB";
+                OnInstallProgress?.Invoke("handbrake", mapped, $"Baixando HandBrakeCLI oficial... {sz}");
+            }, ct);
+
+            OnInstallProgress?.Invoke("handbrake", 88, "Extraindo HandBrakeCLI.exe para Data\\tools\\handbrake...");
+            await Task.Run(() =>
+            {
+                using var archive = ZipFile.OpenRead(zipPath);
+                var entry = archive.Entries.FirstOrDefault(e =>
+                    e.Name.Equals("HandBrakeCLI.exe", StringComparison.OrdinalIgnoreCase));
+                if (entry == null) throw new FileNotFoundException("HandBrakeCLI.exe não encontrado no zip.");
+                entry.ExtractToFile(targetExe, overwrite: true);
+            }, ct);
+
+            try { File.Delete(zipPath); } catch { }
+            OnInstallProgress?.Invoke("handbrake", 100, "HandBrakeCLI instalado com sucesso!");
+            return (true, "HandBrakeCLI oficial instalado e pronto para comprimir suas gravações!");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao instalar HandBrakeCLI: {ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, string Message, HandBrakeProgressDto Result)> ConvertVideoWithHandBrakeAsync(
+        string inputPath,
+        string? preset = null,
+        int? rf = null,
+        CancellationToken ct = default)
+    {
+        var hb = FindHandBrakePath();
+        if (hb == null)
+        {
+            var err = new HandBrakeProgressDto { Done = true, Ok = false, StatusText = "HandBrakeCLI não instalado." };
+            return (false, "HandBrake não instalado. Autorize a instalação oficial do HandBrakeCLI primeiro.", err);
+        }
+
+        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+        {
+            var err = new HandBrakeProgressDto { Done = true, Ok = false, StatusText = "Arquivo de vídeo não encontrado." };
+            return (false, "Arquivo de vídeo não encontrado.", err);
+        }
+
+        CancelHandBrake();
+
+        var dir = Path.GetDirectoryName(inputPath)!;
+        var baseName = Path.GetFileNameWithoutExtension(inputPath);
+        var outPath = Path.Combine(dir, $"{baseName}_compacto.mp4");
+        double inMb = Math.Round(new FileInfo(inputPath).Length / 1048576.0, 1);
+
+        var diag = _remote.BuildQuickDiag();
+        var pr = (preset ?? _config.HandBrakePreset ?? "hevc_gpu").ToLowerInvariant();
+        int qualityRf = Math.Clamp(rf ?? _config.HandBrakeRf, 16, 32);
+
+        string hbEncoder = pr switch
+        {
+            "av1_gpu" => diag.GpuVendor switch
+            {
+                "nvidia" when diag.SupportsAv1 => "nvenc_av1",
+                "amd" when diag.SupportsAv1 => "vce_av1",
+                "intel" when diag.SupportsAv1 => "qsv_av1",
+                _ => "svt_av1"
+            },
+            "h264_compat" => diag.GpuVendor switch
+            {
+                "nvidia" => "nvenc_h264",
+                "amd" => "vce_h264",
+                "intel" => "qsv_h264",
+                _ => "x264"
+            },
+            _ => diag.GpuVendor switch // hevc_gpu (best size/quality ratio!)
+            {
+                "nvidia" => "nvenc_h265",
+                "amd" => "vce_h265",
+                "intel" => "qsv_h265",
+                _ => "x265"
+            }
+        };
+
+        string args =
+            $"-i \"{inputPath}\" -o \"{outPath}\" " +
+            $"--format av_mp4 --optimize " +
+            $"-e {hbEncoder} -q {qualityRf} " +
+            $"-E av_aac -B 160 --mixdown stereo";
+
+        var progress = new HandBrakeProgressDto
+        {
+            Running = true,
+            InputPath = inputPath,
+            OutputPath = outPath,
+            InputMb = inMb,
+            StatusText = $"Comprimindo ({hbEncoder}, RF {qualityRf})..."
+        };
+        OnHandBrakeProgress?.Invoke(progress);
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = hb,
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            var proc = Process.Start(psi);
+            if (proc == null)
+                return (false, "Falha ao iniciar HandBrakeCLI.", progress);
+
+            lock (_hbLock) _hbProc = proc;
+
+            // Drain stderr asynchronously so buffer never deadlocks
+            _ = Task.Run(async () =>
+            {
+                try { await proc.StandardError.ReadToEndAsync(); } catch { }
+            }, ct);
+
+            var buf = new char[512];
+            var sb = new StringBuilder();
+            var lastEmit = DateTimeOffset.MinValue;
+            while (!proc.HasExited && !ct.IsCancellationRequested)
+            {
+                int n = await proc.StandardOutput.ReadAsync(buf, 0, buf.Length);
+                if (n <= 0) break;
+                sb.Append(buf, 0, n);
+                var txt = sb.ToString();
+                if (txt.Contains('\r') || txt.Contains('\n'))
+                {
+                    var lines = txt.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    sb.Clear();
+                    foreach (var line in lines)
+                    {
+                        var m = Regex.Match(line, @"(\d+(?:\.\d+)?)\s*%");
+                        if (m.Success && double.TryParse(m.Groups[1].Value, CultureInfo.InvariantCulture, out var pct))
+                        {
+                            var now = DateTimeOffset.UtcNow;
+                            if ((now - lastEmit).TotalMilliseconds >= 500 || pct >= 99.5)
+                            {
+                                lastEmit = now;
+                                var etaM = Regex.Match(line, @"ETA\s+([0-9hms]+)");
+                                progress.Percent = Math.Clamp(Math.Round(pct, 1), 0, 100);
+                                progress.Eta = etaM.Success ? etaM.Groups[1].Value : "";
+                                progress.StatusText = $"Comprimindo {Path.GetFileName(inputPath)} ({hbEncoder}) · {progress.Percent:0.0}%{(string.IsNullOrEmpty(progress.Eta) ? "" : $" · ETA {progress.Eta}")}";
+                                OnHandBrakeProgress?.Invoke(progress);
+                            }
+                        }
+                    }
+                }
+            }
+
+            await proc.WaitForExitAsync(ct);
+            lock (_hbLock) { if (_hbProc == proc) _hbProc = null; }
+
+            if (proc.ExitCode == 0 && File.Exists(outPath))
+            {
+                double outMb = Math.Round(new FileInfo(outPath).Length / 1048576.0, 1);
+                double savedPct = inMb > 0 ? Math.Round((1.0 - (outMb / inMb)) * 100.0, 1) : 0;
+                progress.Running = false;
+                progress.Done = true;
+                progress.Ok = true;
+                progress.Percent = 100;
+                progress.OutputMb = outMb;
+                progress.SavedPercent = savedPct;
+                progress.StatusText = $"Concluído! {inMb:0.0} MB → {outMb:0.0} MB (economia de {savedPct:0.0}%)";
+                OnHandBrakeProgress?.Invoke(progress);
+                return (true, progress.StatusText, progress);
+            }
+
+            progress.Running = false;
+            progress.Done = true;
+            progress.Ok = false;
+            progress.StatusText = "A compressão foi cancelada ou encontrou um erro no encoder.";
+            OnHandBrakeProgress?.Invoke(progress);
+            return (false, progress.StatusText, progress);
+        }
+        catch (Exception ex)
+        {
+            progress.Running = false;
+            progress.Done = true;
+            progress.Ok = false;
+            progress.StatusText = $"Erro no HandBrake: {ex.Message}";
+            OnHandBrakeProgress?.Invoke(progress);
+            return (false, progress.StatusText, progress);
+        }
+    }
+
+    public void CancelHandBrake()
+    {
+        Process? p;
+        lock (_hbLock)
+        {
+            p = _hbProc;
+            _hbProc = null;
+        }
+        if (p != null)
+        {
+            try { if (!p.HasExited) p.Kill(true); } catch { }
+            finally { p.Dispose(); }
+        }
+    }
+
+    // ═══════════════════════ PROCESS MONITORING & ENCODER HELPERS ═══════════════════════
+
+    private static Process? StartFfmpegHidden(string ffmpeg, string args)
+    {
+        return Process.Start(new ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            Arguments = args,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            StandardErrorEncoding = Encoding.UTF8
+        });
+    }
+
+    private static async Task StopFfmpegGracefullyAsync(Process? proc, WasapiLoopbackCapture? lb)
+    {
         if (proc != null)
         {
             try
@@ -425,26 +1026,17 @@ public sealed class LiveBroadcastService : IDisposable
                 if (!proc.HasExited)
                 {
                     try { await proc.StandardInput.WriteAsync("q"); await proc.StandardInput.FlushAsync(); } catch { }
-                    if (!proc.WaitForExit(2200))
+                    if (!proc.WaitForExit(2800))
                         proc.Kill(true);
                 }
             }
             catch { }
             finally { proc.Dispose(); }
         }
-
-        _stats = new BroadcastStatsDto
-        {
-            IsLive = false,
-            Mode = _config.Mode,
-            Platform = _config.Platform,
-            StatusText = "Transmissão encerrada"
-        };
-        OnStatsChanged?.Invoke(_stats);
-        return (true, "Transmissão encerrada.");
+        try { lb?.Dispose(); } catch { }
     }
 
-    private async Task MonitorFfmpegProcessAsync(Process proc)
+    private async Task MonitorFfmpegProcessAsync(Process proc, bool isRecording)
     {
         string? lastErrLine = null;
         var lastPush = DateTimeOffset.MinValue;
@@ -472,11 +1064,14 @@ public sealed class LiveBroadcastService : IDisposable
                                 lastPush = now;
                                 var fpsM = Regex.Match(line, @"fps=\s*([\d\.]+)");
                                 var brM = Regex.Match(line, @"bitrate=\s*([\d\.]+)kbits");
-                                if (fpsM.Success && double.TryParse(fpsM.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var fpsVal))
+                                if (fpsM.Success && double.TryParse(fpsM.Groups[1].Value, CultureInfo.InvariantCulture, out var fpsVal))
                                     _stats.Fps = Math.Round(fpsVal, 1);
-                                if (brM.Success && double.TryParse(brM.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var brVal))
+                                if (brM.Success && double.TryParse(brM.Groups[1].Value, CultureInfo.InvariantCulture, out var brVal))
                                     _stats.BitrateKbps = Math.Round(brVal, 0);
-                                _stats.ElapsedSeconds = (long)(now - _streamStartedAt).TotalSeconds;
+                                if (isRecording)
+                                    _stats.RecordingElapsedSeconds = (long)(now - _recStartedAt).TotalSeconds;
+                                else
+                                    _stats.ElapsedSeconds = (long)(now - _streamStartedAt).TotalSeconds;
                                 OnStatsChanged?.Invoke(_stats);
                             }
                         }
@@ -493,19 +1088,112 @@ public sealed class LiveBroadcastService : IDisposable
         }
         catch { }
 
-        bool wasCurrent;
-        lock (_procLock)
+        if (isRecording)
         {
-            wasCurrent = _ffmpegProc == proc;
-            if (wasCurrent) _ffmpegProc = null;
+            bool wasCur;
+            WasapiLoopbackCapture? lb = null;
+            lock (_recLock)
+            {
+                wasCur = _recProc == proc;
+                if (wasCur) { _recProc = null; lb = _recLoopback; _recLoopback = null; }
+            }
+            lb?.Dispose();
+            if (wasCur)
+            {
+                _stats.IsRecording = false;
+                if (lastErrLine != null) _stats.LastError = lastErrLine;
+                if (!_stats.IsLive)
+                    _stats.StatusText = lastErrLine != null ? $"Erro na gravação: {lastErrLine}" : "Gravação finalizada";
+                OnStatsChanged?.Invoke(_stats);
+            }
         }
-        if (wasCurrent)
+        else
         {
-            _stats.IsLive = false;
-            _stats.LastError = lastErrLine;
-            _stats.StatusText = lastErrLine != null ? $"Erro: {lastErrLine}" : "Transmissão finalizada";
-            OnStatsChanged?.Invoke(_stats);
+            bool wasCur;
+            WasapiLoopbackCapture? lb = null;
+            lock (_procLock)
+            {
+                wasCur = _ffmpegProc == proc;
+                if (wasCur) { _ffmpegProc = null; lb = _liveLoopback; _liveLoopback = null; }
+            }
+            lb?.Dispose();
+            if (wasCur)
+            {
+                _stats.IsLive = false;
+                _stats.LastError = lastErrLine;
+                _stats.StatusText = lastErrLine != null ? $"Erro: {lastErrLine}" : "Transmissão finalizada";
+                OnStatsChanged?.Invoke(_stats);
+            }
         }
+    }
+
+    private string ResolveEncoderChoice(string? pref)
+    {
+        if (!string.IsNullOrWhiteSpace(pref) && !pref.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            return pref.ToLowerInvariant();
+        var diag = _remote.BuildQuickDiag();
+        return diag.GpuVendor switch { "nvidia" => "nvenc", "amd" => "amf", "intel" => "qsv", _ => "x264" };
+    }
+
+    private static (int W, int H) ResolveOutputResolution(string? res)
+    {
+        if (string.IsNullOrWhiteSpace(res) || res.Equals("native", StringComparison.OrdinalIgnoreCase))
+            return GetPrimaryMonitorResolution();
+        var parts = res.Split('x', 'X');
+        if (parts.Length == 2 && int.TryParse(parts[0], out int w) && int.TryParse(parts[1], out int h))
+            return (Math.Clamp(w & ~1, 640, 3840), Math.Clamp(h & ~1, 360, 2160));
+        return GetPrimaryMonitorResolution();
+    }
+
+    private static string BuildLiveVideoEncoderArgs(string enc, string quality, int kbps, int gop)
+    {
+        return enc switch
+        {
+            "nvenc" => quality switch
+            {
+                "ultra" => $"-c:v h264_nvenc -preset p6 -tune hq -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "medium" => $"-c:v h264_nvenc -preset p3 -tune ll -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_nvenc -preset p1 -tune ull -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_nvenc -preset p4 -tune ll -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+            },
+            "amf" => quality switch
+            {
+                "ultra" => $"-c:v h264_amf -usage transcoding -quality quality -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_amf -usage ultralowlatency -quality balanced -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+            },
+            "qsv" => quality switch
+            {
+                "ultra" => $"-c:v h264_qsv -preset slow -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_qsv -preset veryfast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_qsv -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+            },
+            _ => quality switch
+            {
+                "ultra" => $"-c:v libx264 -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "medium" => $"-c:v libx264 -preset superfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v libx264 -preset ultrafast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v libx264 -preset veryfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+            }
+        };
+    }
+
+    private static string BuildMaxQualityRecordEncoderArgs(string enc, string? recQuality, int gop)
+    {
+        int qp = (recQuality ?? "max").ToLowerInvariant() switch
+        {
+            "lossless_near" => 12,
+            "high" => 19,
+            _ => 15 // max: visually lossless master recording ready for HandBrake compression
+        };
+
+        return enc switch
+        {
+            "nvenc" => $"-c:v h264_nvenc -preset p6 -tune hq -rc constqp -qp {qp} -pix_fmt yuv420p -g {gop}",
+            "amf" => $"-c:v h264_amf -quality quality -rc cqp -qp_i {qp} -qp_p {qp} -pix_fmt yuv420p -g {gop}",
+            "qsv" => $"-c:v h264_qsv -preset slow -global_quality {qp} -pix_fmt yuv420p -g {gop}",
+            _ => $"-c:v libx264 -preset fast -crf {qp} -pix_fmt yuv420p -g {gop}"
+        };
     }
 
     // ═══════════════════════ MODE 2: STUDIO MODE (OBS STUDIO + WEBSOCKET v5) ═══════════════════════
@@ -583,10 +1271,6 @@ public sealed class LiveBroadcastService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Creates an optimized OBS Studio profile ("LumeStation") calibrated for the PC's GPU + upload speed
-    /// and enables OBS WebSocket v5 (port 4455) so LumeStation can control OBS with 1 click!
-    /// </summary>
     public async Task<(bool Ok, string Message)> AutoConfigureObsAsync(CancellationToken ct = default)
     {
         try
@@ -598,7 +1282,7 @@ public sealed class LiveBroadcastService : IDisposable
             Directory.CreateDirectory(profileDir);
             Directory.CreateDirectory(wsDir);
 
-            var (outW, outH) = _config.VerticalMode ? (720, 1280) : ParseResolution(diag.RecommendedLiveRes);
+            var (outW, outH) = _config.VerticalMode ? (720, 1280) : ResolveOutputResolution(_config.Resolution);
             string obsEnc = diag.GpuVendor switch
             {
                 "nvidia" => "nvenc",
@@ -606,6 +1290,8 @@ public sealed class LiveBroadcastService : IDisposable
                 "intel" => "qsv",
                 _ => "x264"
             };
+            var recDir = GetEffectiveRecordingDir();
+            Directory.CreateDirectory(recDir);
 
             var basicIni = $"""
                 [General]
@@ -615,22 +1301,23 @@ public sealed class LiveBroadcastService : IDisposable
                 Mode=Simple
 
                 [SimpleOutput]
-                VBitrate={diag.RecommendedLiveKbps}
+                VBitrate={_config.BitrateKbps}
                 ABitrate=160
                 StreamEncoder={obsEnc}
                 Preset=p4
-                RecQuality=Stream
+                FilePath={recDir.Replace('\\', '/')}
+                RecFormat2=mp4
+                RecQuality=HQ
 
                 [Video]
                 BaseCX={diag.ScreenWidth}
                 BaseCY={diag.ScreenHeight}
                 OutputCX={outW}
                 OutputCY={outH}
-                FPSCommon={diag.RecommendedLiveFps}
+                FPSCommon={_config.Fps}
                 """;
             await File.WriteAllTextAsync(Path.Combine(profileDir, "basic.ini"), basicIni, Encoding.UTF8, ct);
 
-            // Configure platform RTMP target if stream key is already filled
             var server = GetPlatformBaseServer(_config.Platform, _config.CustomServerUrl);
             var serviceObj = new
             {
@@ -647,7 +1334,6 @@ public sealed class LiveBroadcastService : IDisposable
                 Encoding.UTF8,
                 ct);
 
-            // Enable OBS WebSocket v5 server (localhost only)
             var wsCfgPath = Path.Combine(wsDir, "config.json");
             if (!File.Exists(wsCfgPath))
             {
@@ -662,7 +1348,7 @@ public sealed class LiveBroadcastService : IDisposable
                 await File.WriteAllTextAsync(wsCfgPath, JsonSerializer.Serialize(wsCfg, JsonOpts), Encoding.UTF8, ct);
             }
 
-            return (true, $"Perfil 'LumeStation' criado no OBS ({diag.EncoderLabel}, {outW}x{outH}@{diag.RecommendedLiveFps}fps, {diag.RecommendedLiveKbps} kbps) e OBS WebSocket ativado!");
+            return (true, $"Perfil 'LumeStation' criado no OBS ({diag.EncoderLabel}, {outW}x{outH}@{_config.Fps}fps, {_config.BitrateKbps} kbps) e OBS WebSocket ativado!");
         }
         catch (Exception ex)
         {
@@ -712,7 +1398,6 @@ public sealed class LiveBroadcastService : IDisposable
             using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await _obsWs.ConnectAsync(new Uri($"ws://{h}:{p}"), connectTimeout.Token);
 
-            // Step 1: Receive Hello (op 0)
             var helloText = await ReceiveObsMessageAsync(_obsWs, connectTimeout.Token);
             using var helloDoc = JsonDocument.Parse(helloText);
             string? authString = null;
@@ -725,13 +1410,11 @@ public sealed class LiveBroadcastService : IDisposable
                 authString = ComputeObsAuth(pwd, salt, challenge);
             }
 
-            // Step 2: Send Identify (op 1)
             object identifyPayload = authString != null
                 ? new { op = 1, d = new { rpcVersion = 1, authentication = authString } }
                 : new { op = 1, d = new { rpcVersion = 1 } };
             await SendObsJsonAsync(_obsWs, identifyPayload, connectTimeout.Token);
 
-            // Step 3: Expect Identified (op 2)
             var idText = await ReceiveObsMessageAsync(_obsWs, connectTimeout.Token);
             using var idDoc = JsonDocument.Parse(idText);
             if (!idDoc.RootElement.TryGetProperty("op", out var opEl) || opEl.GetInt32() != 2)
@@ -744,7 +1427,6 @@ public sealed class LiveBroadcastService : IDisposable
             _obsState.Running = true;
             _obsState.StatusText = $"Conectado ao OBS ({h}:{p})";
 
-            // Start background listener loop (event-driven, 0% idle CPU)
             _ = Task.Run(() => ObsReceiveLoopAsync(_obsWs, _obsCts.Token));
 
             await RefreshObsStateAsync();
@@ -900,14 +1582,8 @@ public sealed class LiveBroadcastService : IDisposable
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var reg = timeout.Token.Register(() => tcs.TrySetCanceled());
-        try
-        {
-            return await tcs.Task;
-        }
-        finally
-        {
-            _obsPending.TryRemove(reqId, out _);
-        }
+        try { return await tcs.Task; }
+        finally { _obsPending.TryRemove(reqId, out _); }
     }
 
     private async Task ObsReceiveLoopAsync(ClientWebSocket ws, CancellationToken ct)
@@ -921,7 +1597,7 @@ public sealed class LiveBroadcastService : IDisposable
                 using var doc = JsonDocument.Parse(txt);
                 var root = doc.RootElement;
                 int op = root.TryGetProperty("op", out var opEl) ? opEl.GetInt32() : -1;
-                if (op == 7 && root.TryGetProperty("d", out var d7)) // RequestResponse
+                if (op == 7 && root.TryGetProperty("d", out var d7))
                 {
                     var reqId = d7.TryGetProperty("requestId", out var idEl) ? idEl.GetString() ?? "" : "";
                     if (_obsPending.TryRemove(reqId, out var tcs))
@@ -930,7 +1606,7 @@ public sealed class LiveBroadcastService : IDisposable
                         tcs.TrySetResult(data);
                     }
                 }
-                else if (op == 5 && root.TryGetProperty("d", out var d5)) // Event
+                else if (op == 5 && root.TryGetProperty("d", out var d5))
                 {
                     var evType = d5.TryGetProperty("eventType", out var et) ? et.GetString() ?? "" : "";
                     var evData = d5.TryGetProperty("eventData", out var ed) ? ed : default;
@@ -1001,8 +1677,6 @@ public sealed class LiveBroadcastService : IDisposable
         return Convert.ToBase64String(authHash);
     }
 
-    // ═══════════════════════ HELPERS ═══════════════════════
-
     private static string GetPlatformBaseServer(string platform, string? customUrl) => (platform ?? "").ToLowerInvariant() switch
     {
         "twitch" => "rtmp://live.twitch.tv/app/",
@@ -1032,14 +1706,6 @@ public sealed class LiveBroadcastService : IDisposable
         "kick" => "Kick",
         _ => "RTMP Personalizado"
     };
-
-    private static (int W, int H) ParseResolution(string? res)
-    {
-        var parts = (res ?? "1920x1080").Split('x', 'X');
-        if (parts.Length == 2 && int.TryParse(parts[0], out int w) && int.TryParse(parts[1], out int h))
-            return (Math.Clamp(w, 640, 3840), Math.Clamp(h, 360, 2160));
-        return (1920, 1080);
-    }
 
     private static async Task DownloadWithProgressAsync(string url, string dest, Action<int, double, double> onProgress, CancellationToken ct)
     {
@@ -1075,7 +1741,9 @@ public sealed class LiveBroadcastService : IDisposable
 
     public void Dispose()
     {
+        try { CancelHandBrake(); } catch { }
         try { _ = StopConsoleStreamAsync(); } catch { }
+        try { _ = StopLocalRecordingAsync(); } catch { }
         try { _ = DisconnectObsAsync(); } catch { }
     }
 }

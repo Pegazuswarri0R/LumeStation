@@ -5,6 +5,22 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v2.7.0] — 2026-12-13
+
+### Novidades — Transmissão, Mixer de Áudio, Gravação Máxima & HandBrake
+- **Detecção da Resolução Nativa do Monitor & Seletor de Saída (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Reconhecimento automático da resolução real do monitor principal (exibida como **`Nativa do Monitor`** + badge dedicado) e seletor completo de resolução de saída (`Nativa`, `4K UHD`, `1440p QHD`, `1080p Full HD`, `900p`, `720p HD`, `480p`).
+  - Seletor de **Qualidade de Saída** (`Máxima / Ultra HQ`, `Alta`, `Média`, `Leve`) calibrando automaticamente os presets dos encoders GPU (`NVENC`, `AMF`, `QSV`, `x264`) e sugerindo bitrate ideal.
+  - Seletor de **FPS de Saída** com **`60 FPS` e `30 FPS` como padrão** (além de opções `120`, `48` e `24 FPS`).
+- **Mixer de Áudio Completo com Captura Nativa do Sistema (`Services/WasapiLoopbackCapture.cs`):**
+  - Captura nativa do **Áudio do Sistema (Windows WASAPI Loopback)** sem precisar de Stereo Mix ou cabos virtuais, suportando os modos **🔊 Áudio do Sistema + 🎙 Microfone**, **🔊 Somente Áudio do Sistema**, **🎙 Somente Microfone** e **🔇 Sem Áudio**.
+  - Controles deslizantes independentes de **altura/volume (`0%–200%`)** para o **Áudio do Sistema** e para o **Microfone**, aplicados simultaneamente via `amix` tanto na transmissão ao vivo quanto na gravação local.
+- **Gravação Local em Qualidade Máxima & Compressor HandBrake (`🎥 Gravação & HandBrake`):**
+  - Gravação local em pasta escolhida pelo usuário (`📂 Escolher Pasta` + `↗ Abrir Pasta`) usando captura GPU de altíssima fidelidade (`CQP 15` / `CQP 12` / `CQP 19`, áudio `256 kbps`, `.mp4` protegido contra corrupção) + listagem de gravações recentes e selo `REC` no topo.
+  - **Integração Oficial com HandBrakeCLI (instalação de terceiro sob consentimento explícito):** baixa `HandBrakeCLI.exe` direto das releases oficiais do GitHub em `Data\tools\handbrake` (100% Portable) e comprime vídeos gravados (ou qualquer vídeo do PC) usando GPU (`H.265/HEVC`, `H.264 Universal` ou `AV1`) com barra de progresso, ETA e cálculo exato da economia de espaço (`MB → MB · %`).
+
+---
+
 ## [v2.6.0] — 2026-12-13
 
 ### Novidades

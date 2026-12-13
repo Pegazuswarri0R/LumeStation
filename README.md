@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Versão atual:</strong> <code>v2.6.0</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+  <strong>Versão atual:</strong> <code>v2.7.0</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
 </p>
 
 ---
@@ -18,7 +18,7 @@
 ## ⬇ Download para Testers (Versão Portable — Não Precisa Instalar)
 
 1. Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub.
-2. Baixe o arquivo **`LumeStation-v2.6.0-Portable.zip`**.
+2. Baixe o arquivo **`LumeStation-v2.7.0-Portable.zip`**.
 3. Extraia em qualquer pasta do seu PC (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`**.
    - Todos os dados, perfis e capas ficam salvos localmente dentro da pasta `Data\` (modo Portable).
    - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).
@@ -39,7 +39,7 @@
 - **Player de Música Integrado (`F5`/`F6`/`F7`/`F10`):** detecta Spotify, YouTube Music e navegadores via Windows SMTC com controle de volume independente.
 - **📡 Central de Transmissão (`Transmitir`):**
   - **Jogo Remoto:** instalação sob consentimento e auto-calibração GPU/rede de **Apollo (Moonlight + Monitor Virtual)** e **Parsec (Oficial)** para jogar na Smart TV, Xbox, Nintendo Switch desbloqueado, Tablet ou Celular.
-  - **Live / Broadcast (2 Modos):** **Modo Console Integrado** (FFmpeg acelerado por GPU NVENC/AMF/QSV para Twitch, YouTube, Instagram 9:16, Facebook, Kick e RTMP) + **Modo Estúdio** (OBS Studio + cliente nativo **OBS WebSocket v5**).
+  - **Live / Broadcast (2 Modos) & Gravação Local + HandBrake:** **Modo Console Integrado** (FFmpeg acelerado por GPU NVENC/AMF/QSV com detecção da resolução nativa do monitor, seletor de resolução/qualidade/FPS 30-60 padrão e **Mixer de Áudio nativo WASAPI Sistema + Microfone com volumes independentes**), **Modo Estúdio** (OBS Studio + OBS WebSocket v5), **Gravação Local em Qualidade Máxima** em pasta personalizada e **Compressor HandBrakeCLI** (sob consentimento) para reduzir até 75% do tamanho do vídeo.
 - **Perfis Múltiplos & Controle XInput:** navegação completa por controle Xbox/DualSense/genérico, perfis isolados e acompanhamento de troféus/conquistas.
 
 ---

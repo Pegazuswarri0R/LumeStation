@@ -6629,4 +6629,69 @@ body.lume-hibernated *::after {
   word-break: break-all;
 }
 
+.bc-audio-mixer {
+  margin-top: 6px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(8, 11, 20, 0.56);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bc-mixer-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.bc-mixer-head small {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.rec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rec-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  background: rgba(8, 11, 20, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.rec-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  flex: 1;
+}
+
+.rec-item-info strong {
+  font-size: 0.9rem;
+}
+
+.rec-item-info small {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.rec-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .hidden { display: none !important; }

@@ -4546,6 +4546,12 @@
       publisher: 'OBS Project · Open Source (GitHub Releases)',
       url: 'https://github.com/obsproject/obs-studio/releases/latest',
       desc: 'O LumeStation baixará o instalador oficial do OBS Studio, criará um perfil calibrado para sua GPU e velocidade de internet e ativará o servidor OBS WebSocket v5 local para controle direto pelo console.'
+    },
+    handbrake: {
+      name: 'HandBrakeCLI (Compressor Oficial de Vídeo)',
+      publisher: 'HandBrake Team · Open Source (GitHub Releases)',
+      url: 'https://github.com/HandBrake/HandBrake/releases/latest',
+      desc: 'O LumeStation baixará o pacote oficial HandBrakeCLI (isolado em Data\\tools\\handbrake) para converter suas gravações de máxima qualidade em arquivos compactos (H.265/HEVC, H.264 ou AV1 via GPU), reduzindo até 75% do tamanho sem perder nitidez.'
     }
   };
 
@@ -4560,10 +4566,12 @@
   }
 
   function applyTxSubTab(tab) {
-    txState.subTab = tab === 'live' ? 'live' : 'remote';
+    txState.subTab = (tab === 'live' || tab === 'record') ? tab : 'remote';
     $$('#tx-subtabs .mm-tab').forEach((b) => b.classList.toggle('active', b.dataset.txTab === txState.subTab));
     $('#tx-remote-view')?.classList.toggle('hidden', txState.subTab !== 'remote');
     $('#tx-live-view')?.classList.toggle('hidden', txState.subTab !== 'live');
+    $('#tx-record-view')?.classList.toggle('hidden', txState.subTab !== 'record');
+    if (txState.subTab === 'record') updateRecordingSummaryBadge();
   }
 
   function renderTxDiag(diag) {
@@ -4645,23 +4653,39 @@
   function renderBroadcastStats(stats) {
     if (!stats) return;
     const isLive = !!stats.isLive;
-    $('#bc-live-dot')?.classList.toggle('on', isLive);
-    if ($('#bc-status-txt')) $('#bc-status-txt').textContent = stats.statusText || (isLive ? 'AO VIVO' : 'Pronto para transmitir');
-    const timeStr = formatLiveTimer(stats.elapsedSeconds);
+    const isRec = !!stats.isRecording;
+    $('#bc-live-dot')?.classList.toggle('on', isLive || isRec);
+    if ($('#bc-status-txt')) $('#bc-status-txt').textContent = stats.statusText || (isLive ? 'AO VIVO' : (isRec ? 'GRAVANDO' : 'Pronto para transmitir'));
+    const timeStr = formatLiveTimer(isLive ? stats.elapsedSeconds : stats.recordingElapsedSeconds);
     if ($('#bc-stats-meta')) {
-      $('#bc-stats-meta').textContent = isLive
+      $('#bc-stats-meta').textContent = (isLive || isRec)
         ? `${timeStr} · ${stats.fps || '--'} FPS · ${stats.bitrateKbps || '--'} kbps`
         : '00:00 · -- FPS · -- kbps';
     }
     $('#btn-bc-start')?.classList.toggle('hidden', isLive && stats.mode === 'console');
     $('#btn-bc-stop')?.classList.toggle('hidden', !(isLive && stats.mode === 'console'));
+    $('#btn-rec-start')?.classList.toggle('hidden', isRec);
+    $('#btn-rec-stop')?.classList.toggle('hidden', !isRec);
 
-    // Top header LIVE badge
+    const recPill = $('#rec-status-pill');
+    if (recPill) {
+      recPill.textContent = isRec ? `● GRAVANDO ${formatLiveTimer(stats.recordingElapsedSeconds)}` : '○ Pronto';
+      recPill.className = `tx-status-pill ${isRec ? 'on' : ''}`;
+    }
+    const qRec = $('#btn-bc-quick-rec');
+    if (qRec) qRec.textContent = isRec ? `⏹ Parar Gravação (${formatLiveTimer(stats.recordingElapsedSeconds)})` : '⏺ Gravar Local (Máx. Qualidade)';
+
+    // Top header LIVE / REC badge
     const pill = $('#live-pill');
     if (pill) {
-      pill.classList.toggle('hidden', !isLive);
+      pill.classList.toggle('hidden', !isLive && !isRec);
       const txt = $('#live-pill-txt');
-      if (txt) txt.textContent = isLive ? `AO VIVO · ${timeStr}` : 'AO VIVO';
+      if (txt) {
+        if (isLive && isRec) txt.textContent = `AO VIVO + REC · ${timeStr}`;
+        else if (isLive) txt.textContent = `AO VIVO · ${timeStr}`;
+        else if (isRec) txt.textContent = `REC · ${formatLiveTimer(stats.recordingElapsedSeconds)}`;
+        else txt.textContent = 'AO VIVO';
+      }
     }
   }
 
@@ -4712,6 +4736,86 @@
     }
   }
 
+  function updateAudioMixerVisibility() {
+    const mode = $('#bc-audio-mode')?.value || 'system_mic';
+    const hasSys = mode === 'system' || mode === 'system_mic';
+    const hasMic = mode === 'mic' || mode === 'system_mic';
+    const sysWrap = $('#bc-sys-vol-wrap');
+    const micWrap = $('#bc-mic-vol-wrap');
+    if (sysWrap) sysWrap.style.opacity = hasSys ? '1' : '0.38';
+    if (micWrap) micWrap.style.opacity = hasMic ? '1' : '0.38';
+  }
+
+  function updateRecordingSummaryBadge() {
+    const el = $('#rec-active-summary');
+    if (!el) return;
+    const cfg = readBroadcastFormConfig();
+    const mon = txState.broadcastOv?.monitorLabel || 'Monitor';
+    const resTxt = cfg.resolution === 'native' ? `Nativa (${mon})` : cfg.resolution;
+    const audMap = { system_mic: `Sistema ${cfg.systemAudioVolume}% + Mic ${cfg.micVolume}%`, system: `Sistema ${cfg.systemAudioVolume}%`, mic: `Mic ${cfg.micVolume}%`, none: 'Mudo' };
+    el.textContent = `🖥 ${resTxt} · ${cfg.fps} FPS · 🎛 ${audMap[cfg.audioMode] || 'Sistema + Mic'}`;
+  }
+
+  function renderRecordingsList(list) {
+    const box = $('#rec-list');
+    if (!box) return;
+    const items = list || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="empty-state" style="padding:18px;">Nenhuma gravação encontrada nesta pasta ainda. Clique em <strong>⏺ Iniciar Gravação (Qualidade Máxima)</strong> acima para gravar!</div>`;
+      return;
+    }
+    box.innerHTML = items.map((r, i) => `
+      <div class="rec-item">
+        <div class="rec-item-info">
+          <strong>${r.isCompressed ? '🗜 ' : '🎬 '}${escapeHtml(r.name)}</strong>
+          <small>${r.sizeMb >= 1024 ? `${(r.sizeMb / 1024).toFixed(2)} GB` : `${r.sizeMb} MB`} · ${escapeHtml(r.modifiedLabel || '')}${r.isCompressed ? ' · Compactado com HandBrake' : ' · Original'}</small>
+        </div>
+        <div class="rec-item-actions">
+          ${!r.isCompressed ? `<button class="btn-primary compact" data-hb-compress-idx="${i}">🗜 Comprimir (HandBrake)</button>` : '<span class="badge-good">COMPACTO</span>'}
+        </div>
+      </div>
+    `).join('');
+    box.querySelectorAll('[data-hb-compress-idx]').forEach((b) => b.addEventListener('click', () => {
+      const item = items[Number(b.dataset.hbCompressIdx)];
+      if (item) startHandBrakeCompression(item.fullPath);
+    }));
+  }
+
+  function renderHandBrakeProgress(hb) {
+    if (!hb) return;
+    const box = $('#hb-progress-box');
+    if (!box) return;
+    box.classList.remove('hidden');
+    if ($('#hb-prog-msg')) $('#hb-prog-msg').textContent = hb.statusText || 'Comprimindo...';
+    const pct = Math.max(0, Math.min(100, Number(hb.percent) || 0));
+    if ($('#hb-prog-pct')) $('#hb-prog-pct').textContent = `${pct.toFixed(0)}%`;
+    if ($('#hb-prog-fill')) $('#hb-prog-fill').style.width = `${pct}%`;
+    $('#btn-hb-cancel')?.classList.toggle('hidden', !hb.running);
+    if (hb.done) {
+      invoke('broadcast:rec-list').then((r) => r?.recordings && renderRecordingsList(r.recordings));
+      if (hb.ok) {
+        SFX.confirm();
+        showToast('HandBrake Concluído!', hb.statusText || 'Vídeo compactado com sucesso!');
+      }
+    }
+  }
+
+  async function startHandBrakeCompression(videoPath) {
+    if (!txState.broadcastOv?.handBrakeInstalled) {
+      txState.pendingHbPath = videoPath;
+      requestThirdPartyConsent('handbrake');
+      return;
+    }
+    const preset = $('#hb-preset')?.value || 'hevc_gpu';
+    const rf = Number($('#hb-rf')?.value || 22);
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    showToast('HandBrake', 'Iniciando compressão acelerada por GPU...');
+    const r = await invoke('broadcast:hb-convert', { path: videoPath, preset, rf });
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    if (r?.result) renderHandBrakeProgress(r.result);
+    if (!r?.ok && r?.message) showToast('HandBrake', r.message);
+  }
+
   function renderBroadcastOverview(ov) {
     if (!ov) return;
     txState.broadcastOv = ov;
@@ -4719,12 +4823,29 @@
     applyBroadcastMode(cfg.mode || 'console');
     applyBroadcastPlatform(cfg.platform || 'twitch');
 
+    // Monitor native resolution detection
+    const monLabel = ov.monitorLabel || `${ov.monitorWidth || 1920}x${ov.monitorHeight || 1080}`;
+    if ($('#bc-monitor-chip')) $('#bc-monitor-chip').textContent = `Monitor: ${monLabel}`;
+    if ($('#bc-res-native-opt')) $('#bc-res-native-opt').textContent = `🖥 Nativa do Monitor (${monLabel})`;
+
     if ($('#bc-server-url')) $('#bc-server-url').value = cfg.customServerUrl || '';
     if ($('#bc-stream-key')) $('#bc-stream-key').value = cfg.streamKey || '';
-    if ($('#bc-res')) $('#bc-res').value = cfg.resolution || '1920x1080';
+    if ($('#bc-res')) $('#bc-res').value = cfg.resolution || 'native';
+    if ($('#bc-quality')) $('#bc-quality').value = cfg.outputQuality || 'high';
     if ($('#bc-fps')) $('#bc-fps').value = String(cfg.fps || 60);
     if ($('#bc-bitrate')) $('#bc-bitrate').value = String(cfg.bitrateKbps || 6000);
     if ($('#bc-encoder')) $('#bc-encoder').value = cfg.encoder || 'auto';
+    if ($('#bc-audio-mode')) $('#bc-audio-mode').value = cfg.audioMode || 'system_mic';
+    if ($('#bc-sys-vol')) $('#bc-sys-vol').value = String(cfg.systemAudioVolume ?? 100);
+    if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${cfg.systemAudioVolume ?? 100}%`;
+    if ($('#bc-mic-vol')) $('#bc-mic-vol').value = String(cfg.micVolume ?? 100);
+    if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${cfg.micVolume ?? 100}%`;
+
+    if ($('#rec-folder-display')) $('#rec-folder-display').textContent = ov.effectiveRecordingDir || cfg.recordingDir || '';
+    if ($('#rec-quality')) $('#rec-quality').value = cfg.recordingQuality || 'max';
+    if ($('#hb-preset')) $('#hb-preset').value = cfg.handBrakePreset || 'hevc_gpu';
+    if ($('#hb-rf')) $('#hb-rf').value = String(cfg.handBrakeRf || 22);
+
     if ($('#obs-host')) $('#obs-host').value = cfg.obsHost || '127.0.0.1';
     if ($('#obs-port')) $('#obs-port').value = String(cfg.obsPort || 4455);
     if ($('#obs-pass')) $('#obs-pass').value = cfg.obsPassword || '';
@@ -4738,9 +4859,10 @@
     const audSel = $('#bc-audio');
     if (audSel) {
       const devs = ov.audioDevices || [];
-      audSel.innerHTML = `<option value="">Sem microfone (Áudio silencioso)</option>` +
+      audSel.innerHTML = `<option value="">Nenhum microfone selecionado</option>` +
         devs.map((d) => `<option value="${escapeHtml(d)}" ${d === cfg.audioDevice ? 'selected' : ''}>🎙 ${escapeHtml(d)}</option>`).join('');
     }
+    updateAudioMixerVisibility();
 
     const ffPill = $('#bc-ffmpeg-status');
     if (ffPill) {
@@ -4749,8 +4871,17 @@
     }
     $('#bc-ffmpeg-install-box')?.classList.toggle('hidden', !!ov.ffmpegInstalled);
 
+    const hbPill = $('#hb-status-pill');
+    if (hbPill) {
+      hbPill.textContent = ov.handBrakeInstalled ? '● HandBrakeCLI Pronto' : '○ Não Instalado';
+      hbPill.className = `tx-status-pill ${ov.handBrakeInstalled ? 'on' : ''}`;
+    }
+    $('#hb-install-box')?.classList.toggle('hidden', !!ov.handBrakeInstalled);
+
     renderBroadcastStats(ov.stats);
     renderObsState(ov.obs);
+    renderRecordingsList(ov.recordings || []);
+    updateRecordingSummaryBadge();
   }
 
   function readBroadcastFormConfig() {
@@ -4761,12 +4892,20 @@
       platform: activePlat,
       customServerUrl: ($('#bc-server-url')?.value || '').trim(),
       streamKey: ($('#bc-stream-key')?.value || '').trim(),
-      resolution: $('#bc-res')?.value || '1920x1080',
+      resolution: $('#bc-res')?.value || 'native',
+      outputQuality: $('#bc-quality')?.value || 'high',
       fps: Number($('#bc-fps')?.value || 60),
       bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
       encoder: $('#bc-encoder')?.value || 'auto',
       verticalMode: !!$('#bc-vertical-toggle')?.classList.contains('on'),
+      audioMode: $('#bc-audio-mode')?.value || 'system_mic',
       audioDevice: $('#bc-audio')?.value || '',
+      systemAudioVolume: Number($('#bc-sys-vol')?.value ?? 100),
+      micVolume: Number($('#bc-mic-vol')?.value ?? 100),
+      recordingDir: txState.broadcastOv?.effectiveRecordingDir || txState.broadcastOv?.config?.recordingDir || '',
+      recordingQuality: $('#rec-quality')?.value || 'max',
+      handBrakePreset: $('#hb-preset')?.value || 'hevc_gpu',
+      handBrakeRf: Number($('#hb-rf')?.value || 22),
       obsHost: ($('#obs-host')?.value || '127.0.0.1').trim(),
       obsPort: Number($('#obs-port')?.value || 4455),
       obsPassword: $('#obs-pass')?.value || ''
@@ -4814,13 +4953,21 @@
     let res;
     if (appKey === 'ffmpeg') res = await invoke('broadcast:install-ffmpeg');
     else if (appKey === 'obs') res = await invoke('broadcast:obs-install');
+    else if (appKey === 'handbrake') res = await invoke('broadcast:hb-install');
     else res = await invoke('remote:install', { appId: appKey });
 
     setTimeout(() => prog?.classList.add('hidden'), 1800);
     if (res?.status) renderRemoteStatus(res.status);
     if (res?.overview) renderBroadcastOverview(res.overview);
     showToast(res?.ok ? 'Instalação Concluída' : 'Aviso na Instalação', res?.message || '');
-    if (res?.ok) SFX.confirm();
+    if (res?.ok) {
+      SFX.confirm();
+      if (appKey === 'handbrake' && txState.pendingHbPath) {
+        const p = txState.pendingHbPath;
+        txState.pendingHbPath = null;
+        startHandBrakeCompression(p);
+      }
+    }
   }
 
   onEvent('stream:install-progress', (d) => {
@@ -4835,6 +4982,7 @@
 
   onEvent('broadcast:stats', (s) => renderBroadcastStats(s));
   onEvent('broadcast:obs-state', (o) => renderObsState(o));
+  onEvent('handbrake:progress', (h) => renderHandBrakeProgress(h));
 
   // Wire UI Buttons
   $('#bios-splash').addEventListener('click', hideBios);
@@ -5454,6 +5602,85 @@
   $('#btn-parsec-install')?.addEventListener('click', () => requestThirdPartyConsent('parsec'));
   $('#btn-bc-install-ffmpeg')?.addEventListener('click', () => requestThirdPartyConsent('ffmpeg'));
   $('#btn-obs-install')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
+  $('#btn-hb-install')?.addEventListener('click', () => requestThirdPartyConsent('handbrake'));
+
+  // Output Quality -> smart default bitrate suggestion + Audio Mixer live sliders
+  $('#bc-quality')?.addEventListener('change', (e) => {
+    const q = e.target.value;
+    const br = $('#bc-bitrate');
+    if (br) {
+      if (q === 'ultra') br.value = '8000';
+      else if (q === 'high') br.value = '6000';
+      else if (q === 'medium') br.value = '4000';
+      else if (q === 'low') br.value = '2500';
+    }
+    updateRecordingSummaryBadge();
+  });
+  $('#bc-res')?.addEventListener('change', updateRecordingSummaryBadge);
+  $('#bc-fps')?.addEventListener('change', updateRecordingSummaryBadge);
+  $('#bc-audio-mode')?.addEventListener('change', () => { updateAudioMixerVisibility(); updateRecordingSummaryBadge(); });
+  $('#bc-sys-vol')?.addEventListener('input', (e) => {
+    if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${e.target.value}%`;
+    updateRecordingSummaryBadge();
+  });
+  $('#bc-mic-vol')?.addEventListener('input', (e) => {
+    if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${e.target.value}%`;
+    updateRecordingSummaryBadge();
+  });
+
+  // Local Maximum-Quality Recording & HandBrake Compression listeners
+  $('#btn-rec-pick-folder')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:pick-rec-folder');
+    if (r?.ok && r.overview) {
+      renderBroadcastOverview(r.overview);
+      SFX.confirm();
+      showToast('Pasta de Gravação Atualizada', r.folder || '');
+    }
+  });
+  $('#btn-rec-open-folder')?.addEventListener('click', () => invoke('broadcast:open-rec-folder'));
+  $('#btn-rec-go-mixer')?.addEventListener('click', () => { applyTxSubTab('live'); SFX.move(); });
+  $('#btn-rec-refresh')?.addEventListener('click', async () => {
+    const r = await invoke('broadcast:rec-list');
+    if (r?.recordings) renderRecordingsList(r.recordings);
+    SFX.move();
+  });
+  async function toggleLocalRecording() {
+    const isRec = !!txState.broadcastOv?.stats?.isRecording || !$('#btn-rec-stop')?.classList.contains('hidden');
+    if (isRec) {
+      const r = await invoke('broadcast:rec-stop');
+      if (r?.overview) renderBroadcastOverview(r.overview);
+      showToast('Gravação Salva!', r?.message || '');
+      SFX.back();
+      return;
+    }
+    if (!txState.broadcastOv?.ffmpegInstalled) {
+      requestThirdPartyConsent('ffmpeg');
+      return;
+    }
+    const cfg = readBroadcastFormConfig();
+    showToast('Iniciando Gravação...', 'Capturando em qualidade máxima na pasta escolhida...');
+    const r = await invoke('broadcast:rec-start', { config: cfg });
+    if (r?.overview) renderBroadcastOverview(r.overview);
+    showToast(r?.ok ? '⏺ Gravando (Máxima Qualidade)!' : 'Erro ao gravar', r?.message || '');
+    if (r?.ok) SFX.confirm();
+  }
+  $('#btn-rec-start')?.addEventListener('click', toggleLocalRecording);
+  $('#btn-rec-stop')?.addEventListener('click', toggleLocalRecording);
+  $('#btn-bc-quick-rec')?.addEventListener('click', toggleLocalRecording);
+
+  $('#btn-hb-pick-video')?.addEventListener('click', async () => {
+    if (!txState.broadcastOv?.handBrakeInstalled) {
+      requestThirdPartyConsent('handbrake');
+      return;
+    }
+    const pick = await invoke('broadcast:hb-pick-video');
+    if (pick?.ok && pick.path) startHandBrakeCompression(pick.path);
+  });
+  $('#btn-hb-cancel')?.addEventListener('click', async () => {
+    await invoke('broadcast:hb-cancel');
+    showToast('HandBrake', 'Compressão cancelada.');
+    SFX.back();
+  });
   $('#btn-consent-close')?.addEventListener('click', () => { closeConsentModal(); SFX.back(); });
   $('#btn-consent-cancel')?.addEventListener('click', () => { closeConsentModal(); SFX.back(); });
   $('#btn-consent-accept')?.addEventListener('click', executeConsentedInstall);

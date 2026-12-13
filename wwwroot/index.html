@@ -556,7 +556,8 @@
       <div class="mm-topbar">
         <div class="mm-subtabs" id="tx-subtabs">
           <button class="mm-tab active" data-tx-tab="remote">📱 Jogo Remoto (Apollo &amp; Parsec)</button>
-          <button class="mm-tab" data-tx-tab="live">🔴 Live / Broadcast (Twitch, YouTube, Insta, FB)</button>
+          <button class="mm-tab" data-tx-tab="live">🔴 Live / Broadcast</button>
+          <button class="mm-tab" data-tx-tab="record">🎥 Gravação &amp; HandBrake</button>
         </div>
         <div class="mm-tools">
           <button id="btn-tx-diagnose" class="btn-primary compact">⚡ Testar Rede &amp; Calibrar GPU</button>
@@ -715,23 +716,39 @@
             </div>
 
             <div class="bc-field">
-              <label>Resolução</label>
+              <label>Resolução de Saída <span id="bc-monitor-chip" class="meta-chip" style="margin-left:4px;">Monitor: --</span></label>
               <select id="bc-res" class="mm-select">
-                <option value="1920x1080">1080p (1920×1080 Full HD)</option>
-                <option value="1280x720">720p (1280×720 HD)</option>
-                <option value="2560x1440">1440p (2560×1440 QHD)</option>
+                <option id="bc-res-native-opt" value="native">🖥 Nativa do Monitor (Detectada)</option>
+                <option value="3840x2160">4K UHD (3840×2160)</option>
+                <option value="2560x1440">1440p QHD (2560×1440)</option>
+                <option value="1920x1080">1080p Full HD (1920×1080)</option>
+                <option value="1600x900">900p HD+ (1600×900)</option>
+                <option value="1280x720">720p HD (1280×720)</option>
+                <option value="854x480">480p SD (854×480)</option>
               </select>
             </div>
             <div class="bc-field">
-              <label>FPS</label>
+              <label>Qualidade de Saída</label>
+              <select id="bc-quality" class="mm-select">
+                <option value="ultra">⭐ Máxima / Ultra (Preset HQ)</option>
+                <option value="high" selected>🔥 Alta (Recomendada)</option>
+                <option value="medium">⚖ Média (Equilibrada)</option>
+                <option value="low">🪶 Leve (Menor banda / CPU)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>FPS de Saída (30 / 60 padrão)</label>
               <select id="bc-fps" class="mm-select">
-                <option value="60">60 FPS (Fluido)</option>
-                <option value="30">30 FPS (Leve / Instagram)</option>
+                <option value="60" selected>60 FPS (Padrão Fluido)</option>
+                <option value="30">30 FPS (Padrão Clássico)</option>
+                <option value="120">120 FPS (Ultra Fluido)</option>
+                <option value="48">48 FPS</option>
+                <option value="24">24 FPS (Cinema)</option>
               </select>
             </div>
             <div class="bc-field">
               <label>Bitrate (kbps)</label>
-              <input id="bc-bitrate" class="search-input compact" type="number" min="1500" max="15000" step="500" value="6000" />
+              <input id="bc-bitrate" class="search-input compact" type="number" min="1500" max="20000" step="500" value="6000" />
             </div>
             <div class="bc-field">
               <label>Encoder</label>
@@ -744,20 +761,48 @@
               </select>
             </div>
             <div class="bc-field">
-              <label>Microfone / Áudio</label>
-              <select id="bc-audio" class="mm-select">
-                <option value="">Sem microfone (Áudio silencioso)</option>
-              </select>
-            </div>
-            <div class="bc-field">
               <label>Formato da Tela</label>
               <button id="bc-vertical-toggle" class="toggle-btn" style="width:100%;">🖥 Horizontal 16:9</button>
+            </div>
+          </div>
+
+          <!-- Audio Mixer Block (System Audio WASAPI + Microphone + Independent Volume Sliders) -->
+          <div class="bc-audio-mixer" id="bc-audio-mixer">
+            <div class="bc-mixer-head">
+              <strong>🎛 Mixer de Áudio (Live &amp; Gravação Local)</strong>
+              <small>Captura nativa do áudio do Windows (WASAPI) + Microfone com altura independente</small>
+            </div>
+            <div class="bc-form-grid">
+              <div class="bc-field">
+                <label>Modo de Áudio</label>
+                <select id="bc-audio-mode" class="mm-select">
+                  <option value="system_mic">🔊 Áudio do Sistema + 🎙 Microfone</option>
+                  <option value="system">🔊 Somente Áudio do Sistema</option>
+                  <option value="mic">🎙 Somente Microfone</option>
+                  <option value="none">🔇 Sem Áudio (Mudo)</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>Dispositivo de Microfone</label>
+                <select id="bc-audio" class="mm-select">
+                  <option value="">Nenhum microfone selecionado</option>
+                </select>
+              </div>
+              <div class="bc-field" id="bc-sys-vol-wrap">
+                <label>🔊 Altura — Áudio do Sistema: <strong id="bc-sys-vol-lbl">100%</strong></label>
+                <input id="bc-sys-vol" class="mp-range vol" type="range" min="0" max="200" step="5" value="100" />
+              </div>
+              <div class="bc-field" id="bc-mic-vol-wrap">
+                <label>🎙 Altura — Microfone: <strong id="bc-mic-vol-lbl">100%</strong></label>
+                <input id="bc-mic-vol" class="mp-range vol" type="range" min="0" max="200" step="5" value="100" />
+              </div>
             </div>
           </div>
 
           <div class="tx-card-actions" style="margin-top:16px;">
             <button id="btn-bc-start" class="btn-primary bc-go-live-btn">🔴 Iniciar Transmissão ao Vivo</button>
             <button id="btn-bc-stop" class="btn-ghost danger hidden">■ Encerrar Transmissão</button>
+            <button id="btn-bc-quick-rec" class="btn-ghost">⏺ Gravar Local (Máx. Qualidade)</button>
             <button id="btn-bc-auto" class="btn-ghost">⚡ Auto-Configurar (GPU + Internet)</button>
             <button id="btn-bc-save" class="btn-ghost">💾 Salvar Configurações</button>
           </div>
@@ -805,6 +850,113 @@
               <div id="obs-audio-list" class="filter-pills"></div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- SUB-VIEW 3: GRAVAÇÃO LOCAL (QUALIDADE MÁXIMA) & COMPRESSOR HANDBRAKE -->
+      <section id="tx-record-view" class="tx-section hidden">
+        <div class="tx-cards-grid">
+          <!-- Card: Gravação Local em Qualidade Máxima -->
+          <div class="tx-card featured">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag">🎥 CAPTURA LOCAL · MÁXIMA QUALIDADE (GPU CQP / ÁUDIO DO SISTEMA + MIC)</span>
+                <h3>Gravação de Gameplay em Pasta Personalizada</h3>
+              </div>
+              <span id="rec-status-pill" class="tx-status-pill">○ Pronto</span>
+            </div>
+            <p class="tx-card-desc">Grava sua tela com a <strong>máxima fidelidade visual possível</strong> (usando a resolução, FPS e Mixer de Áudio configurados na aba Live — incluindo <strong>Áudio do Sistema + Microfone</strong> com volumes independentes).</p>
+
+            <div class="tx-info-strip">
+              <span style="flex:1; min-width:200px; word-break:break-all;">📁 Pasta de Gravações: <strong id="rec-folder-display">--</strong></span>
+              <button id="btn-rec-pick-folder" class="btn-ghost compact">📂 Escolher Pasta</button>
+              <button id="btn-rec-open-folder" class="btn-ghost compact">↗ Abrir Pasta</button>
+            </div>
+
+            <div class="bc-form-grid">
+              <div class="bc-field">
+                <label>Qualidade da Gravação Local</label>
+                <select id="rec-quality" class="mm-select">
+                  <option value="max">⭐ Máxima Qualidade (CQP 15 — Ideal p/ HandBrake)</option>
+                  <option value="lossless_near">💎 Quase Sem Perdas (CQP 12 — Arquivo Maior)</option>
+                  <option value="high">🔥 Alta Qualidade (CQP 19 — Equilibrado)</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>Resumo Ativo (Resolução · FPS · Áudio)</label>
+                <div id="rec-active-summary" class="tx-info-strip" style="margin:0; padding:9px 12px;">--</div>
+              </div>
+            </div>
+
+            <div class="tx-card-actions">
+              <button id="btn-rec-start" class="btn-primary bc-go-live-btn">⏺ Iniciar Gravação (Qualidade Máxima)</button>
+              <button id="btn-rec-stop" class="btn-ghost danger hidden">⏹ Parar Gravação</button>
+              <button id="btn-rec-go-mixer" class="btn-ghost">🎛 Ajustar Resolução / FPS / Áudio</button>
+            </div>
+          </div>
+
+          <!-- Card: HandBrake Video Compressor (Consent-Gated Third-Party) -->
+          <div class="tx-card">
+            <div class="tx-card-head">
+              <div>
+                <span class="tx-rec-tag alt">🗜 REDUZA ATÉ 75% DO TAMANHO MANTENDO A NITIDEZ</span>
+                <h3>Compressor HandBrake (Oficial)</h3>
+              </div>
+              <span id="hb-status-pill" class="tx-status-pill">○ Verificando...</span>
+            </div>
+            <p class="tx-card-desc">Após gravar em qualidade máxima, converta o vídeo com o <strong>HandBrakeCLI oficial</strong> acelerado pela sua GPU para reduzir drasticamente o tamanho do arquivo (ideal para YouTube, Discord e WhatsApp).</p>
+
+            <div id="hb-install-box" class="tx-consent-inline hidden">
+              <p>O <strong>HandBrake</strong> é um conversor open-source de terceiros (instalado de forma isolada em <code>Data\tools\handbrake</code> somente com sua autorização).</p>
+              <button id="btn-hb-install" class="btn-primary">⬇ Instalar HandBrake (Oficial)</button>
+            </div>
+
+            <div class="bc-form-grid">
+              <div class="bc-field">
+                <label>Codec / Preset de Compressão</label>
+                <select id="hb-preset" class="mm-select">
+                  <option value="hevc_gpu">🚀 H.265 / HEVC GPU (Reduz ~70% · Alta Nitidez)</option>
+                  <option value="h264_compat">📱 H.264 Universal GPU (WhatsApp / Discord ~55%)</option>
+                  <option value="av1_gpu">⚡ AV1 Ultra Compacto (RTX 40+ / RX 7000+ ~75%)</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>Fator de Qualidade (RF)</label>
+                <select id="hb-rf" class="mm-select">
+                  <option value="20">RF 20 — Qualidade Superior (Arquivo médio)</option>
+                  <option value="22" selected>RF 22 — Equilibrado (Recomendado)</option>
+                  <option value="26">RF 26 — Super Compacto (Menor tamanho)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="hb-progress-box" class="progress-banner hidden" style="margin:4px 0 0;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+                <strong id="hb-prog-msg">Comprimindo vídeo...</strong>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span id="hb-prog-pct" class="acf-pct">0%</span>
+                  <button id="btn-hb-cancel" class="btn-ghost danger compact">Cancelar</button>
+                </div>
+              </div>
+              <div class="disk-bar"><div id="hb-prog-fill" class="disk-bar-used" style="width:0%"></div></div>
+            </div>
+
+            <div class="tx-card-actions">
+              <button id="btn-hb-pick-video" class="btn-primary">🗜 Escolher Vídeo do PC para Comprimir</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recent Recordings List -->
+        <div class="tx-card">
+          <div class="tx-card-head">
+            <div>
+              <span class="tx-rec-tag muted">CLIPS &amp; GRAVAÇÕES SALVAS NA SUA PASTA</span>
+              <h3>📂 Gravações Recentes</h3>
+            </div>
+            <button id="btn-rec-refresh" class="btn-ghost compact">↻ Atualizar Lista</button>
+          </div>
+          <div id="rec-list" class="rec-list"></div>
         </div>
       </section>
     </main>
@@ -1568,7 +1720,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v2.6.0</span>
+    <span id="app-credit-ver" class="acb-ver">v2.7.0</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
