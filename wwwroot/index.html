@@ -69,9 +69,10 @@
             <span class="gm-dot"></span>
             <span id="btn-game-mode-hdr-txt">🚀 Modo Jogo</span>
           </button>
-          <div id="running-pill" class="running-pill hidden" title="Jogo em execução">
+          <div id="running-pill" class="running-pill hidden" title="Jogo em execução — clique para abrir controles ou encerrar">
             <span class="pulse-dot"></span>
             <span id="running-pill-name">Jogando</span>
+            <button id="btn-running-pill-close" type="button" class="running-pill-stop" title="Encerrar jogo agora">■ Encerrar</button>
           </div>
           <div id="pad-indicator" class="pad-indicator" title="Status e bateria do controle XInput">
             <span class="pad-dot"></span>
@@ -868,10 +869,13 @@
               <input id="bc-server-url" class="search-input" type="text" placeholder="rtmps://servidor.exemplo.com/app/" style="max-width:none;" />
             </div>
             <div class="bc-field wide">
-              <label>Chave de Transmissão (Stream Key) <small style="color:var(--muted);">— salva apenas no seu perfil local</small></label>
-              <div style="display:flex; gap:8px;">
-                <input id="bc-stream-key" class="search-input" type="password" placeholder="Cole aqui a chave da Twitch, YouTube, Instagram ou Facebook..." style="flex:1; max-width:none;" />
+              <label>Chave de Transmissão (Stream Key) <small style="color:var(--muted);">— salva separadamente por serviço no seu perfil local</small></label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input id="bc-stream-key" class="search-input" type="password" placeholder="Clique em 'Conectar Conta' para capturar automaticamente ou cole sua chave aqui..." style="flex:1; min-width:220px; max-width:none;" />
                 <button id="btn-bc-toggle-key" class="btn-ghost compact" title="Mostrar/Ocultar chave">👁</button>
+                <button id="btn-bc-connect-account" class="btn-primary compact" title="Faz login no site oficial do serviço, captura sua chave automaticamente e configura a live">🔑 Conectar Conta &amp; Capturar Chave</button>
+                <button id="btn-bc-open-studio" class="btn-ghost compact" title="Abre o painel ao vivo (YouTube Studio / Twitch / Kick) para acompanhar preview e chat">📺 Painel ao Vivo</button>
+                <button id="btn-bc-test-rtmp" class="btn-ghost compact" title="Testa em 2s se o servidor RTMP aceitou sua chave">🩺 Testar</button>
               </div>
             </div>
 
@@ -928,6 +932,13 @@
                 <option value="16:9">🖥 Horizontal 16:9 (Padrão)</option>
                 <option value="21:9">🖥 Ultrawide 21:9 (Widescreen)</option>
                 <option value="9:16">📱 Vertical 9:16 (Instagram / Shorts)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Motor de Captura</label>
+              <select id="bc-capture" class="mm-select">
+                <option value="gdi">🛡 Padrão Seguro (GDI — Nunca congela em Tela Cheia)</option>
+                <option value="dxgi">⚡ DXGI GPU 60 FPS (Use com jogo em Janela Sem Bordas)</option>
               </select>
             </div>
           </div>
@@ -1086,6 +1097,13 @@
                   <option value="amf">AMD AMF</option>
                   <option value="qsv">Intel QuickSync</option>
                   <option value="x264">CPU x264</option>
+                </select>
+              </div>
+              <div class="bc-field">
+                <label>Motor de Captura (Gravação)</label>
+                <select id="rec-capture" class="mm-select">
+                  <option value="gdi">🛡 Padrão Seguro (GDI — Nunca congela em Tela Cheia)</option>
+                  <option value="dxgi">⚡ DXGI GPU 60 FPS (Use com jogo em Janela Sem Bordas)</option>
                 </select>
               </div>
             </div>
@@ -1447,7 +1465,8 @@
         <strong id="central-running-title">Nenhum jogo em execução</strong>
         <p id="central-running-sub">Inicie qualquer título da sua biblioteca para monitorar aqui.</p>
         <div id="central-running-actions" class="central-btn-row hidden">
-          <button id="btn-close-running" class="btn-ghost danger">Encerrar Jogo</button>
+          <button id="btn-focus-running" class="btn-primary compact">▶ Voltar ao Jogo</button>
+          <button id="btn-close-running" class="btn-ghost danger compact">⏹ Encerrar Jogo</button>
         </div>
       </div>
 
@@ -2073,7 +2092,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v3.0.2</span>
+    <span id="app-credit-ver" class="acb-ver">v3.0.3</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

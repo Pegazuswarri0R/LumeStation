@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -43,6 +44,48 @@ public sealed class LibraryScanner
     private readonly SettingsStore _store;
     private readonly Dictionary<string, int> _launchedPids = new();
     private List<GameItem> _lastCatalog = new();
+    private string? _lastLaunchedGameId;
+    private DateTimeOffset _lastLaunchedAt = DateTimeOffset.MinValue;
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const int SW_RESTORE = 9;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    private static readonly HashSet<string> IgnoredLauncherProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LumeStation", "steam", "steamwebhelper", "steamservice", "GameOverlayUI",
+        "EpicGamesLauncher", "EpicWebHelper", "EOSOverlayRenderer-Win64-Shipping",
+        "GalaxyClient", "GalaxyClientService", "EADesktop", "EABackgroundService", "EALocalHostSvc",
+        "XboxPcApp", "XboxApp", "GamingServices", "GamingServicesNet", "AmazonGames", "AmazonGamesServices",
+        "explorer", "svchost", "ffmpeg", "obs64", "obs32", "apollo", "sunshine", "parsecd",
+        "UnityCrashHandler64", "UnityCrashHandler32", "CrashReportClient", "UnrealCEFSubProcess",
+        "BEService", "EasyAntiCheat_EOS", "vgc", "RTSS", "MSIAfterburner"
+    };
+
+    private static readonly HashSet<string> KnownEmulatorProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "retroarch", "pcsx2-qt", "pcsx2", "dolphin", "rpcs3", "ryujinx", "yuzu", "suyu",
+        "cemu", "PPSSPPWindows64", "PPSSPPWindows", "duckstation-qt-x64-ReleaseLTCG", "duckstation",
+        "xenia_canary", "xenia", "azahar", "citra-qt", "melonDS", "flycast", "Mesen", "mGBA",
+        "snes9x-x64", "snes9x", "Project64", "simple64-gui", "ares", "VisualBoyAdvance-M"
+    };
     private string? _steamCacheDir;
 
     public string? SteamLibraryCacheDir => _steamCacheDir;
@@ -783,7 +826,12 @@ public sealed class LibraryScanner
             !string.IsNullOrWhiteSpace(game.AppId) && !string.IsNullOrWhiteSpace(game.ExePath))
         {
             var r = emulators.LaunchRom(game.AppId, game.ExePath, game.Name);
-            if (r.Ok) RecordPlay(game.Id);
+            if (r.Ok)
+            {
+                _lastLaunchedGameId = game.Id;
+                _lastLaunchedAt = DateTimeOffset.UtcNow;
+                RecordPlay(game.Id);
+            }
             return r;
         }
 
@@ -799,6 +847,8 @@ public sealed class LibraryScanner
                 {
                     Process.Start(new ProcessStartInfo { FileName = game.LaunchUri, UseShellExecute = true });
                 }
+                _lastLaunchedGameId = game.Id;
+                _lastLaunchedAt = DateTimeOffset.UtcNow;
                 RecordPlay(game.Id);
                 return (true, $"Abrindo {game.Name}...");
             }
@@ -812,6 +862,8 @@ public sealed class LibraryScanner
                     UseShellExecute = true
                 });
                 if (proc != null) _launchedPids[game.Id] = proc.Id;
+                _lastLaunchedGameId = game.Id;
+                _lastLaunchedAt = DateTimeOffset.UtcNow;
                 RecordPlay(game.Id);
                 return (true, $"Iniciando {game.Name}...");
             }
@@ -824,6 +876,129 @@ public sealed class LibraryScanner
         }
     }
 
+    private static string? TryGetProcessImagePath(Process proc)
+    {
+        try
+        {
+            var p = proc.MainModule?.FileName;
+            if (!string.IsNullOrWhiteSpace(p)) return p;
+        }
+        catch { }
+
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, proc.Id);
+            if (h != IntPtr.Zero)
+            {
+                var sb = new StringBuilder(1024);
+                int len = sb.Capacity;
+                if (QueryFullProcessImageName(h, 0, sb, ref len) && len > 0)
+                    return sb.ToString(0, len);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (h != IntPtr.Zero) CloseHandle(h);
+        }
+        return null;
+    }
+
+    private List<Process> FindRunningProcessesForGame(GameItem? game, int? knownPid = null)
+    {
+        var matches = new List<Process>();
+        var seenPids = new HashSet<int>();
+        int myPid = Environment.ProcessId;
+
+        if (knownPid is int kpid && kpid > 4 && kpid != myPid)
+        {
+            try
+            {
+                var p = Process.GetProcessById(kpid);
+                if (!p.HasExited && !IgnoredLauncherProcesses.Contains(p.ProcessName))
+                {
+                    matches.Add(p);
+                    seenPids.Add(kpid);
+                }
+                else p.Dispose();
+            }
+            catch { }
+        }
+
+        string? installDir = null;
+        if (!string.IsNullOrWhiteSpace(game?.InstallDir))
+            installDir = game.InstallDir.TrimEnd('\\', '/') + "\\";
+        else if (!string.IsNullOrWhiteSpace(game?.ExePath) && game.Platform != "emulator")
+        {
+            var d = Path.GetDirectoryName(game.ExePath);
+            if (!string.IsNullOrWhiteSpace(d)) installDir = d.TrimEnd('\\', '/') + "\\";
+        }
+
+        string? exeNameNoExt = (!string.IsNullOrWhiteSpace(game?.ExePath) && game.Platform != "emulator")
+            ? Path.GetFileNameWithoutExtension(game.ExePath)
+            : null;
+        bool isEmu = string.Equals(game?.Platform, "emulator", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id <= 4 || proc.Id == myPid || seenPids.Contains(proc.Id))
+                {
+                    proc.Dispose();
+                    continue;
+                }
+                if (IgnoredLauncherProcesses.Contains(proc.ProcessName))
+                {
+                    proc.Dispose();
+                    continue;
+                }
+
+                bool hit = false;
+                if (isEmu && KnownEmulatorProcesses.Contains(proc.ProcessName))
+                {
+                    hit = true;
+                }
+                else if (!string.IsNullOrWhiteSpace(exeNameNoExt) &&
+                         proc.ProcessName.Equals(exeNameNoExt, StringComparison.OrdinalIgnoreCase))
+                {
+                    hit = true;
+                }
+                else if (!string.IsNullOrWhiteSpace(installDir))
+                {
+                    var imgPath = TryGetProcessImagePath(proc);
+                    if (!string.IsNullOrWhiteSpace(imgPath) &&
+                        imgPath.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hit = true;
+                    }
+                }
+
+                if (hit)
+                {
+                    seenPids.Add(proc.Id);
+                    matches.Add(proc);
+                }
+                else
+                {
+                    proc.Dispose();
+                }
+            }
+            catch
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+
+        // Prefer processes that own a visible main window first (the real game executable over helper stubs)
+        return matches.OrderByDescending(p =>
+        {
+            try { return p.MainWindowHandle != IntPtr.Zero ? 1 : 0; }
+            catch { return 0; }
+        }).ToList();
+    }
+
     public RunningGameInfo GetRunningGame()
     {
         try
@@ -833,12 +1008,20 @@ public sealed class LibraryScanner
             {
                 var steamId = $"steam:{runningAppId}";
                 var found = _lastCatalog.FirstOrDefault(g => g.Id == steamId);
+                int? resolvedPid = null;
+                if (found != null)
+                {
+                    var procs = FindRunningProcessesForGame(found);
+                    if (procs.Count > 0) resolvedPid = procs[0].Id;
+                    foreach (var p in procs) try { p.Dispose(); } catch { }
+                }
                 return new RunningGameInfo
                 {
                     Running = true,
                     GameId = steamId,
                     Name = found?.Name ?? $"Steam App #{runningAppId}",
-                    Platform = "Steam"
+                    Platform = "Steam",
+                    Pid = resolvedPid
                 };
             }
         }
@@ -848,7 +1031,7 @@ public sealed class LibraryScanner
         {
             try
             {
-                var proc = Process.GetProcessById(kv.Value);
+                using var proc = Process.GetProcessById(kv.Value);
                 if (!proc.HasExited)
                 {
                     var found = _lastCatalog.FirstOrDefault(g => g.Id == kv.Key);
@@ -869,21 +1052,150 @@ public sealed class LibraryScanner
             }
         }
 
+        // Also track URI-launched games (Xbox PC, Epic, GOG, EA, Prime, Emulators) launched from LumeStation!
+        if (!string.IsNullOrWhiteSpace(_lastLaunchedGameId) &&
+            (DateTimeOffset.UtcNow - _lastLaunchedAt).TotalHours < 12)
+        {
+            var lastGame = _lastCatalog.FirstOrDefault(g => g.Id == _lastLaunchedGameId);
+            if (lastGame != null)
+            {
+                var procs = FindRunningProcessesForGame(lastGame);
+                if (procs.Count > 0)
+                {
+                    int pid = procs[0].Id;
+                    foreach (var p in procs) try { p.Dispose(); } catch { }
+                    return new RunningGameInfo
+                    {
+                        Running = true,
+                        GameId = lastGame.Id,
+                        Name = lastGame.Name,
+                        Platform = lastGame.PlatformLabel ?? "PC",
+                        Pid = pid
+                    };
+                }
+            }
+        }
+
         return new RunningGameInfo { Running = false };
     }
 
-    public bool CloseRunningGame()
+    public (bool Ok, string Message) CloseRunningGame(bool force = false)
+    {
+        var running = GetRunningGame();
+        if (!running.Running)
+            return (false, "Nenhum jogo em execução foi detectado.");
+
+        var game = !string.IsNullOrWhiteSpace(running.GameId)
+            ? _lastCatalog.FirstOrDefault(g => g.Id == running.GameId)
+            : null;
+        var targets = FindRunningProcessesForGame(game, running.Pid);
+
+        if (targets.Count == 0)
+            return (false, $"Não foi possível localizar o processo de {running.Name} (pode estar protegido ou já fechado).");
+
+        int closedCount = 0;
+        try
+        {
+            // Step 1: Graceful close first (WM_CLOSE) so games can save settings cleanly
+            if (!force)
+            {
+                foreach (var p in targets)
+                {
+                    try
+                    {
+                        if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero)
+                            p.CloseMainWindow();
+                    }
+                    catch { }
+                }
+
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 2200)
+                {
+                    if (targets.All(p => { try { return p.HasExited; } catch { return true; } }))
+                        break;
+                    Thread.Sleep(120);
+                }
+            }
+
+            // Step 2: Force-terminate any remaining process trees cleanly
+            foreach (var p in targets)
+            {
+                try
+                {
+                    if (p.HasExited)
+                    {
+                        closedCount++;
+                        continue;
+                    }
+                    try
+                    {
+                        p.Kill(entireProcessTree: true);
+                        p.WaitForExit(1500);
+                        closedCount++;
+                    }
+                    catch
+                    {
+                        // Fallback via taskkill /F /T for stubborn child trees
+                        using var tk = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "taskkill.exe",
+                            Arguments = $"/F /T /PID {p.Id}",
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        });
+                        tk?.WaitForExit(2000);
+                        if (p.HasExited) closedCount++;
+                    }
+                }
+                catch { }
+            }
+        }
+        finally
+        {
+            foreach (var p in targets) try { p.Dispose(); } catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(running.GameId))
+        {
+            _launchedPids.Remove(running.GameId);
+            if (_lastLaunchedGameId == running.GameId)
+                _lastLaunchedGameId = null;
+        }
+
+        return closedCount > 0
+            ? (true, $"{running.Name ?? "Jogo"} encerrado com sucesso!")
+            : (false, $"Não foi possível encerrar {running.Name ?? "o jogo"} (execute o LumeStation como Admin se o jogo usar anti-cheat elevado).");
+    }
+
+    public bool FocusRunningGame()
     {
         var running = GetRunningGame();
         if (!running.Running) return false;
-        if (running.Pid is int pid)
+        var game = !string.IsNullOrWhiteSpace(running.GameId)
+            ? _lastCatalog.FirstOrDefault(g => g.Id == running.GameId)
+            : null;
+        var targets = FindRunningProcessesForGame(game, running.Pid);
+        try
         {
-            try
+            foreach (var p in targets)
             {
-                Process.GetProcessById(pid).Kill(entireProcessTree: true);
-                return true;
+                try
+                {
+                    var h = p.MainWindowHandle;
+                    if (h != IntPtr.Zero)
+                    {
+                        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+                        SetForegroundWindow(h);
+                        return true;
+                    }
+                }
+                catch { }
             }
-            catch { }
+        }
+        finally
+        {
+            foreach (var p in targets) try { p.Dispose(); } catch { }
         }
         return false;
     }

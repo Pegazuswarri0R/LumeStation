@@ -1734,7 +1734,26 @@ internal sealed class MainForm : Form
 
                 case "game:close-running":
                 {
-                    result = new { ok = _scanner.CloseRunningGame() };
+                    bool force = payload.ValueKind == JsonValueKind.Object &&
+                                 payload.TryGetProperty("force", out var fEl) && fEl.GetBoolean();
+                    var (ok, msg) = await Task.Run(() => _scanner.CloseRunningGame(force));
+                    var runningAfter = _scanner.GetRunningGame();
+                    _lastRunningJson = JsonSerializer.Serialize(runningAfter, JsonOpts);
+                    SendEvent("game:running", runningAfter);
+                    if (ok)
+                    {
+                        ResumeFromPerformanceMode();
+                        if (_prefs.NativeToastsEnabled)
+                            _toastOverlay.Enqueue("⏹ JOGO ENCERRADO", msg, "⏹", Color.FromArgb(248, 113, 113));
+                    }
+                    result = new { ok, message = msg, running = runningAfter };
+                    break;
+                }
+
+                case "game:focus-running":
+                {
+                    bool ok = _scanner.FocusRunningGame();
+                    result = new { ok };
                     break;
                 }
 
@@ -1932,6 +1951,46 @@ internal sealed class MainForm : Form
                     var diag = _remotePlay.BuildQuickDiag();
                     var rec = _broadcast.BuildBestRecommendation(cfg.Platform, diag);
                     result = new { ok = true, config = cfg, diag, recommendation = rec };
+                    break;
+                }
+
+                case "broadcast:connect-account":
+                case "broadcast:open-studio":
+                {
+                    var plat = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("platform", out var pEl)
+                        ? (pEl.GetString() ?? "youtube")
+                        : "youtube";
+                    bool studioOnly = cmd == "broadcast:open-studio";
+                    var env = await GetOrCreateMediaWebViewEnvAsync();
+                    var accForm = new BroadcastAccountForm(
+                        plat,
+                        env,
+                        (capturedPlat, capturedKey, capturedUrl) =>
+                        {
+                            if (IsDisposed || !IsHandleCreated) return;
+                            BeginInvoke(async () =>
+                            {
+                                _broadcast.ApplyCapturedPlatformCredentials(capturedPlat, capturedKey, capturedUrl, autoConfigure: true);
+                                var devs = await _broadcast.ListAudioDevicesAsync();
+                                var ov = _broadcast.GetOverview(devs);
+                                SendEvent("broadcast:overview-updated", ov);
+                                if (_prefs.NativeToastsEnabled)
+                                    _toastOverlay.Enqueue("🔑 CONTA CONECTADA", $"{capturedPlat.ToUpperInvariant()} auto-configurado para seu PC!", "✅", Color.FromArgb(74, 222, 128));
+                            });
+                        },
+                        studioMonitorMode: studioOnly);
+                    accForm.Show(this);
+                    result = new { ok = true, message = $"Painel oficial aberto para {plat}." };
+                    break;
+                }
+
+                case "broadcast:test-rtmp":
+                {
+                    BroadcastConfigDto? cfg = null;
+                    if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
+                        cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
+                    var (ok, msg) = await _broadcast.TestRtmpConnectionAsync(cfg);
+                    result = new { ok, message = msg };
                     break;
                 }
 

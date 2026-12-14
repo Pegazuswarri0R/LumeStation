@@ -16,6 +16,12 @@ public sealed class WasapiLoopbackCapture : IDisposable
     private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
     private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
 
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uMilliseconds);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uMilliseconds);
+
     private static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     private static readonly Guid IID_IAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
     private static readonly Guid IID_IAudioCaptureClient = new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
@@ -197,69 +203,82 @@ public sealed class WasapiLoopbackCapture : IDisposable
             if (!waitTask.Wait(8000, ct)) return;
 
             int bytesPerOutFrame = Channels * 4; // 2ch * float32 = 8 bytes/frame
-            var silenceChunk = new byte[(srcRate / 50) * bytesPerOutFrame]; // 20ms silence
+            var silenceChunk = new byte[(srcRate / 10) * bytesPerOutFrame]; // up to 100ms silence buffer
             var outBuf = new byte[Math.Max(silenceChunk.Length, 32768)];
-            var silenceClock = Stopwatch.StartNew();
-            long silentFramesEmitted = 0;
+            bool timerOwned = false;
+            try { timerOwned = timeBeginPeriod(1) == 0; } catch { }
+            var sw = Stopwatch.StartNew();
+            long framesWritten = 0;
 
-            while (!ct.IsCancellationRequested && pipe.IsConnected)
+            try
             {
-                bool gotPacket = false;
-                while (!ct.IsCancellationRequested)
+                while (!ct.IsCancellationRequested && pipe.IsConnected)
                 {
-                    if (capture.GetNextPacketSize(out uint packetFrames) != 0 || packetFrames == 0)
-                        break;
-
-                    if (capture.GetBuffer(out IntPtr dataPtr, out uint framesToRead, out uint flags, out _, out _) != 0)
-                        break;
-
-                    try
+                    bool gotPacket = false;
+                    while (!ct.IsCancellationRequested)
                     {
-                        gotPacket = true;
-                        int needBytes = (int)framesToRead * bytesPerOutFrame;
-                        if (outBuf.Length < needBytes) outBuf = new byte[needBytes];
+                        if (capture.GetNextPacketSize(out uint packetFrames) != 0 || packetFrames == 0)
+                            break;
 
-                        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                        if (capture.GetBuffer(out IntPtr dataPtr, out uint framesToRead, out uint flags, out _, out _) != 0)
+                            break;
+
+                        try
                         {
-                            Array.Clear(outBuf, 0, needBytes);
+                            gotPacket = true;
+                            int needBytes = (int)framesToRead * bytesPerOutFrame;
+                            if (outBuf.Length < needBytes) outBuf = new byte[needBytes];
+
+                            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                            {
+                                Array.Clear(outBuf, 0, needBytes);
+                            }
+                            else
+                            {
+                                ConvertToStereoFloat32(dataPtr, (int)framesToRead, srcChannels, srcBits, outBuf);
+                            }
+
+                            pipe.Write(outBuf, 0, needBytes);
+                            framesWritten += framesToRead;
                         }
-                        else
+                        finally
                         {
-                            ConvertToStereoFloat32(dataPtr, (int)framesToRead, srcChannels, srcBits, outBuf);
+                            capture.ReleaseBuffer(framesToRead);
                         }
-
-                        pipe.Write(outBuf, 0, needBytes);
                     }
-                    finally
-                    {
-                        capture.ReleaseBuffer(framesToRead);
-                    }
-                }
 
-                if (gotPacket)
-                {
-                    // Re-anchor silence clock whenever real hardware audio arrives -> zero multi-minute clock drift!
-                    silenceClock.Restart();
-                    silentFramesEmitted = 0;
-                }
-                else
-                {
-                    // Keep continuous timeline when Windows playback is silent (WASAPI loopback emits 0 packets during silence)
-                    long expectedSilent = (long)(silenceClock.Elapsed.TotalSeconds * srcRate);
-                    long deficit = expectedSilent - silentFramesEmitted;
-                    if (deficit >= (srcRate / 50))
+                    // Keep EXACT 1.000x real-time pacing even during silence (never under-run FFmpeg's filtergraph!)
+                    long expectedFrames = (long)(sw.Elapsed.TotalSeconds * srcRate);
+                    if (gotPacket)
                     {
-                        int padFrames = (int)Math.Min(deficit, srcRate / 50); // steady 20ms pacing, never bursts
-                        int padBytes = padFrames * bytesPerOutFrame;
-                        if (silenceChunk.Length < padBytes) silenceChunk = new byte[padBytes];
-                        pipe.Write(silenceChunk, 0, padBytes);
-                        silentFramesEmitted += padFrames;
+                        // If hardware audio clock runs slightly ahead of wallclock, keep reference tight without drifting
+                        if (framesWritten > expectedFrames + (srcRate / 5))
+                        {
+                            sw.Restart();
+                            framesWritten = 0;
+                        }
                     }
                     else
                     {
-                        Thread.Sleep(6);
+                        long deficit = expectedFrames - framesWritten;
+                        if (deficit >= (srcRate / 100)) // >= 10ms
+                        {
+                            int padFrames = (int)Math.Min(deficit, srcRate / 10); // up to 100ms catch-up -> guaranteed 1.000x speed!
+                            int padBytes = padFrames * bytesPerOutFrame;
+                            if (silenceChunk.Length < padBytes) silenceChunk = new byte[padBytes];
+                            pipe.Write(silenceChunk, 0, padBytes);
+                            framesWritten += padFrames;
+                        }
+                        else
+                        {
+                            Thread.Sleep(4);
+                        }
                     }
                 }
+            }
+            finally
+            {
+                if (timerOwned) { try { timeEndPeriod(1); } catch { } }
             }
         }
         catch (Exception ex) { LastError = ex.Message; }

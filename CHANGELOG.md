@@ -5,6 +5,24 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.0.3] — 2026-12-14
+
+### Novidades
+- **⏹ Encerrar Qualquer Jogo Direto pelo LumeStation (`Services/LibraryScanner.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Detecção universal do executável real em execução para jogos **Steam, Xbox PC/Game Pass, Epic Games, GOG, EA App, Prime Gaming, Emuladores, Recomps e jogos manuais** (via PID, pasta de instalação com `QueryFullProcessImageName` e catálogo de emuladores — sem nunca fechar launchers nem o LumeStation).
+  - Novo botão **`■ Encerrar`** direto no indicador `Jogando` no topo da tela e controles completos na **Central LumeStation (`Tab` ou botão `Guide` do controle)**: **`▶ Voltar ao Jogo`** e **`⏹ Encerrar Jogo`** (envia fechamento gracioso `WM_CLOSE` para salvar progresso e só força o encerramento da árvore de processos se o jogo não responder).
+- **🔑 Conectar Conta, Captura Automática de Chave & Auto-Configuração por Serviço de Transmissão (`BroadcastAccountForm.cs`, `Services/LiveBroadcastService.cs`, `Program.cs`, `wwwroot/app.js`):**
+  - Novo botão **`🔑 Conectar Conta & Capturar Chave`** para **YouTube Live, Twitch, Kick, Facebook Gaming e Instagram Live**: abre o painel oficial dentro do LumeStation (com login salvo no perfil e suporte a Google/2FA), detecta e captura automaticamente a **Chave de Transmissão e URL RTMP** (pelo DOM/Shadow DOM ou ao clicar em Copiar) e já aplica automaticamente a melhor configuração para o seu PC e para aquela plataforma!
+  - **Chaves salvas separadamente por serviço** (`PlatformStreamKeys` / `PlatformServerUrls`) com indicador verde **`●`** nas plataformas conectadas — trocar entre YouTube, Twitch e Kick nunca mais apaga a chave anterior!
+  - Novos botões **`📺 Painel ao Vivo`** (abre o YouTube Studio / Twitch Dashboard para ver preview e chat) e **`🩺 Testar`** (valida a conexão RTMP em 2 segundos antes de entrar ao vivo).
+
+### Correções Críticas de Gravação & Live
+- **🎥 Correção Definitiva de Tela Congelada na Gravação / Live em Jogos Tela Cheia (`Services/LiveBroadcastService.cs`, `Services/WasapiLoopbackCapture.cs`):**
+  - Adicionado seletor **`Motor de Captura`** (tanto na Live quanto na Gravação): **`🛡 Padrão Seguro (GDI — Nunca congela em Tela Cheia)`** como padrão (evitando congelamento do `ddagrab` quando jogos DirectX entram em Tela Cheia Exclusiva) e **`⚡ DXGI GPU 60 FPS`** para jogos em **Janela Sem Bordas (Borderless)**.
+  - Corrigido gargalo de ritmo (`0.62x`) no `WasapiLoopbackCapture` usando `timeBeginPeriod(1)` + compensação exata de silêncio até 100ms, garantindo velocidade **`1.00x`** estável sem travar o FFmpeg nem gerar buffering no YouTube!
+
+---
+
 ## [v3.0.2] — 2026-12-13
 
 ### Correções & Otimizações de Live / Gravação (Anti-Engasgo 60 FPS Reais)

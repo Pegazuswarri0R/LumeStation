@@ -8074,3 +8074,23 @@ body[data-bigpicture="true"] .app-credit-badge {
   background: #ffffff;
   box-shadow: 0 0 8px #ffffff;
 }
+
+
+/* ── Running Game Pill Stop Button ── */
+.running-pill-stop {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(220, 38, 38, 0.28);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.running-pill-stop:hover {
+  background: rgba(239, 68, 68, 0.85);
+  color: #ffffff;
+  border-color: #fca5a5;
+}

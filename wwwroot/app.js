@@ -1834,13 +1834,26 @@
       $('#running-pill-name').textContent = state.running.name || 'Jogando';
       $('#central-running-title').textContent = state.running.name || 'Jogo em execução';
       $('#central-running-sub').textContent = `Plataforma: ${state.running.platform || 'PC'}${state.running.pid ? ` · PID ${state.running.pid}` : ''}`;
-      actions.classList.toggle('hidden', !state.running.pid);
+      actions.classList.remove('hidden');
     } else {
       pill.classList.add('hidden');
       $('#central-running-title').textContent = 'Nenhum jogo em execução';
       $('#central-running-sub').textContent = 'Inicie qualquer título da sua biblioteca para monitorar aqui.';
       actions.classList.add('hidden');
     }
+  }
+
+  async function stopRunningGameFromUi(force = false) {
+    if (!state.running?.running) return;
+    const gName = state.running.name || 'o jogo';
+    showToast('Encerrando jogo...', `Fechando ${gName} de forma segura...`);
+    const res = await invoke('game:close-running', { force });
+    if (res?.running) renderRunning(res.running);
+    if (res?.ok) {
+      SFX.back();
+      toggleCentral(false);
+    }
+    showToast(res?.ok ? '⏹ Jogo Encerrado' : 'Aviso ao Encerrar', res?.message || '');
   }
 
   // ═══════════════════ MULTI-LAYOUT SKIN RENDERERS (v1.6) ═══════════════════
@@ -6179,14 +6192,38 @@
     if ($('#rec-res-native-opt')) $('#rec-res-native-opt').textContent = `🖥 Nativa do Monitor (${monLabel})`;
 
     // Live Broadcast settings
-    if ($('#bc-server-url')) $('#bc-server-url').value = cfg.customServerUrl || '';
-    if ($('#bc-stream-key')) $('#bc-stream-key').value = cfg.streamKey || '';
+    const activePlat = (cfg.platform || 'twitch').toLowerCase();
+    const savedKeys = cfg.platformStreamKeys || {};
+    const savedUrls = cfg.platformServerUrls || {};
+    const connectedPlats = new Set((cfg.connectedPlatforms || []).map((x) => String(x).toLowerCase()));
+    Object.keys(savedKeys).forEach((k) => { if (savedKeys[k]) connectedPlats.add(k.toLowerCase()); });
+
+    $$('#bc-platforms .bc-plat-btn').forEach((btn) => {
+      const p = (btn.dataset.bcPlat || '').toLowerCase();
+      const isConn = connectedPlats.has(p);
+      btn.classList.toggle('connected', isConn);
+      let dot = btn.querySelector('.bc-plat-conn-dot');
+      if (isConn && !dot) {
+        dot = document.createElement('span');
+        dot.className = 'bc-plat-conn-dot';
+        dot.title = 'Chave conectada e salva';
+        dot.textContent = ' ●';
+        dot.style.color = '#4ade80';
+        btn.querySelector('strong')?.appendChild(dot);
+      } else if (!isConn && dot) {
+        dot.remove();
+      }
+    });
+
+    if ($('#bc-server-url')) $('#bc-server-url').value = savedUrls[activePlat] || cfg.customServerUrl || '';
+    if ($('#bc-stream-key')) $('#bc-stream-key').value = savedKeys[activePlat] || cfg.streamKey || '';
     if ($('#bc-res')) $('#bc-res').value = cfg.resolution || 'native';
     if ($('#bc-aspect')) $('#bc-aspect').value = cfg.aspectRatio || (cfg.verticalMode ? '9:16' : defaultAspect);
     if ($('#bc-quality')) $('#bc-quality').value = cfg.outputQuality || 'high';
     if ($('#bc-fps')) $('#bc-fps').value = String(cfg.fps || 60);
     if ($('#bc-bitrate')) $('#bc-bitrate').value = String(cfg.bitrateKbps || 6000);
     if ($('#bc-encoder')) $('#bc-encoder').value = cfg.encoder || 'auto';
+    if ($('#bc-capture')) $('#bc-capture').value = cfg.captureEngine || 'gdi';
     if ($('#bc-audio-mode')) $('#bc-audio-mode').value = cfg.audioMode || 'system_mic';
     if ($('#bc-sys-vol')) $('#bc-sys-vol').value = String(cfg.systemAudioVolume ?? 100);
     if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${cfg.systemAudioVolume ?? 100}%`;
@@ -6203,6 +6240,7 @@
     if ($('#rec-fps')) $('#rec-fps').value = String(cfg.recFps || 60);
     if ($('#rec-quality')) $('#rec-quality').value = cfg.recordingQuality || 'max';
     if ($('#rec-encoder')) $('#rec-encoder').value = cfg.recEncoder || 'auto';
+    if ($('#rec-capture')) $('#rec-capture').value = cfg.recCaptureEngine || 'gdi';
     if ($('#rec-audio-mode')) $('#rec-audio-mode').value = cfg.recAudioMode || 'system_mic';
     if ($('#rec-sys-vol')) $('#rec-sys-vol').value = String(cfg.recSystemAudioVolume ?? 100);
     if ($('#rec-sys-vol-lbl')) $('#rec-sys-vol-lbl').textContent = `${cfg.recSystemAudioVolume ?? 100}%`;
@@ -6262,6 +6300,7 @@
       fps: Number($('#bc-fps')?.value || 60),
       bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
       encoder: $('#bc-encoder')?.value || 'auto',
+      captureEngine: $('#bc-capture')?.value || 'gdi',
       verticalMode: liveAspect === '9:16',
       ultrawideTo16x9Letterbox: !!txState.ultrawide169 && liveAspect !== '9:16',
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
@@ -6274,6 +6313,7 @@
       recAspectRatio: $('#rec-aspect')?.value || '21:9',
       recFps: Number($('#rec-fps')?.value || 60),
       recEncoder: $('#rec-encoder')?.value || 'auto',
+      recCaptureEngine: $('#rec-capture')?.value || 'gdi',
       recAudioMode: $('#rec-audio-mode')?.value || 'system_mic',
       recAudioDevice: $('#rec-audio')?.value || '',
       recSystemAudioVolume: Number($('#rec-sys-vol')?.value ?? 100),
@@ -6373,6 +6413,13 @@
   }
 
   onEvent('broadcast:stats', (s) => renderBroadcastStats(s));
+  onEvent('broadcast:overview-updated', (ov) => {
+    if (ov) {
+      renderBroadcastOverview(ov);
+      SFX.confirm();
+      showToast('🔑 Conta Conectada & Auto-Configurada!', `Chave capturada e transmissão otimizada para ${(ov.config?.platform || '').toUpperCase()}!`);
+    }
+  });
   onEvent('broadcast:obs-state', (o) => renderObsState(o));
   onEvent('handbrake:progress', (h) => renderHandBrakeProgress(h));
   onEvent('handheld:status', (hh) => renderHandheldStatus(hh));
@@ -6390,7 +6437,14 @@
   $('#btn-central').addEventListener('click', () => toggleCentral());
   $('#btn-central-close').addEventListener('click', () => toggleCentral(false));
   $('#central-backdrop').addEventListener('click', (e) => { if (e.target.id === 'central-backdrop') toggleCentral(false); });
-  $('#running-pill').addEventListener('click', () => toggleCentral(true));
+  $('#running-pill').addEventListener('click', (e) => {
+    if (e.target.closest('#btn-running-pill-close')) return;
+    toggleCentral(true);
+  });
+  $('#btn-running-pill-close')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    stopRunningGameFromUi(false);
+  });
 
   $$('#nav-tabs .pnav-item').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $('#btn-dock-central')?.addEventListener('click', () => toggleCentral());
@@ -7319,16 +7373,45 @@
     SFX.move();
   }));
   $$('#bc-platforms .bc-plat-btn').forEach((b) => b.addEventListener('click', async () => {
+    // Save current platform's key before switching so per-platform keys are never lost
+    const prevCfg = readBroadcastFormConfig();
+    await invoke('broadcast:save-config', prevCfg);
+
     const plat = b.dataset.bcPlat;
     applyBroadcastPlatform(plat);
+    const savedKeys = txState.broadcastOv?.config?.platformStreamKeys || {};
+    const savedUrls = txState.broadcastOv?.config?.platformServerUrls || {};
+    if (prevCfg.platform && prevCfg.streamKey) savedKeys[prevCfg.platform] = prevCfg.streamKey;
+    if (prevCfg.platform && prevCfg.customServerUrl) savedUrls[prevCfg.platform] = prevCfg.customServerUrl;
+    if ($('#bc-stream-key')) $('#bc-stream-key').value = savedKeys[plat] || '';
+    if ($('#bc-server-url')) $('#bc-server-url').value = savedUrls[plat] || '';
     if (plat === 'instagram' && $('#bc-aspect')) {
       $('#bc-aspect').value = '9:16';
       updateUltrawide169Ui(false);
     }
     const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.config && txState.broadcastOv) txState.broadcastOv.config = r.config;
     if (r?.recommendation) renderBroadcastRecommendation(r.recommendation, txState.broadcastOv);
     SFX.move();
   }));
+  $('#btn-bc-connect-account')?.addEventListener('click', async () => {
+    const activePlat = $('#bc-platforms .bc-plat-btn.active')?.dataset.bcPlat || 'youtube';
+    SFX.confirm();
+    showToast('Conectando Conta...', 'Faça login no site oficial — o LumeStation capturará sua chave e configurará a live automaticamente!');
+    await invoke('broadcast:connect-account', { platform: activePlat });
+  });
+  $('#btn-bc-open-studio')?.addEventListener('click', async () => {
+    const activePlat = $('#bc-platforms .bc-plat-btn.active')?.dataset.bcPlat || 'youtube';
+    SFX.move();
+    await invoke('broadcast:open-studio', { platform: activePlat });
+  });
+  $('#btn-bc-test-rtmp')?.addEventListener('click', async () => {
+    const cfg = readBroadcastFormConfig();
+    showToast('Testando Conexão RTMP...', 'Validando chave e servidor da plataforma (2s)...');
+    const r = await invoke('broadcast:test-rtmp', { config: cfg });
+    if (r?.ok) SFX.confirm();
+    showToast(r?.ok ? 'Conexão RTMP Aprovada!' : 'Falha na Conexão RTMP', r?.message || '');
+  });
   $('#btn-bc-ultrawide-169')?.addEventListener('click', async () => {
     const next = !txState.ultrawide169;
     if (next) {
@@ -7466,10 +7549,12 @@
   });
   $('#q-add').addEventListener('click', () => { toggleCentral(false); addCustomGame(); });
 
-  $('#btn-close-running').addEventListener('click', async () => {
-    const res = await invoke('game:close-running');
-    showToast(res?.ok ? 'Jogo encerrado' : 'Não foi possível encerrar', '');
+  $('#btn-focus-running')?.addEventListener('click', async () => {
+    toggleCentral(false);
+    SFX.confirm();
+    await invoke('game:focus-running');
   });
+  $('#btn-close-running').addEventListener('click', () => stopRunningGameFromUi(false));
   $('#btn-minimize').addEventListener('click', () => { toggleCentral(false); invoke('window:minimize'); });
   $('#btn-quit').addEventListener('click', () => invoke('window:quit'));
 

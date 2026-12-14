@@ -24,8 +24,14 @@ public sealed class BroadcastConfigDto
     public int Fps { get; set; } = 60; // 30 | 60 default (supports 24..120)
     public int BitrateKbps { get; set; } = 6000;
     public string Encoder { get; set; } = "auto"; // auto | nvenc | amf | qsv | x264
+    public string CaptureEngine { get; set; } = "gdi"; // gdi (nunca congela em tela cheia) | dxgi (60fps GPU para jogos em Janela Sem Bordas)
     public bool VerticalMode { get; set; } = false; // legacy compat -> synced with AspectRatio == "9:16"
     public bool UltrawideTo16x9Letterbox { get; set; } = false; // Converts 21:9 ultrawide into 16:9 YouTube/Twitch standard with black letterbox bars (no squashing)
+
+    // Saved per-platform credentials (switching platform automatically restores its saved Stream Key & Server URL!)
+    public Dictionary<string, string> PlatformStreamKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PlatformServerUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> ConnectedPlatforms { get; set; } = new();
 
     // Live Audio Mixer
     public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
@@ -40,6 +46,7 @@ public sealed class BroadcastConfigDto
     public string RecAspectRatio { get; set; } = "auto"; // auto | 21:9 | 16:9 | 9:16
     public int RecFps { get; set; } = 60;
     public string RecEncoder { get; set; } = "auto";
+    public string RecCaptureEngine { get; set; } = "gdi"; // gdi | dxgi
     public string RecAudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
     public string RecAudioDevice { get; set; } = "";
     public int RecSystemAudioVolume { get; set; } = 100;
@@ -245,6 +252,17 @@ public sealed class LiveBroadcastService : IDisposable
                         loaded.RecAspectRatio = GetDefaultMonitorAspect();
                     if (loaded.RecFps <= 0) loaded.RecFps = 60;
                     if (string.IsNullOrWhiteSpace(loaded.RecEncoder)) loaded.RecEncoder = "auto";
+                    if (string.IsNullOrWhiteSpace(loaded.CaptureEngine)) loaded.CaptureEngine = "gdi";
+                    if (string.IsNullOrWhiteSpace(loaded.RecCaptureEngine)) loaded.RecCaptureEngine = "gdi";
+                    loaded.PlatformStreamKeys ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    loaded.PlatformServerUrls ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    loaded.ConnectedPlatforms ??= new List<string>();
+                    // Migrate legacy single StreamKey into PlatformStreamKeys so nothing is ever lost
+                    var platKey = (loaded.Platform ?? "twitch").Trim().ToLowerInvariant();
+                    if (!string.IsNullOrWhiteSpace(loaded.StreamKey) && !loaded.PlatformStreamKeys.ContainsKey(platKey))
+                        loaded.PlatformStreamKeys[platKey] = loaded.StreamKey.Trim();
+                    if (!string.IsNullOrWhiteSpace(loaded.CustomServerUrl) && !loaded.PlatformServerUrls.ContainsKey(platKey))
+                        loaded.PlatformServerUrls[platKey] = loaded.CustomServerUrl.Trim();
                     if (string.IsNullOrWhiteSpace(loaded.RecAudioMode)) loaded.RecAudioMode = "system_mic";
                     if (string.IsNullOrWhiteSpace(loaded.RecordingDir)) loaded.RecordingDir = GetDefaultVideosDir();
                     _config = loaded;
@@ -279,7 +297,39 @@ public sealed class LiveBroadcastService : IDisposable
 
     public BroadcastConfigDto SaveConfig(BroadcastConfigDto incoming)
     {
+        var prevKeys = _config.PlatformStreamKeys ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var prevUrls = _config.PlatformServerUrls ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var prevConn = _config.ConnectedPlatforms ?? new List<string>();
+
         _config = incoming ?? new BroadcastConfigDto();
+        _config.PlatformStreamKeys = new Dictionary<string, string>(prevKeys, StringComparer.OrdinalIgnoreCase);
+        if (incoming?.PlatformStreamKeys != null)
+            foreach (var kv in incoming.PlatformStreamKeys)
+                if (!string.IsNullOrWhiteSpace(kv.Value)) _config.PlatformStreamKeys[kv.Key] = kv.Value.Trim();
+
+        _config.PlatformServerUrls = new Dictionary<string, string>(prevUrls, StringComparer.OrdinalIgnoreCase);
+        if (incoming?.PlatformServerUrls != null)
+            foreach (var kv in incoming.PlatformServerUrls)
+                if (!string.IsNullOrWhiteSpace(kv.Value)) _config.PlatformServerUrls[kv.Key] = kv.Value.Trim();
+
+        var mergedConn = new HashSet<string>(prevConn, StringComparer.OrdinalIgnoreCase);
+        if (incoming?.ConnectedPlatforms != null)
+            foreach (var c in incoming.ConnectedPlatforms)
+                if (!string.IsNullOrWhiteSpace(c)) mergedConn.Add(c.Trim().ToLowerInvariant());
+
+        var plat = (_config.Platform ?? "twitch").Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(_config.StreamKey))
+        {
+            _config.PlatformStreamKeys[plat] = _config.StreamKey.Trim();
+            mergedConn.Add(plat);
+        }
+        if (!string.IsNullOrWhiteSpace(_config.CustomServerUrl))
+            _config.PlatformServerUrls[plat] = _config.CustomServerUrl.Trim();
+
+        _config.ConnectedPlatforms = mergedConn.ToList();
+        if (string.IsNullOrWhiteSpace(_config.CaptureEngine)) _config.CaptureEngine = "gdi";
+        if (string.IsNullOrWhiteSpace(_config.RecCaptureEngine)) _config.RecCaptureEngine = "gdi";
+
         if (string.IsNullOrWhiteSpace(_config.RecordingDir))
             _config.RecordingDir = GetDefaultVideosDir();
         if (string.IsNullOrWhiteSpace(_config.AspectRatio))
@@ -298,6 +348,99 @@ public sealed class LiveBroadcastService : IDisposable
         }
         catch { }
         return _config;
+    }
+
+    /// <summary>
+    /// Called by BroadcastAccountForm when a platform account login & stream key capture succeeds:
+    /// stores the platform's key/server, marks it connected, and applies the optimal broadcast preset for this PC + platform!
+    /// </summary>
+    public BroadcastConfigDto ApplyCapturedPlatformCredentials(string platform, string? streamKey, string? serverUrl, bool autoConfigure = true)
+    {
+        var plat = (platform ?? _config.Platform ?? "youtube").Trim().ToLowerInvariant();
+        _config.Platform = plat;
+        if (!string.IsNullOrWhiteSpace(streamKey))
+        {
+            _config.StreamKey = streamKey.Trim();
+            _config.PlatformStreamKeys[plat] = streamKey.Trim();
+        }
+        else if (_config.PlatformStreamKeys.TryGetValue(plat, out var existingKey))
+        {
+            _config.StreamKey = existingKey;
+        }
+
+        if (!string.IsNullOrWhiteSpace(serverUrl))
+        {
+            var cleanUrl = serverUrl.Trim();
+            if (plat is "custom" or "kick" or "instagram" or "facebook" || cleanUrl.StartsWith("rtmp", StringComparison.OrdinalIgnoreCase))
+            {
+                _config.PlatformServerUrls[plat] = cleanUrl;
+                if (plat is "custom" or "kick")
+                    _config.CustomServerUrl = cleanUrl;
+            }
+        }
+
+        if (!_config.ConnectedPlatforms.Contains(plat, StringComparer.OrdinalIgnoreCase))
+            _config.ConnectedPlatforms.Add(plat);
+
+        if (autoConfigure)
+        {
+            var rec = BuildBestRecommendation(plat);
+            _config.Resolution = rec.Resolution;
+            _config.AspectRatio = rec.AspectRatio;
+            _config.VerticalMode = rec.AspectRatio == "9:16";
+            _config.UltrawideTo16x9Letterbox = rec.UltrawideTo16x9;
+            _config.Fps = rec.Fps;
+            _config.BitrateKbps = rec.BitrateKbps;
+            _config.OutputQuality = rec.Quality;
+            _config.Encoder = rec.Encoder;
+        }
+
+        return SaveConfig(_config);
+    }
+
+    /// <summary>
+    /// Fast 2.5s RTMP handshake test so the user immediately knows if YouTube/Twitch/Kick accepted their key and server.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> TestRtmpConnectionAsync(BroadcastConfigDto? overrideConfig = null)
+    {
+        if (overrideConfig != null) SaveConfig(overrideConfig);
+        var ffmpeg = FindFfmpegPath();
+        if (ffmpeg == null) return (false, "FFmpeg não instalado.");
+
+        var rtmpUrl = BuildRtmpDestination(_config);
+        if (string.IsNullOrWhiteSpace(rtmpUrl) ||
+            (string.IsNullOrWhiteSpace(_config.StreamKey) && !_config.Platform.Equals("custom", StringComparison.OrdinalIgnoreCase)))
+            return (false, "Informe ou capture a Chave de Transmissão antes de testar.");
+
+        string args =
+            $"-hide_banner -loglevel warning -f lavfi -i \"color=c=black:s=640x360:r=30\" " +
+            $"-f lavfi -i \"anullsrc=channel_layout=stereo:sample_rate=48000\" " +
+            $"-c:v libx264 -preset ultrafast -b:v 800k -pix_fmt yuv420p -g 60 " +
+            $"-c:a aac -b:a 128k -ar 48000 -t 2 -flvflags no_duration_filesize -f flv \"{rtmpUrl}\"";
+
+        try
+        {
+            using var proc = StartFfmpegHidden(ffmpeg, args);
+            if (proc == null) return (false, "Falha ao iniciar teste FFmpeg.");
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await proc.WaitForExitAsync(cts.Token); }
+            catch (OperationCanceledException) { try { proc.Kill(true); } catch { } return (false, "Tempo limite atingido ao conectar ao servidor RTMP."); }
+            var stderr = (await stderrTask).Trim();
+            if (proc.ExitCode == 0)
+            {
+                string extra = _config.Platform.Equals("youtube", StringComparison.OrdinalIgnoreCase)
+                    ? " Dica YouTube: abra o YouTube Studio ao vivo para acompanhar o preview e ativar a transmissão."
+                    : "";
+                return (true, $"✅ Conexão RTMP aceita por {PlatformDisplayName(_config.Platform)}! Chave válida e pronta para transmitir.{extra}");
+            }
+            var errLine = stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "Conexão recusada pelo servidor RTMP.";
+            return (false, $"❌ {PlatformDisplayName(_config.Platform)} recusou a conexão: {errLine}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro no teste RTMP: {ex.Message}");
+        }
     }
 
     public BroadcastOverviewDto GetOverview(List<string>? cachedAudioDevices = null)
@@ -760,9 +903,10 @@ public sealed class LiveBroadcastService : IDisposable
 
         var (vf, w, h) = BuildVideoFilterForAspect(
             _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
+        bool wantDxgi = string.Equals(_config.CaptureEngine, "dxgi", StringComparison.OrdinalIgnoreCase);
         return await StartConsoleStreamInternalAsync(
             ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h,
-            useDxgiCapture: true, allowSoftwareFallback: encChoice != "x264");
+            useDxgiCapture: wantDxgi, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message)> StartConsoleStreamInternalAsync(
@@ -891,9 +1035,10 @@ public sealed class LiveBroadcastService : IDisposable
             : _config.RecAspectRatio;
 
         var (vf, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
+        bool wantDxgiRec = string.Equals(_config.RecCaptureEngine, "dxgi", StringComparison.OrdinalIgnoreCase);
         return await StartLocalRecordingInternalAsync(
             ffmpeg, outFile, encChoice, fps, gop, vf, w, h,
-            useDxgiCapture: true, allowSoftwareFallback: encChoice != "x264");
+            useDxgiCapture: wantDxgiRec, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message, string? FilePath)> StartLocalRecordingInternalAsync(

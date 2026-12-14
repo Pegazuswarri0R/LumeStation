@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Versão atual:</strong> <code>v3.0.2</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
+  <strong>Versão atual:</strong> <code>v3.0.3</code> · <strong>Criado por:</strong> <code>Pegazuswarri0R</code>
 </p>
 
 ---
@@ -19,8 +19,8 @@
 
 Acesse a aba **[Releases](../../releases/latest)** aqui no GitHub e escolha a opção ideal:
 
-1. **💿 Instalador Windows (`LumeStation-v3.0.2-Setup.exe`):** instala no PC com atalho na Área de Trabalho, Menu Iniciar e desinstalador padrão do Windows (salva dados em `%APPDATA%\LumeConsole`).
-2. **📦 Versão Portable (`LumeStation-v3.0.2-Portable.zip`):** não precisa instalar — extraia em qualquer pasta (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`** (salva todos os dados dentro da própria pasta `Data\`).
+1. **💿 Instalador Windows (`LumeStation-v3.0.3-Setup.exe`):** instala no PC com atalho na Área de Trabalho, Menu Iniciar e desinstalador padrão do Windows (salva dados em `%APPDATA%\LumeConsole`).
+2. **📦 Versão Portable (`LumeStation-v3.0.3-Portable.zip`):** não precisa instalar — extraia em qualquer pasta (ex.: `D:\LumeStation\`) e execute **`LumeStation.exe`** (salva todos os dados dentro da própria pasta `Data\`).
    - Requisito: Windows 10/11 64-bit com **Microsoft Edge WebView2 Runtime** (já vem nativo no Windows 11 e atualizado no Windows 10).
 
 > 💬 **Encontrou algum bug ou tem sugestão de layout?**  
