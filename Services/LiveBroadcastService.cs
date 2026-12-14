@@ -639,8 +639,8 @@ public sealed class LiveBroadcastService : IDisposable
 
             string fc =
                 $"-filter_complex \"[0:v]{videoFilterExpr}[vout];" +
-                $"[1:a]volume={sysVolStr}[sys];" +
-                $"[2:a]volume={micVolStr}[mic];" +
+                $"[1:a]volume={sysVolStr},aresample=async=1000:min_hard_comp=0.100:first_pts=0[sys];" +
+                $"[2:a]volume={micVolStr},aresample=async=1000:min_hard_comp=0.100:first_pts=0[mic];" +
                 $"[sys][mic]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]\" " +
                 $"-map \"[vout]\" -map \"[aout]\"";
 
@@ -650,19 +650,19 @@ public sealed class LiveBroadcastService : IDisposable
         if (wantSys && loopback != null)
         {
             string inputs = $"-f f32le -ar {loopback.SampleRate} -ac {loopback.Channels} -i \"{loopback.PipePath}\"";
-            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={sysVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
+            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={sysVolStr},aresample=async=1000:min_hard_comp=0.100:first_pts=0[aout]\" -map \"[vout]\" -map \"[aout]\"";
             return (inputs, fc, loopback);
         }
 
         if (wantMic)
         {
             string inputs = $"-f dshow -i audio=\"{audioDevice!.Replace("\"", "\\\"")}\"";
-            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={micVolStr}[aout]\" -map \"[vout]\" -map \"[aout]\"";
+            string fc = $"-filter_complex \"[0:v]{videoFilterExpr}[vout];[1:a]volume={micVolStr},aresample=async=1000:min_hard_comp=0.100:first_pts=0[aout]\" -map \"[vout]\" -map \"[aout]\"";
             return (inputs, fc, null);
         }
 
         string silentIn = "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000";
-        string silentMap = $"-vf \"{videoFilterExpr}\" -map 0:v -map 1:a";
+        string silentMap = $"-filter_complex \"[0:v]{videoFilterExpr}[vout]\" -map \"[vout]\" -map 1:a";
         return (silentIn, silentMap, null);
     }
 
@@ -760,25 +760,33 @@ public sealed class LiveBroadcastService : IDisposable
 
         var (vf, w, h) = BuildVideoFilterForAspect(
             _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
-        return await StartConsoleStreamInternalAsync(ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, allowSoftwareFallback: encChoice != "x264");
+        return await StartConsoleStreamInternalAsync(
+            ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h,
+            useDxgiCapture: true, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message)> StartConsoleStreamInternalAsync(
         string ffmpeg, string rtmpUrl, string encChoice, string quality, int fps, int kbps, int gop,
-        string vf, int w, int h, bool allowSoftwareFallback)
+        string vf, int w, int h, bool useDxgiCapture, bool allowSoftwareFallback)
     {
         string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
+        string effectiveVf = useDxgiCapture ? $"hwdownload,format=bgra,{vf}" : vf;
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
-            _config.AudioMode, _config.AudioDevice, _config.SystemAudioVolume, _config.MicVolume, vf);
+            _config.AudioMode, _config.AudioDevice, _config.SystemAudioVolume, _config.MicVolume, effectiveVf);
+
+        string captureInput = useDxgiCapture
+            ? $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\""
+            : $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop";
 
         string args =
             $"-hide_banner -loglevel warning -stats " +
-            $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"{captureInput} " +
             $"{audioInputs} " +
             $"{filterAndMap} " +
             $"{videoArgs} " +
+            $"-fps_mode cfr -r {fps} " +
             $"-c:a aac -b:a 160k -ar 48000 " +
-            $"-flvflags no_duration_filesize -f flv \"{rtmpUrl}\"";
+            $"-max_muxing_queue_size 2048 -flvflags no_duration_filesize -f flv \"{rtmpUrl}\"";
 
         try
         {
@@ -796,12 +804,13 @@ public sealed class LiveBroadcastService : IDisposable
                 _streamStartedAt = DateTimeOffset.UtcNow;
             }
 
+            string capTag = useDxgiCapture ? "DXGI GPU" : "GDI";
             _stats.IsLive = true;
             _stats.Mode = "console";
             _stats.Platform = _config.Platform;
-            _stats.EncoderUsed = encChoice.ToUpperInvariant();
+            _stats.EncoderUsed = $"{encChoice.ToUpperInvariant()} · {capTag}";
             _stats.LastError = null;
-            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()})";
+            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()} · {capTag})";
             OnStatsChanged?.Invoke(_stats);
 
             var monitorTask = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: false));
@@ -812,15 +821,22 @@ public sealed class LiveBroadcastService : IDisposable
                 await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
                 var err = _stats.LastError;
+                if (useDxgiCapture && IsDdaGrabError(err))
+                {
+                    return await StartConsoleStreamInternalAsync(
+                        ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h,
+                        useDxgiCapture: false, allowSoftwareFallback: allowSoftwareFallback);
+                }
                 if (allowSoftwareFallback && IsHardwareEncoderError(err))
                 {
                     return await StartConsoleStreamInternalAsync(
-                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h, allowSoftwareFallback: false);
+                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h,
+                        useDxgiCapture: useDxgiCapture, allowSoftwareFallback: false);
                 }
                 return (false, err ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
             }
 
-            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()})!");
+            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()} · {capTag})!");
         }
         catch (Exception ex)
         {
@@ -875,26 +891,34 @@ public sealed class LiveBroadcastService : IDisposable
             : _config.RecAspectRatio;
 
         var (vf, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
-        return await StartLocalRecordingInternalAsync(ffmpeg, outFile, encChoice, fps, gop, vf, w, h, allowSoftwareFallback: encChoice != "x264");
+        return await StartLocalRecordingInternalAsync(
+            ffmpeg, outFile, encChoice, fps, gop, vf, w, h,
+            useDxgiCapture: true, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message, string? FilePath)> StartLocalRecordingInternalAsync(
         string ffmpeg, string outFile, string encChoice, int fps, int gop,
-        string vf, int w, int h, bool allowSoftwareFallback)
+        string vf, int w, int h, bool useDxgiCapture, bool allowSoftwareFallback)
     {
         // Maximum quality GPU CQP / CRF capture (near-lossless visual fidelity for later HandBrake compression!)
         string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
+        string effectiveVf = useDxgiCapture ? $"hwdownload,format=bgra,{vf}" : vf;
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
-            _config.RecAudioMode, _config.RecAudioDevice, _config.RecSystemAudioVolume, _config.RecMicVolume, vf);
+            _config.RecAudioMode, _config.RecAudioDevice, _config.RecSystemAudioVolume, _config.RecMicVolume, effectiveVf);
+
+        string captureInput = useDxgiCapture
+            ? $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\""
+            : $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop";
 
         string args =
             $"-y -hide_banner -loglevel warning -stats " +
-            $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop " +
+            $"{captureInput} " +
             $"{audioInputs} " +
             $"{filterAndMap} " +
             $"{videoArgs} " +
+            $"-fps_mode cfr -r {fps} " +
             $"-c:a aac -b:a 256k -ar 48000 " +
-            $"-movflags +frag_keyframe+empty_moov+faststart " +
+            $"-max_muxing_queue_size 2048 -movflags +frag_keyframe+empty_moov+faststart " +
             $"\"{outFile}\"";
 
         try
@@ -914,13 +938,14 @@ public sealed class LiveBroadcastService : IDisposable
                 _recCurrentFile = outFile;
             }
 
+            string capTag = useDxgiCapture ? "DXGI GPU" : "GDI";
             _stats.IsRecording = true;
             _stats.RecordingFilePath = outFile;
             _stats.RecordingElapsedSeconds = 0;
-            _stats.EncoderUsed = encChoice.ToUpperInvariant();
+            _stats.EncoderUsed = $"{encChoice.ToUpperInvariant()} · {capTag}";
             _stats.LastError = null;
             if (!_stats.IsLive)
-                _stats.StatusText = $"⏺ Gravando ({w}x{h}@{fps}fps · Máxima Qualidade · {encChoice.ToUpperInvariant()})";
+                _stats.StatusText = $"⏺ Gravando ({w}x{h}@{fps}fps · Máxima Qualidade · {encChoice.ToUpperInvariant()} · {capTag})";
             OnStatsChanged?.Invoke(_stats);
 
             var monitorTask = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: true));
@@ -931,15 +956,22 @@ public sealed class LiveBroadcastService : IDisposable
                 await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
                 var err = _stats.LastError;
+                if (useDxgiCapture && IsDdaGrabError(err))
+                {
+                    return await StartLocalRecordingInternalAsync(
+                        ffmpeg, outFile, encChoice, fps, gop, vf, w, h,
+                        useDxgiCapture: false, allowSoftwareFallback: allowSoftwareFallback);
+                }
                 if (allowSoftwareFallback && IsHardwareEncoderError(err))
                 {
                     return await StartLocalRecordingInternalAsync(
-                        ffmpeg, outFile, "x264", fps, gop, vf, w, h, allowSoftwareFallback: false);
+                        ffmpeg, outFile, "x264", fps, gop, vf, w, h,
+                        useDxgiCapture: useDxgiCapture, allowSoftwareFallback: false);
                 }
                 return (false, err ?? "A gravação foi encerrada inesperadamente. Verifique a pasta e o encoder.", null);
             }
 
-            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()})!", outFile);
+            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()} · {capTag})!", outFile);
         }
         catch (Exception ex)
         {
@@ -1248,6 +1280,16 @@ public sealed class LiveBroadcastService : IDisposable
 
     // ═══════════════════════ PROCESS MONITORING & ENCODER HELPERS ═══════════════════════
 
+    private static bool IsDdaGrabError(string? err)
+    {
+        if (string.IsNullOrWhiteSpace(err)) return true; // safe fallback if ddagrab exited immediately
+        return err.Contains("ddagrab", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("d3d11", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("Desktop duplication", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("No such filter", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("Operation not permitted", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsHardwareEncoderError(string? err)
     {
         if (string.IsNullOrWhiteSpace(err)) return false;
@@ -1262,7 +1304,7 @@ public sealed class LiveBroadcastService : IDisposable
 
     private static Process? StartFfmpegHidden(string ffmpeg, string args)
     {
-        return Process.Start(new ProcessStartInfo
+        var proc = Process.Start(new ProcessStartInfo
         {
             FileName = ffmpeg,
             Arguments = args,
@@ -1273,6 +1315,11 @@ public sealed class LiveBroadcastService : IDisposable
             RedirectStandardOutput = false,
             StandardErrorEncoding = Encoding.UTF8
         });
+        if (proc != null)
+        {
+            try { proc.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
+        }
+        return proc;
     }
 
     private static async Task StopFfmpegGracefullyAsync(Process? proc, WasapiLoopbackCapture? lb)
@@ -1449,29 +1496,29 @@ public sealed class LiveBroadcastService : IDisposable
         {
             "nvenc" => quality switch
             {
-                "ultra" => $"-c:v h264_nvenc -preset p6 -tune hq -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "medium" => $"-c:v h264_nvenc -preset p3 -tune ll -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "low" => $"-c:v h264_nvenc -preset p1 -tune ull -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                _ => $"-c:v h264_nvenc -preset p4 -tune ll -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+                "ultra" => $"-c:v h264_nvenc -preset p5 -tune ll -rc cbr -rc-lookahead 0 -spatial-aq 1 -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "medium" => $"-c:v h264_nvenc -preset p3 -tune ll -rc cbr -rc-lookahead 0 -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_nvenc -preset p1 -tune ull -rc cbr -rc-lookahead 0 -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_nvenc -preset p4 -tune ll -rc cbr -rc-lookahead 0 -spatial-aq 1 -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}"
             },
             "amf" => quality switch
             {
-                "ultra" => $"-c:v h264_amf -usage transcoding -quality quality -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "low" => $"-c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                _ => $"-c:v h264_amf -usage ultralowlatency -quality balanced -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+                "ultra" => $"-c:v h264_amf -usage ultralowlatency -quality quality -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_amf -usage ultralowlatency -quality balanced -rc cbr -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}"
             },
             "qsv" => quality switch
             {
-                "ultra" => $"-c:v h264_qsv -preset slow -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "low" => $"-c:v h264_qsv -preset veryfast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                _ => $"-c:v h264_qsv -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+                "ultra" => $"-c:v h264_qsv -preset slow -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v h264_qsv -preset veryfast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v h264_qsv -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}"
             },
             _ => quality switch
             {
-                "ultra" => $"-c:v libx264 -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "medium" => $"-c:v libx264 -preset superfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                "low" => $"-c:v libx264 -preset ultrafast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}",
-                _ => $"-c:v libx264 -preset veryfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps * 2}k -pix_fmt yuv420p -g {gop}"
+                "ultra" => $"-c:v libx264 -preset fast -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "medium" => $"-c:v libx264 -preset superfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                "low" => $"-c:v libx264 -preset ultrafast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}",
+                _ => $"-c:v libx264 -preset veryfast -tune zerolatency -b:v {kbps}k -maxrate {kbps}k -bufsize {kbps}k -pix_fmt yuv420p -g {gop}"
             }
         };
     }

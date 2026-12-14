@@ -8,8 +8,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>LumeStation</AssemblyName>
     <RootNamespace>LumeConsole</RootNamespace>
-    <Version>3.0.1</Version>
-    <InformationalVersion>3.0.1</InformationalVersion>
+    <Version>3.0.2</Version>
+    <InformationalVersion>3.0.2</InformationalVersion>
     <Product>LumeStation</Product>
     <Authors>Pegazuswarri0R</Authors>
     <ApplicationIcon>assets\lume.ico</ApplicationIcon>

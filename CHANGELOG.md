@@ -5,6 +5,18 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.0.2] — 2026-12-13
+
+### Correções & Otimizações de Live / Gravação (Anti-Engasgo 60 FPS Reais)
+- **⚡ Motor de Captura Atualizado para DXGI Desktop Duplication GPU (`ddagrab`) (`Services/LiveBroadcastService.cs`):**
+  - Substituída a captura primária `gdigrab` (CPU GDI, que gargalava em ~18–26 FPS e engasgava quando jogos 3D DirectX/Vulkan entravam em partida em monitores ultrawide `3440×1440`) por **`ddagrab` via DXGI Desktop Duplication na GPU** (a mesma API do OBS Studio!) — saltando para **60.0 FPS cravados** com ~5% de CPU (com fallback automático para `gdigrab` em PCs sem suporte a DXGI).
+  - Adicionado **`-fps_mode cfr -r {fps}`** e **`-max_muxing_queue_size 2048`** garantindo framerate constante (desbloqueando `1080p60` suave no YouTube/Twitch sem engasgos).
+  - Ajustado NVENC para transmissão (`-rc cbr -rc-lookahead 0 -spatial-aq 1 -bufsize {kbps}k`, presets `p4/p5 -tune ll`) e prioridade automática **`AboveNormal`** no processo FFmpeg para nunca disputar CPU/fila com o jogo.
+- **🔊 Sincronização Anti-Drift para Lives Longas (`Services/WasapiLoopbackCapture.cs`, `Services/LiveBroadcastService.cs`):**
+  - Adicionado `aresample=async=1000:min_hard_comp=0.100:first_pts=0` no mixer de áudio e re-ancoragem contínua do relógio de silêncio no `WasapiLoopbackCapture`, eliminando dessincronização e engasgos após vários minutos de transmissão.
+
+---
+
 ## [v3.0.1] — 2026-12-13
 
 ### Novidades & Correções

@@ -199,8 +199,8 @@ public sealed class WasapiLoopbackCapture : IDisposable
             int bytesPerOutFrame = Channels * 4; // 2ch * float32 = 8 bytes/frame
             var silenceChunk = new byte[(srcRate / 50) * bytesPerOutFrame]; // 20ms silence
             var outBuf = new byte[Math.Max(silenceChunk.Length, 32768)];
-            var sw = Stopwatch.StartNew();
-            long framesWritten = 0;
+            var silenceClock = Stopwatch.StartNew();
+            long silentFramesEmitted = 0;
 
             while (!ct.IsCancellationRequested && pipe.IsConnected)
             {
@@ -229,7 +229,6 @@ public sealed class WasapiLoopbackCapture : IDisposable
                         }
 
                         pipe.Write(outBuf, 0, needBytes);
-                        framesWritten += framesToRead;
                     }
                     finally
                     {
@@ -237,20 +236,29 @@ public sealed class WasapiLoopbackCapture : IDisposable
                     }
                 }
 
-                // Keep continuous timeline when Windows playback is silent (WASAPI loopback emits 0 packets during silence)
-                long expectedFrames = (long)(sw.Elapsed.TotalSeconds * srcRate);
-                long deficit = expectedFrames - framesWritten;
-                if (!gotPacket && deficit >= (srcRate / 50))
+                if (gotPacket)
                 {
-                    int padFrames = (int)Math.Min(deficit, srcRate / 25); // up to 40ms per chunk
-                    int padBytes = padFrames * bytesPerOutFrame;
-                    if (silenceChunk.Length < padBytes) silenceChunk = new byte[padBytes];
-                    pipe.Write(silenceChunk, 0, padBytes);
-                    framesWritten += padFrames;
+                    // Re-anchor silence clock whenever real hardware audio arrives -> zero multi-minute clock drift!
+                    silenceClock.Restart();
+                    silentFramesEmitted = 0;
                 }
-                else if (!gotPacket)
+                else
                 {
-                    Thread.Sleep(8);
+                    // Keep continuous timeline when Windows playback is silent (WASAPI loopback emits 0 packets during silence)
+                    long expectedSilent = (long)(silenceClock.Elapsed.TotalSeconds * srcRate);
+                    long deficit = expectedSilent - silentFramesEmitted;
+                    if (deficit >= (srcRate / 50))
+                    {
+                        int padFrames = (int)Math.Min(deficit, srcRate / 50); // steady 20ms pacing, never bursts
+                        int padBytes = padFrames * bytesPerOutFrame;
+                        if (silenceChunk.Length < padBytes) silenceChunk = new byte[padBytes];
+                        pipe.Write(silenceChunk, 0, padBytes);
+                        silentFramesEmitted += padFrames;
+                    }
+                    else
+                    {
+                        Thread.Sleep(6);
+                    }
                 }
             }
         }
