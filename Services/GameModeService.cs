@@ -514,15 +514,30 @@ public sealed class GameModeService : IDisposable
             catch { }
         }
 
-        // 6. Relaunch user background apps that were paused (silently/minimized where possible)
+        // 6. Relaunch user background Win32 apps that were paused (silently/minimized where possible)
         foreach (var app in snap.StoppedApps)
         {
             if (string.IsNullOrWhiteSpace(app.ExePath) || !File.Exists(app.ExePath)) continue;
-            // Skip transient updaters & GameBar helper stubs that Windows relaunches on demand
+
+            // CRITICAL: NEVER directly execute MSIX/UWP binaries inside WindowsApps\ or SystemApps\!
+            // Launching them outside their MSIX package container breaks VCLibs dependencies
+            // (causing "VCRUNTIME140_1_APP.dll not found" on WidgetBoard.exe, PhoneExperienceHost, etc.).
+            // Windows relaunches these Shell/Store packages automatically on demand.
+            if (app.ExePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) ||
+                app.ExePath.Contains(@"\SystemApps\", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // Skip transient updaters & Windows shell helper stubs that Windows relaunches on demand
             if (app.Name.Contains("Update", StringComparison.OrdinalIgnoreCase) ||
                 app.Name.Contains("GameBar", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Contains("Widget", StringComparison.OrdinalIgnoreCase) ||
                 app.Name.Equals("TabTip", StringComparison.OrdinalIgnoreCase) ||
-                app.Name.Equals("SettingSyncHost", StringComparison.OrdinalIgnoreCase))
+                app.Name.Equals("SettingSyncHost", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("PhoneExperienceHost", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("SearchHost", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("CrossDeviceService", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("CrossDeviceResume", StringComparison.OrdinalIgnoreCase) ||
+                app.Name.Equals("FileCoAuth", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             try

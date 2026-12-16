@@ -5,6 +5,14 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.2] — 2026-12-16
+
+### Correção de Restauração do Modo Jogo
+- **🛡 Correção do erro `WidgetBoard.exe — VCRUNTIME140_1_APP.dll não encontrado` (`Services/GameModeService.cs`):**
+  - Ao desativar o **Modo Jogo** ou fechar o LumeStation, o restaurador agora ignora executáveis MSIX/UWP residentes em `WindowsApps\` e `SystemApps\` (`WidgetBoard`, `Widgets`, `PhoneExperienceHost`, `SearchHost`, etc.), pois esses pacotes precisam ser reabertos nativamente pelo próprio Windows dentro de seu container (mantendo o relançamento normal de todos os apps Win32 tradicionais como OneDrive, Wallpaper Engine, etc.).
+
+---
+
 ## [v3.1.1] — 2026-12-16
 
 ### Acesso Rápido na Tela Inicial
