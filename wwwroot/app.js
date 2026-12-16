@@ -7736,6 +7736,19 @@
     setT('#toggle-cos-startup', !!c.startWithWindows);
     setT('#toggle-cos-autogamemode', !!c.autoGameModeOnBoot);
     setT('#toggle-cos-returngame', c.returnToLumeOnGameExit !== false);
+
+    const hdrCos = $('#btn-console-os-hdr');
+    const hdrCosTxt = $('#btn-console-os-hdr-txt');
+    if (hdrCos && hdrCosTxt) {
+      hdrCos.classList.toggle('active', !!c.enabled);
+      hdrCosTxt.textContent = c.enabled ? '🎮 Modo OS ON' : '🎮 Modo OS';
+    }
+    const qCos = $('#q-console-os');
+    const qCosLbl = $('#q-console-os-lbl');
+    if (qCos && qCosLbl) {
+      qCos.classList.toggle('active', !!c.enabled);
+      qCosLbl.textContent = c.enabled ? 'Modo OS ON' : 'Modo OS';
+    }
   }
 
   function renderHotkeysList(hk) {
@@ -7885,6 +7898,12 @@
     const next = !(cosState.consoleOs?.enabled);
     updateConsoleOsPatch({ enabled: next }, next ? '🎮 Modo Console OS Ativo!' : 'Modo Console OS Desativado');
   });
+  const toggleConsoleOsQuick = () => {
+    const next = !(cosState.consoleOs?.enabled);
+    updateConsoleOsPatch({ enabled: next }, next ? '🎮 Modo Console OS Ativo!' : 'Modo Console OS Desativado');
+  };
+  $('#btn-console-os-hdr')?.addEventListener('click', toggleConsoleOsQuick);
+  $('#q-console-os')?.addEventListener('click', () => { toggleCentral(false); toggleConsoleOsQuick(); });
   $('#toggle-cos-startup')?.addEventListener('click', () => {
     const next = !(cosState.consoleOs?.startWithWindows);
     updateConsoleOsPatch({ startWithWindows: next }, 'Inicialização do Windows');
@@ -8136,6 +8155,22 @@
     if ($('#fg-start-min')) $('#fg-start-min').checked = cfg.startMinimized !== false;
 
     if (state.detailsGame) updateDetailsFrameGenButton(state.detailsGame.id);
+
+    const hdrFg = $('#btn-framegen-hdr');
+    const hdrFgTxt = $('#btn-framegen-hdr-txt');
+    if (hdrFg && hdrFgTxt) {
+      hdrFg.classList.toggle('active', !!st.motionActive);
+      const mul = st.multiplierLabel || 'x2';
+      hdrFgTxt.textContent = st.motionActive
+        ? `⚡ FPS Gen ON · ${mul}`
+        : (st.installed ? `⚡ FPS Gen (${mul})` : '⚡ FPS Gen');
+    }
+    const qFg = $('#q-framegen');
+    const qFgLbl = $('#q-framegen-lbl');
+    if (qFg && qFgLbl) {
+      qFg.classList.toggle('active', !!st.motionActive);
+      qFgLbl.textContent = st.motionActive ? `FPS Gen ${st.multiplierLabel || 'x2'}` : 'FPS Gen';
+    }
   }
 
   function readFrameGenFormConfig() {
@@ -8176,7 +8211,7 @@
     SFX.confirm();
     showToast('MFG Super Motion', r?.message || '');
   });
-  $('#btn-fg-toggle-live')?.addEventListener('click', async () => {
+  const toggleFrameGenQuick = async () => {
     const r = await invoke('framegen:toggle-motion');
     if (r?.frameGen) renderFrameGenPanel(r.frameGen);
     if (!r?.ok && r?.message === 'MFGSM_NOT_INSTALLED') {
@@ -8185,7 +8220,10 @@
     }
     SFX.confirm();
     showToast('Gerador de Quadros ⚡', r?.message || '');
-  });
+  };
+  $('#btn-fg-toggle-live')?.addEventListener('click', toggleFrameGenQuick);
+  $('#btn-framegen-hdr')?.addEventListener('click', toggleFrameGenQuick);
+  $('#q-framegen')?.addEventListener('click', () => { toggleCentral(false); toggleFrameGenQuick(); });
   $('#btn-fg-stop')?.addEventListener('click', async () => {
     const r = await invoke('framegen:stop');
     if (r?.frameGen) renderFrameGenPanel(r.frameGen);

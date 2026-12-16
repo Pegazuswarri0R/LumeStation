@@ -8390,3 +8390,28 @@ body[data-bigpicture="true"] .app-credit-badge {
   background: linear-gradient(155deg, rgba(24, 14, 42, 0.92), rgba(10, 11, 22, 0.95));
   border: 1px solid rgba(168, 85, 247, 0.30);
 }
+
+
+/* Header quick pills for Modo OS & FPS Gen beside Modo Jogo */
+.gamemode-hdr-btn.cos-btn.active {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.30), rgba(99, 102, 241, 0.24));
+  border-color: #38bdf8;
+  color: #f0f9ff;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.38);
+}
+.gamemode-hdr-btn.cos-btn.active .gm-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 10px #38bdf8;
+  animation: gmPulse 1.5s infinite;
+}
+.gamemode-hdr-btn.fg-btn.active {
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.32), rgba(236, 72, 153, 0.22));
+  border-color: #c084fc;
+  color: #faf5ff;
+  box-shadow: 0 0 18px rgba(168, 85, 247, 0.42);
+}
+.gamemode-hdr-btn.fg-btn.active .gm-dot {
+  background: #c084fc;
+  box-shadow: 0 0 10px #c084fc;
+  animation: gmPulse 1.5s infinite;
+}

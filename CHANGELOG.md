@@ -5,6 +5,14 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.1] — 2026-12-16
+
+### Acesso Rápido na Tela Inicial
+- **⚡ Botões **`🎮 Modo OS`** e **`⚡ FPS Gen`** ao lado de **`🚀 Modo Jogo`** (`wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Novos botões de 1 clique no topo da tela inicial (e na Central LumeStation `Tab`/`Guide`) com indicadores luminosos ao vivo: **`🎮 Modo OS`** (ciano quando ativo) e **`⚡ FPS Gen`** (roxo exibindo `x2/x3/x4` quando ativo, ou instalando o MFG Super Motion em 1 clique).
+
+---
+
 ## [v3.1.0] — 2026-12-16 (Console OS Edition)
 
 ### 1. Modo Console OS, Barra Superior Rápida & Atalhos Globais Configuráveis
