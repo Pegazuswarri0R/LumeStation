@@ -73,6 +73,7 @@ internal sealed class PipPlayerForm : Form
 
     public event Action<string, string, string, string, string, double, double>? OnWatchProgress;
     public event Action<string, bool>? OnServiceLoginChanged;
+    public bool IsGhostMode => _ghostMode;
 
     public PipPlayerForm(string userDataDir, string wwwrootDir, Icon? appIcon, Func<Task<CoreWebView2Environment>>? envProvider = null)
     {

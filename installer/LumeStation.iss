@@ -3,7 +3,7 @@
 ; Supports silent auto-update with automatic restart (/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.4"
+  #define MyAppVersion "3.1.0"
 #endif
 
 [Setup]

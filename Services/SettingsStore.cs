@@ -50,6 +50,10 @@ public sealed class LumePrefs
     public int AudioOverlayY { get; set; } = -1;
     public bool? HandheldMode { get; set; } = null; // null = auto-detect Legion Go / ROG Ally / Steam Deck / Claw
     public string HandheldPowerProfile { get; set; } = "balanced"; // eco | balanced | turbo
+    public bool ConsoleOsMode { get; set; } = false;
+    public bool StartWithWindows { get; set; } = false;
+    public bool AutoGameModeOnBoot { get; set; } = false;
+    public bool ReturnToLumeOnGameExit { get; set; } = true;
     public string Glyphs { get; set; } = "auto";
     public string SteamGridDbApiKey { get; set; } = "";
     public List<string> Favorites { get; set; } = new();
@@ -88,6 +92,7 @@ public sealed class SettingsStore
     public string IptvConfigPath => Path.Combine(ActiveProfileDir, "iptv-config.json");
     public string LocalAudioConfigPath => Path.Combine(ActiveProfileDir, "local-audio.json");
     public string BroadcastConfigPath => Path.Combine(ActiveProfileDir, "broadcast-config.json");
+    public string HotkeysConfigPath => Path.Combine(ActiveProfileDir, "hotkeys.json");
     public string ProfileWebViewDir => Path.Combine(ActiveProfileDir, "WebView2-Session");
 
     public SettingsStore(ProfileManager profiles)

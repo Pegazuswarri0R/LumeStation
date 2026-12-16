@@ -21,9 +21,20 @@ public sealed class LoweredProcessRecord
     public string PreviousPriority { get; set; } = "Normal";
 }
 
+public sealed class GameModeConfigDto
+{
+    public string Profile { get; set; } = "balanced"; // balanced | extreme
+    public bool CloseBrowsersInExtreme { get; set; } = true;
+    public bool SuspendExplorerInExtreme { get; set; } = false;
+    public bool PurgeStandbyRamOnEnable { get; set; } = true;
+    public List<string> CustomStopProcesses { get; set; } = new();
+}
+
 public sealed class GameModeSnapshot
 {
     public bool Active { get; set; }
+    public string ProfileUsed { get; set; } = "balanced";
+    public bool ExplorerSuspended { get; set; }
     public long ActivatedAt { get; set; }
     public string PreviousPowerPlanGuid { get; set; } = "";
     public string PreviousPowerPlanName { get; set; } = "";
@@ -82,15 +93,41 @@ public sealed class GameModeService : IDisposable
         PropertyNameCaseInsensitive = true
     };
 
-    // Critical Gaming + Streaming + OS processes that are NEVER killed or lowered
+    // Critical Gaming + Streaming + Anti-Cheat + OS processes that are NEVER killed or lowered
     private static readonly HashSet<string> NeverTouchProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "LumeStation", "ffmpeg", "ffprobe", "obs64", "obs32", "apollo", "sunshine", "parsecd", "pservice", "HandBrakeCLI",
         "steam", "steamwebhelper", "EpicGamesLauncher", "GalaxyClient", "XboxApp", "XboxPcApp", "EADesktop",
         "Discord", "Spotify", "RTSS", "MSIAfterburner", "nvcontainer", "NVDisplay.Container", "audiodg",
         "explorer", "dwm", "csrss", "lsass", "winlogon", "services", "svchost", "msedgewebview2",
-        "GamingServices", "GamingServicesNet"
+        "GamingServices", "GamingServicesNet",
+        // Anti-cheats (NEVER interfere!)
+        "EasyAntiCheat", "EasyAntiCheat_EOS", "BEService", "BEDaisy", "vgc", "vgtray",
+        "EAAntiCheat.GameService", "EAAntiCheat.GameServiceLauncher", "PnkBstrA", "PnkBstrB"
     };
+
+    // Extra heavy user apps paused ONLY in Extreme Mode (100% relaunched on exit/disable)
+    private static readonly HashSet<string> ExtremeSuspendApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "wallpaper32", "wallpaper64", "PowerToys", "PowerToys.FancyZones", "PowerToys.PowerLauncher",
+        "PowerToys.ColorPickerUI", "PowerToys.Awake", "WhatsApp", "Telegram", "Slack", "Notion",
+        "iCUE", "lghub_agent", "lghub_updater", "RazerSynapse", "RazerCentral", "ArmouryCrate",
+        "Creative Cloud", "Adobe Desktop Service", "CCXProcess", "EpicWebHelper", "SearchHost"
+    };
+
+    private static readonly HashSet<string> BrowserProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi"
+    };
+
+    // Extra Windows services paused ONLY in Extreme Mode (when Admin; restored 1:1 on disable/exit)
+    private static readonly string[] ExtremeOptionalServices =
+    [
+        "wuauserv",  // Windows Update
+        "BITS",      // Background Intelligent Transfer Service
+        "DoSvc",     // Delivery Optimization
+        "Themes"     // Windows Themes (restored cleanly on exit)
+    ];
 
     // Active streaming/recording engines boosted to AboveNormal so live encoding never drops frames while gaming
     private static readonly HashSet<string> StreamingBoostProcesses = new(StringComparer.OrdinalIgnoreCase)
@@ -142,6 +179,9 @@ public sealed class GameModeService : IDisposable
     ];
 
     private readonly string _snapshotPath;
+    private readonly string _configPath;
+    private readonly SystemOptimizerService? _optimizer;
+    private GameModeConfigDto _config;
     private GameModeSnapshot _state;
     private bool _timerPeriodOwned;
     private bool _suppressAutoRestoreOnExit;
@@ -149,13 +189,22 @@ public sealed class GameModeService : IDisposable
 
     public bool IsActive => _state.Active;
     public bool IsElevated => IsRunningAsAdmin();
+    public GameModeConfigDto Config => _config;
 
-    public GameModeService(SettingsStore store)
+    public GameModeService(SettingsStore store, SystemOptimizerService? optimizer = null)
     {
+        _optimizer = optimizer;
         _snapshotPath = Path.Combine(store.DataDir, "gamemode-snapshot.json");
+        _configPath = Path.Combine(store.DataDir, "gamemode-config.json");
+        _config = LoadConfig();
         _state = LoadSnapshot();
         if (_state.Active)
         {
+            // Crash-safe recovery: if Explorer was suspended in a prior crash, ensure desktop shell is alive!
+            if (_state.ExplorerSuspended && Process.GetProcessesByName("explorer").Length == 0)
+            {
+                try { Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true }); } catch { }
+            }
             try
             {
                 if (timeBeginPeriod(1) == 0) _timerPeriodOwned = true;
@@ -164,9 +213,31 @@ public sealed class GameModeService : IDisposable
         }
     }
 
+    public GameModeConfigDto SaveConfig(GameModeConfigDto incoming)
+    {
+        if (incoming != null)
+        {
+            var prof = (incoming.Profile ?? "balanced").Trim().ToLowerInvariant();
+            _config.Profile = prof == "extreme" ? "extreme" : "balanced";
+            _config.CloseBrowsersInExtreme = incoming.CloseBrowsersInExtreme;
+            _config.SuspendExplorerInExtreme = incoming.SuspendExplorerInExtreme;
+            _config.PurgeStandbyRamOnEnable = incoming.PurgeStandbyRamOnEnable;
+            _config.CustomStopProcesses = (incoming.CustomStopProcesses ?? new())
+                .Select(s => Path.GetFileNameWithoutExtension((s ?? "").Trim()))
+                .Where(s => !string.IsNullOrWhiteSpace(s) && !NeverTouchProcesses.Contains(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        SaveConfigInternal();
+        return _config;
+    }
+
     public object GetStatusPayload() => new
     {
         active = _state.Active,
+        profileUsed = _state.Active ? _state.ProfileUsed : _config.Profile,
+        explorerSuspended = _state.ExplorerSuspended,
+        config = _config,
         isAdmin = IsElevated,
         activatedAt = _state.ActivatedAt,
         previousPowerPlan = _state.PreviousPowerPlanName,
@@ -181,17 +252,25 @@ public sealed class GameModeService : IDisposable
         boostedGame = _state.BoostedGameName
     };
 
-    public (bool Ok, string Message, object Status) Enable(int? runningGamePid = null)
+    public (bool Ok, string Message, object Status) Enable(int? runningGamePid = null, string? overrideProfile = null)
     {
         if (_state.Active)
             return (true, "Modo Jogo já está ativo.", GetStatusPayload());
+
+        string profile = string.IsNullOrWhiteSpace(overrideProfile)
+            ? _config.Profile
+            : (overrideProfile.Equals("extreme", StringComparison.OrdinalIgnoreCase) ? "extreme" : "balanced");
+        bool isExtreme = profile == "extreme";
 
         var availBefore = GetAvailableRamMb();
         var snap = new GameModeSnapshot
         {
             Active = true,
+            ProfileUsed = profile,
             ActivatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
+
+        var customSet = new HashSet<string>(_config.CustomStopProcesses ?? new(), StringComparer.OrdinalIgnoreCase);
 
         // 1. High-resolution 1ms system timer (improves frame pacing)
         try
@@ -263,7 +342,12 @@ public sealed class GameModeService : IDisposable
                 if (NeverTouchProcesses.Contains(pName))
                     continue;
 
-                if (SafeSuspendApps.Contains(pName))
+                bool shouldSuspend = SafeSuspendApps.Contains(pName)
+                    || customSet.Contains(pName)
+                    || (isExtreme && ExtremeSuspendApps.Contains(pName))
+                    || (isExtreme && _config.CloseBrowsersInExtreme && BrowserProcesses.Contains(pName));
+
+                if (shouldSuspend)
                 {
                     string exePath = "";
                     try { exePath = proc.MainModule?.FileName ?? ""; } catch { }
@@ -285,7 +369,7 @@ public sealed class GameModeService : IDisposable
                     var prevPrio = proc.PriorityClass;
                     if (prevPrio != ProcessPriorityClass.Idle && prevPrio != ProcessPriorityClass.BelowNormal)
                     {
-                        proc.PriorityClass = ProcessPriorityClass.BelowNormal;
+                        proc.PriorityClass = isExtreme ? ProcessPriorityClass.Idle : ProcessPriorityClass.BelowNormal;
                         snap.LoweredProcesses.Add(new LoweredProcessRecord
                         {
                             Pid = proc.Id,
@@ -302,28 +386,61 @@ public sealed class GameModeService : IDisposable
             }
         }
 
-        // 5. Pause safe optional Windows services (if elevated)
+        // 4B. Extreme Console OS option: suspend explorer.exe (100% relaunched on Disable / Exit / Emergency Hotkey!)
+        if (isExtreme && _config.SuspendExplorerInExtreme)
+        {
+            try
+            {
+                var expProcs = Process.GetProcessesByName("explorer");
+                if (expProcs.Length > 0)
+                {
+                    foreach (var ep in expProcs)
+                    {
+                        try { ep.Kill(false); } catch { }
+                        finally { ep.Dispose(); }
+                    }
+                    snap.ExplorerSuspended = true;
+                }
+            }
+            catch { }
+        }
+
+        // 5. Pause safe optional Windows services (if elevated; Extreme also pauses Windows Update/BITS/DoSvc/Themes)
         if (IsElevated)
         {
-            foreach (var svcName in SafeOptionalServices)
+            var servicesToPause = isExtreme
+                ? SafeOptionalServices.Concat(ExtremeOptionalServices)
+                : SafeOptionalServices;
+            foreach (var svcName in servicesToPause)
             {
                 if (IsServiceRunning(svcName) && ControlServiceCmd("stop", svcName))
                     snap.StoppedServices.Add(svcName);
             }
         }
 
-        // 6. Gentle Working Set trim on idle accessible processes + GC
-        TrimMemorySafe();
+        // 6. Deep RAM optimization (Working Set trim + Standby List Purge via SystemOptimizerService when enabled)
+        long optFreedMb = 0;
+        if (_optimizer != null && _config.PurgeStandbyRamOnEnable)
+        {
+            var ramRes = _optimizer.CleanRam(runningGamePid, purgeStandbyList: true);
+            optFreedMb = ramRes.FreedMb;
+        }
+        else
+        {
+            TrimMemorySafe();
+        }
 
         var availAfter = GetAvailableRamMb();
         long deltaRam = Math.Max(0, availAfter - availBefore);
         long appsRam = snap.StoppedApps.Sum(a => a.RamFreedMb);
-        snap.RamFreedMb = Math.Max(deltaRam, appsRam);
+        snap.RamFreedMb = Math.Max(Math.Max(deltaRam, appsRam), optFreedMb);
 
         _state = snap;
         SaveSnapshot();
 
-        var summary = $"Modo Jogo + Live ATIVADO! Energia: {snap.ActivePowerPlanName} · {snap.StoppedApps.Count} app(s) pausados · {snap.StoppedServices.Count} serviço(s) · {snap.LoweredProcesses.Count} processo(s) otimizados · ~{snap.RamFreedMb} MB RAM liberados · Restaura tudo automaticamente ao sair.";
+        var modeTag = isExtreme ? "🔥 MODO JOGO EXTREMO" : "🚀 Modo Jogo + Live";
+        var expTag = snap.ExplorerSuspended ? " · Explorer suspenso" : "";
+        var summary = $"{modeTag} ATIVADO! Energia: {snap.ActivePowerPlanName} · {snap.StoppedApps.Count} app(s) pausados · {snap.StoppedServices.Count} serviço(s) · {snap.LoweredProcesses.Count} processo(s) otimizados{expTag} · ~{snap.RamFreedMb} MB RAM liberados · Restaura tudo automaticamente ao sair.";
         return (true, summary, GetStatusPayload());
     }
 
@@ -379,6 +496,24 @@ public sealed class GameModeService : IDisposable
                 restoredServices++;
         }
 
+        // 5B. Restore explorer.exe immediately if it was suspended in Extreme Mode
+        bool restoredExplorer = false;
+        if (snap.ExplorerSuspended)
+        {
+            try
+            {
+                var exp = Process.GetProcessesByName("explorer");
+                bool alive = exp.Length > 0;
+                foreach (var p in exp) p.Dispose();
+                if (!alive)
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+                    restoredExplorer = true;
+                }
+            }
+            catch { }
+        }
+
         // 6. Relaunch user background apps that were paused (silently/minimized where possible)
         foreach (var app in snap.StoppedApps)
         {
@@ -410,7 +545,8 @@ public sealed class GameModeService : IDisposable
         _state = new GameModeSnapshot { Active = false };
         DeleteSnapshot();
 
-        var msg = $"Modo Normal RESTAURADO! Plano de energia \"{prevPlan}\" ativo · {restoredApps} app(s) e {restoredServices} serviço(s) reativados.";
+        var expNote = restoredExplorer ? " · Área de Trabalho (Explorer) restaurada" : "";
+        var msg = $"Modo Normal RESTAURADO! Plano de energia \"{prevPlan}\" ativo · {restoredApps} app(s) e {restoredServices} serviço(s) reativados{expNote}.";
         return (true, msg, GetStatusPayload());
     }
 
@@ -593,6 +729,23 @@ public sealed class GameModeService : IDisposable
             return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
         catch { return false; }
+    }
+
+    private GameModeConfigDto LoadConfig()
+    {
+        try
+        {
+            if (File.Exists(_configPath))
+                return JsonSerializer.Deserialize<GameModeConfigDto>(File.ReadAllText(_configPath), JsonOpts) ?? new GameModeConfigDto();
+        }
+        catch { }
+        return new GameModeConfigDto();
+    }
+
+    private void SaveConfigInternal()
+    {
+        try { File.WriteAllText(_configPath, JsonSerializer.Serialize(_config, JsonOpts)); }
+        catch { }
     }
 
     private GameModeSnapshot LoadSnapshot()

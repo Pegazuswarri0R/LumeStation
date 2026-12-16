@@ -5,6 +5,31 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.0] — 2026-12-16 (Console OS Edition)
+
+### 1. Modo Console OS, Barra Superior Rápida & Atalhos Globais Configuráveis
+- **🎮 Barra Superior Rápida Sobreposta estilo Xbox Game Bar (`Overlay/QuickAccessOverlayForm.cs`):**
+  - Abre com animação suave no topo da tela por cima de qualquer jogo (sem roubar foco nem minimizar) com **1 toque no botão `Guide` do controle** ou pelo atalho configurável **`Ctrl + Shift + G`**.
+  - Navegação total por **Controle (`◀ ▶` / `LB RB` + `Ⓐ` confirmar + `Ⓑ` fechar)** ou **Mouse**, exibindo em tempo real **Live**, **Gravação**, **Modo Jogo**, **FPS HUD**, **Frame Gen (MFG)**, **Limpar RAM**, **Música**, **PIP Ghost**, **LumeStation**, **Fechar Jogo** e **Área de Trabalho do Windows**.
+- **⌨ Central de Atalhos Globais 100% Configuráveis (`Services/GlobalHotkeyService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - 11 atalhos globais Win32 (`RegisterHotKey`, 0% CPU, compatível com anti-cheats) configuráveis com gravador interativo na aba **Sistema**, detecção de conflitos em tempo real e retorno seguro de emergência ao Windows (**`Ctrl + Alt + Shift + D`**).
+- **🖥 Modo Console OS (`Services/ConsoleOsService.cs`):**
+  - Foco total em Big Picture tela cheia acima da barra do Windows, **Iniciar com o Windows** (`--console-os`), **Ativar Modo Jogo no Boot** e **Voltar automaticamente ao Console ao fechar um jogo**.
+
+### 2. Otimizador Interno de RAM (Standby List / ISLC) & Limpador de Cache + Modo Jogo Extremo
+- **🧹 Otimizador Interno Nativo (`Services/SystemOptimizerService.cs`):**
+  - Telemetria real de RAM e **Standby/System Cache**, limpeza de Working Sets + **purga da Standby Memory List do Windows** (técnica ISLC via `NtSetSystemInformation`), **Auto-ISLC configurável em segundo plano** e **Limpador Seguro de Cache** em 6 categorias (`%TEMP%`, `Windows\Temp`, CrashDumps/WER, Cache HTTP do LumeStation sem apagar logins, Lixeira opcional e Shader Cache GPU separado com aviso).
+- **🔥 Modo Jogo Extremo 100% Reversível (`Services/GameModeService.cs`):**
+  - Perfis **`⚖ Equilibrado`** e **`🔥 Extremo (Agressivo)`** com opções de fechar navegadores, purgar Standby RAM ao ativar, **suspender `explorer.exe`** (restaurado automaticamente ao sair ou em `Ctrl+Alt+Shift+D`, com recuperação *crash-safe*), pausar serviços extras (`wuauserv`, `BITS`, `DoSvc`, `Themes` como Admin) e **lista customizada de processos** protegida por whitelist blindada de anti-cheats e OBS/Apollo.
+
+### 3. Gerador de Quadros Embutido — MFG Super Motion
+- **⚡ Integração Oficial NODIX-TECH MFG SUPER MOTION (`Services/FrameGenService.cs`):**
+  - Instalação oficial em 1 clique com consentimento direto do GitHub (sem redistribuir binários, respeitando a licença PolyForm Strict) ou localização manual do `.exe`.
+  - Sincronização direta com `preferences.json` oficial: **Motor (`SMAI` / `SMFG` / `DLSS MFG` / `XeSS MFG`)**, **Multiplicador (`x2` / `x3` / `x4`)**, **Upscaler (`SMSR` / `FSR` / `Anime4K`)**, **API (`WGC` / `DXGI`)**, **Baixa Latência** e **VRR**.
+  - **Ativação ao vivo dentro do jogo** pelo atalho global **`Ctrl + Shift + F`** ou pela **Barra Superior**, além de **⚡ Frame Gen Automático por jogo** direto na Ficha do Jogo (botão **X**)!
+
+---
+
 ## [v3.0.4] — 2026-12-16
 
 ### Motor Estúdio OBS Embutido (Zero-Copy GPU) — 60 FPS Cravados sem Travadas

@@ -15,11 +15,12 @@ internal static class Program
     private static void Main(string[] args)
     {
         bool startWindowed = args.Contains("--windowed", StringComparer.OrdinalIgnoreCase);
+        bool startConsoleOs = args.Contains("--console-os", StringComparer.OrdinalIgnoreCase);
 
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, _) => { /* Prevent transient COM/WebView2 abort dialogs */ };
-        Application.Run(new MainForm(startWindowed));
+        Application.Run(new MainForm(startWindowed, startConsoleOs));
     }
 }
 
@@ -43,6 +44,7 @@ internal sealed class MainForm : Form
     private readonly TrophyService _trophies;
     private readonly EmulatorService _emulators;
     private readonly FpsOverlayService _fpsOverlay;
+    private readonly SystemOptimizerService _optimizer;
     private readonly GameModeService _gameMode;
     private readonly StoreDealsService _deals = new();
     private readonly IptvService _iptv;
@@ -54,8 +56,13 @@ internal sealed class MainForm : Form
     private readonly AutoUpdateService _updater;
     private readonly MediaControlService _media = new();
     private readonly LocalAudioPlayerService _localAudio;
+    private readonly GlobalHotkeyService _hotkeys;
+    private readonly ConsoleOsService _consoleOs;
+    private readonly FrameGenService _frameGen;
     private readonly AudioOverlayForm _audioOverlay = new();
+    private readonly QuickAccessOverlayForm _qamOverlay = new();
     private int _batteryTickCounter;
+    private bool _wasGameRunning;
     private readonly ToastOverlayForm _toastOverlay = new();
     private PipPlayerForm? _pipPlayer;
     private AudioServiceForm? _audioServiceForm;
@@ -83,10 +90,6 @@ internal sealed class MainForm : Form
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
@@ -109,16 +112,12 @@ internal sealed class MainForm : Form
     private static readonly Guid CLSID_TaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
 
     private const int WM_HOTKEY = 0x0312;
-    private const uint MOD_CONTROL = 0x0002;
-    private const uint MOD_SHIFT = 0x0004;
-    private const int HOTKEY_AUDIO_OVERLAY = 9101;
-    private const int HOTKEY_PIP_GHOST = 9102;
     private Rectangle _savedBounds = new(100, 60, 1440, 860);
     private FormWindowState _savedWindowState = FormWindowState.Normal;
     private string _lastRunningJson = "";
     private List<GameItem>? _startupGamesCache;
 
-    public MainForm(bool forceWindowed)
+    public MainForm(bool forceWindowed, bool startConsoleOs = false)
     {
         _store = new SettingsStore(_profiles);
         _scanner = new LibraryScanner(_store);
@@ -130,7 +129,20 @@ internal sealed class MainForm : Form
         _trophies = new TrophyService(_store);
         _emulators = new EmulatorService(_store);
         _fpsOverlay = new FpsOverlayService(_store);
-        _gameMode = new GameModeService(_store);
+        _optimizer = new SystemOptimizerService(_store);
+        _gameMode = new GameModeService(_store, _optimizer);
+        _optimizer.OnAutoRamCleaned += res =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+            {
+                BeginInvoke(() =>
+                {
+                    SendEvent("optimizer:ram-update", new { ram = res.Snapshot, config = _optimizer.Config });
+                    if (_prefs.NativeToastsEnabled)
+                        _toastOverlay.Enqueue("Auto-Otimizador RAM 🧹", res.Message, "🧹", Color.FromArgb(20, 184, 166));
+                });
+            }
+        };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _gameMode.RestoreOnExit();
         _iptv = new IptvService(_store);
         _remotePlay = new RemotePlayService(_store, _sysInfo);
@@ -139,8 +151,43 @@ internal sealed class MainForm : Form
         _handheld = new HandheldOptimizerService(_sysInfo);
         _updater = new AutoUpdateService(_profiles);
         _localAudio = new LocalAudioPlayerService(_store);
+        _hotkeys = new GlobalHotkeyService(_store);
+        _consoleOs = new ConsoleOsService(startConsoleOs);
+        _frameGen = new FrameGenService(_store);
+        _frameGen.OnInstallProgress += (appId, pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("stream:install-progress", new { appId, pct, message = msg }));
+        };
+        _frameGen.OnStatusChanged += st =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() =>
+                {
+                    SendEvent("framegen:status", st);
+                    if (_qamOverlay.Visible) RefreshQamSnapshot();
+                });
+        };
         _prefs = _store.LoadPrefs();
+        if (startConsoleOs)
+        {
+            _prefs.ConsoleOsMode = true;
+            _prefs.BigPicture = true;
+            _prefs.Fullscreen = true;
+        }
+        else if (_prefs.ConsoleOsMode)
+        {
+            _prefs.BigPicture = true;
+            _prefs.Fullscreen = true;
+        }
         _handheld.ApplyPreference(_prefs.HandheldMode, _prefs.HandheldPowerProfile);
+
+        _qamOverlay.OnActionSelected += actionId =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => _ = ExecuteGlobalActionAsync(actionId, fromQam: true));
+        };
+        _qamOverlay.OnClosedByUser += () => _xinput.SetOverlayNavActive(false);
 
         _audioOverlay.OnMediaCommand += act =>
         {
@@ -214,7 +261,11 @@ internal sealed class MainForm : Form
         _broadcast.OnStatsChanged += stats =>
         {
             if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(() => SendEvent("broadcast:stats", stats));
+                BeginInvoke(() =>
+                {
+                    SendEvent("broadcast:stats", stats);
+                    if (_qamOverlay.Visible) RefreshQamSnapshot();
+                });
         };
         _broadcast.OnObsStateChanged += obs =>
         {
@@ -271,14 +322,16 @@ internal sealed class MainForm : Form
         };
         FormClosing += (_, _) =>
         {
-            try { UnregisterHotKey(Handle, HOTKEY_AUDIO_OVERLAY); } catch { }
-            try { UnregisterHotKey(Handle, HOTKEY_PIP_GHOST); } catch { }
+            _hotkeys.Dispose();
+            _qamOverlay.Dispose();
             _runningTimer.Stop();
             _fpsOverlay.Dispose();
             _audioOverlay.Dispose();
             _localAudio.Dispose();
             _gameMode.RestoreOnExit();
             _gameMode.Dispose();
+            _optimizer.Dispose();
+            _frameGen.Dispose();
             _broadcast.Dispose();
             if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
                 _ = _virtualDisplay.RestorePcMonitorAsync();
@@ -295,12 +348,7 @@ internal sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        try
-        {
-            RegisterHotKey(Handle, HOTKEY_AUDIO_OVERLAY, MOD_CONTROL | MOD_SHIFT, (uint)Keys.F10);
-            RegisterHotKey(Handle, HOTKEY_PIP_GHOST, MOD_CONTROL | MOD_SHIFT, (uint)Keys.P);
-        }
-        catch { }
+        _hotkeys.AttachWindow(Handle);
     }
 
     protected override void WndProc(ref Message m)
@@ -308,14 +356,9 @@ internal sealed class MainForm : Form
         if (m.Msg == WM_HOTKEY)
         {
             int id = m.WParam.ToInt32();
-            if (id == HOTKEY_AUDIO_OVERLAY)
+            if (_hotkeys.TryResolveHotkeyId(id, out var actionId))
             {
-                SetAudioOverlayEnabled(!_audioOverlay.Visible);
-                return;
-            }
-            if (id == HOTKEY_PIP_GHOST)
-            {
-                _pipPlayer?.ToggleGhostMode();
+                _ = ExecuteGlobalActionAsync(actionId, fromQam: false);
                 return;
             }
         }
@@ -466,6 +509,8 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() =>
             {
+                if (_qamOverlay.Visible && _qamOverlay.HandleGamepadNav(action))
+                    return;
                 if (ActiveForm == this)
                     SendEvent("gamepad:action", new { action });
             });
@@ -476,11 +521,42 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() =>
             {
-                ResumeFromPerformanceMode();
-                if (WindowState == FormWindowState.Minimized)
-                    WindowState = FormWindowState.Normal;
-                Activate();
+                bool fg = WindowState != FormWindowState.Minimized && IsAppWindowForeground();
+                var padMode = _hotkeys.Config.GamepadQamMode ?? "guide_qam";
+                if (padMode.Equals("guide_qam", StringComparison.OrdinalIgnoreCase) && !fg)
+                {
+                    ToggleQamOverlay();
+                    return;
+                }
+                if (_qamOverlay.Visible)
+                {
+                    _qamOverlay.HideBar();
+                    _xinput.SetOverlayNavActive(false);
+                }
+                BringLumeStationToFront();
                 SendEvent("gamepad:guide", new { at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+            });
+        };
+
+        _xinput.OnQuickComboPressed += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                var padMode = _hotkeys.Config.GamepadQamMode ?? "guide_qam";
+                if (padMode.Equals("lb_rb_start", StringComparison.OrdinalIgnoreCase))
+                {
+                    ToggleQamOverlay();
+                }
+                else
+                {
+                    if (_qamOverlay.Visible)
+                    {
+                        _qamOverlay.HideBar();
+                        _xinput.SetOverlayNavActive(false);
+                    }
+                    BringLumeStationToFront();
+                }
             });
         };
 
@@ -535,11 +611,20 @@ internal sealed class MainForm : Form
         _runningTimer.Tick += async (_, _) =>
         {
             var running = _scanner.GetRunningGame();
+            bool justClosedGame = _wasGameRunning && !running.Running;
+            _wasGameRunning = running.Running;
+
             var json = JsonSerializer.Serialize(running, JsonOpts);
             if (json != _lastRunningJson)
             {
                 _lastRunningJson = json;
                 SendEvent("game:running", running);
+                if (_qamOverlay.Visible) RefreshQamSnapshot();
+            }
+
+            if (justClosedGame && _prefs.ConsoleOsMode && _prefs.ReturnToLumeOnGameExit)
+            {
+                BringLumeStationToFront();
             }
 
             // Safety guard: never allow WebView2 to remain hidden while the main window is visible on screen
@@ -655,10 +740,24 @@ internal sealed class MainForm : Form
                         portable = _profiles.IsPortableMode,
                         handheld = _handheld.GetStatus(),
                         virtualDisplay = _virtualDisplay.GetStatus(),
+                        hotkeys = _hotkeys.Config,
+                        consoleOs = _consoleOs.BuildStatus(_prefs),
+                        optimizer = new { ram = _optimizer.GetRamSnapshot(), config = _optimizer.Config },
+                        frameGen = _frameGen.GetStatus(),
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
                         version = AutoUpdateService.CurrentVersion
                     };
+                    if ((_prefs.ConsoleOsMode || _consoleOs.LaunchedWithConsoleOsFlag) && _prefs.AutoGameModeOnBoot && !_gameMode.IsActive)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(1200);
+                            _gameMode.Enable(_scanner.GetRunningGame().Pid);
+                            if (!IsDisposed && IsHandleCreated)
+                                BeginInvoke(() => SendEvent("gamemode:update", _gameMode.GetStatusPayload()));
+                        });
+                    }
                     // Auto-load the last chosen IPTV playlist silently in background so IPTV / Ao vivo / Filmes / Séries open instantaneously!
                     _ = Task.Run(async () =>
                     {
@@ -1110,6 +1209,7 @@ internal sealed class MainForm : Form
                     var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
                     var (ok, msg) = _scanner.LaunchGame(gameId, _emulators);
                     _prefs = _store.LoadPrefs();
+                    if (ok) _frameGen.PrepareForGameLaunch(gameId);
                     if (ok && _prefs.NativeToastsEnabled)
                         _toastOverlay.Enqueue("Iniciando jogo", msg, "▶", Color.FromArgb(56, 189, 248));
                     result = new { ok, message = msg, prefs = _prefs };
@@ -2287,6 +2387,221 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                // ── Global Configurable Hotkeys, Console OS & Top Quick Access Bar (QAM) ──
+                case "hotkeys:get":
+                {
+                    result = new { ok = true, hotkeys = _hotkeys.Config };
+                    break;
+                }
+
+                case "hotkeys:suspend":
+                {
+                    bool susp = payload.TryGetProperty("suspended", out var sEl) && sEl.GetBoolean();
+                    _hotkeys.SetSuspended(susp);
+                    result = new { ok = true, suspended = _hotkeys.IsSuspended };
+                    break;
+                }
+
+                case "hotkeys:save":
+                {
+                    var incoming = JsonSerializer.Deserialize<GlobalHotkeysConfigDto>(payload.GetRawText(), JsonOpts);
+                    var saved = _hotkeys.SaveConfig(incoming ?? new GlobalHotkeysConfigDto());
+                    if (_qamOverlay.Visible) RefreshQamSnapshot();
+                    result = new { ok = true, hotkeys = saved };
+                    break;
+                }
+
+                case "hotkeys:reset":
+                {
+                    var reset = _hotkeys.ResetDefaults();
+                    if (_qamOverlay.Visible) RefreshQamSnapshot();
+                    result = new { ok = true, hotkeys = reset };
+                    break;
+                }
+
+                case "console-os:get":
+                {
+                    result = new { ok = true, consoleOs = _consoleOs.BuildStatus(_prefs) };
+                    break;
+                }
+
+                case "console-os:save":
+                {
+                    string startupMsg = "";
+                    if (payload.TryGetProperty("enabled", out var enEl))
+                        _prefs.ConsoleOsMode = enEl.GetBoolean();
+                    if (payload.TryGetProperty("autoGameModeOnBoot", out var agEl))
+                        _prefs.AutoGameModeOnBoot = agEl.GetBoolean();
+                    if (payload.TryGetProperty("returnToLumeOnGameExit", out var rtEl))
+                        _prefs.ReturnToLumeOnGameExit = rtEl.GetBoolean();
+                    if (payload.TryGetProperty("startWithWindows", out var swEl))
+                    {
+                        bool wantStartup = swEl.GetBoolean();
+                        var (sOk, sMsg) = _consoleOs.SetStartWithWindows(wantStartup, _prefs.ConsoleOsMode);
+                        startupMsg = sMsg;
+                        if (sOk) _prefs.StartWithWindows = wantStartup;
+                    }
+                    else if (_prefs.StartWithWindows)
+                    {
+                        // Keep Registry command line flag in sync when toggling ConsoleOsMode
+                        _consoleOs.SetStartWithWindows(true, _prefs.ConsoleOsMode);
+                    }
+
+                    if (_prefs.ConsoleOsMode)
+                    {
+                        _prefs.BigPicture = true;
+                        ApplyFullscreen(true, persist: false);
+                    }
+                    _store.SavePrefs(_prefs);
+                    result = new { ok = true, message = startupMsg, consoleOs = _consoleOs.BuildStatus(_prefs), prefs = _prefs, fullscreen = _isFullscreen };
+                    break;
+                }
+
+                case "console-os:desktop":
+                {
+                    ReturnToWindowsDesktop();
+                    result = new { ok = true };
+                    break;
+                }
+
+                case "gamemode:save-config":
+                {
+                    var incoming = JsonSerializer.Deserialize<GameModeConfigDto>(payload.GetRawText(), JsonOpts);
+                    var saved = _gameMode.SaveConfig(incoming ?? new GameModeConfigDto());
+                    result = new { ok = true, config = saved, gameMode = _gameMode.GetStatusPayload() };
+                    break;
+                }
+
+                // ── System Optimizer (RAM Standby List Cleaner + Auto-ISLC + Safe Disk Cache Cleaner) ──
+                case "optimizer:status":
+                {
+                    result = new { ok = true, ram = _optimizer.GetRamSnapshot(), config = _optimizer.Config };
+                    break;
+                }
+
+                case "optimizer:clean-ram":
+                {
+                    var runPid = _scanner.GetRunningGame().Pid;
+                    var cleanRes = await Task.Run(() => _optimizer.CleanRam(runPid, purgeStandbyList: true));
+                    result = new { ok = cleanRes.Ok, result = cleanRes, ram = cleanRes.Snapshot, config = _optimizer.Config };
+                    break;
+                }
+
+                case "optimizer:save-config":
+                {
+                    var incoming = JsonSerializer.Deserialize<OptimizerConfigDto>(payload.GetRawText(), JsonOpts);
+                    var saved = _optimizer.SaveConfig(incoming ?? new OptimizerConfigDto());
+                    result = new { ok = true, config = saved, ram = _optimizer.GetRamSnapshot() };
+                    break;
+                }
+
+                case "optimizer:scan-cache":
+                {
+                    var cats = await _optimizer.ScanCacheAsync();
+                    result = new { ok = true, categories = cats };
+                    break;
+                }
+
+                case "optimizer:clean-cache":
+                {
+                    var ids = new List<string>();
+                    if (payload.TryGetProperty("categories", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var s = el.GetString();
+                            if (!string.IsNullOrWhiteSpace(s)) ids.Add(s);
+                        }
+                    }
+                    var cleanRes = await _optimizer.CleanCacheAsync(ids);
+                    result = new { ok = cleanRes.Ok, result = cleanRes, config = _optimizer.Config };
+                    break;
+                }
+
+                // ── Frame Generation (Official NODIX-TECH MFG SUPER MOTION Integration) ──
+                case "framegen:status":
+                {
+                    result = new { ok = true, frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:install":
+                {
+                    var (ok, msg) = await _frameGen.InstallOfficialAsync();
+                    result = new { ok, message = msg, frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:save-config":
+                {
+                    var incoming = JsonSerializer.Deserialize<FrameGenConfigDto>(payload.GetRawText(), JsonOpts);
+                    _frameGen.SaveConfig(incoming ?? new FrameGenConfigDto());
+                    result = new { ok = true, frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:toggle-game":
+                {
+                    var gid = payload.TryGetProperty("gameId", out var gEl) ? gEl.GetString() ?? "" : "";
+                    bool en = payload.TryGetProperty("enabled", out var eEl) ? eEl.GetBoolean() : !_frameGen.IsAutoEnabledForGame(gid);
+                    int? gen = payload.TryGetProperty("generator", out var gn) && gn.TryGetInt32(out var gv) ? gv : null;
+                    int? mul = payload.TryGetProperty("multiplier", out var ml) && ml.TryGetInt32(out var mv) ? mv : null;
+                    _frameGen.SetGameOverride(gid, en, gen, mul);
+                    result = new { ok = true, enabled = en, frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:launch":
+                {
+                    bool min = payload.TryGetProperty("minimized", out var mEl) && mEl.GetBoolean();
+                    var (ok, msg) = _frameGen.LaunchApp(minimized: min);
+                    result = new { ok, message = msg, frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:toggle-motion":
+                {
+                    var run = _scanner.GetRunningGame();
+                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId);
+                    result = new { ok, message = msg, frameGen = st };
+                    break;
+                }
+
+                case "framegen:stop":
+                {
+                    _frameGen.StopApp();
+                    result = new { ok = true, message = "MFG Super Motion encerrado.", frameGen = _frameGen.GetStatus() };
+                    break;
+                }
+
+                case "framegen:pick-exe":
+                {
+                    using var ofd = new OpenFileDialog
+                    {
+                        Title = "Localizar executável do MFG Super Motion (Mfg Super Motion.exe)",
+                        Filter = "Executáveis (*.exe)|*.exe"
+                    };
+                    if (ofd.ShowDialog(this) == DialogResult.OK && File.Exists(ofd.FileName))
+                    {
+                        var cfg = _frameGen.Config;
+                        cfg.CustomExePath = ofd.FileName;
+                        _frameGen.SaveConfig(cfg);
+                        result = new { ok = true, message = "Executável do MFG Super Motion vinculado!", frameGen = _frameGen.GetStatus() };
+                    }
+                    else
+                    {
+                        result = new { ok = false, cancelled = true };
+                    }
+                    break;
+                }
+
+                case "qam:toggle":
+                {
+                    ToggleQamOverlay();
+                    result = new { ok = true, visible = _qamOverlay.Visible };
+                    break;
+                }
+
                 case "window:bigpicture":
                 {
                     bool enabled = payload.TryGetProperty("enabled", out var en) && en.GetBoolean();
@@ -2866,6 +3181,262 @@ internal sealed class MainForm : Form
         _trophies.ReloadForActiveProfile();
         _iptv.ReloadForActiveProfile();
         _broadcast.ReloadForActiveProfile();
+        _hotkeys.ReloadForActiveProfile();
+    }
+
+    private void BringLumeStationToFront()
+    {
+        ResumeFromPerformanceMode();
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+        BringToFront();
+        Activate();
+        if (_isFullscreen)
+            EnforceFullscreenOverTaskbar();
+    }
+
+    private void ReturnToWindowsDesktop()
+    {
+        if (_qamOverlay.Visible)
+        {
+            _qamOverlay.HideBar();
+            _xinput.SetOverlayNavActive(false);
+        }
+        _consoleOs.EnsureExplorerRunningIfNeeded();
+        if (_isFullscreen)
+            MarkTaskbarFullscreen(false);
+        WindowState = FormWindowState.Minimized;
+        if (_prefs.NativeToastsEnabled)
+            _toastOverlay.Enqueue("Área de Trabalho do Windows", "Pressione Guide ou Ctrl+Shift+G para voltar ao Console OS", "🖥", Color.FromArgb(56, 189, 248));
+    }
+
+    private void ToggleQamOverlay()
+    {
+        if (_qamOverlay.Visible)
+        {
+            _qamOverlay.HideBar();
+            _xinput.SetOverlayNavActive(false);
+        }
+        else
+        {
+            RefreshQamSnapshot();
+            _qamOverlay.ShowBar();
+            _xinput.SetOverlayNavActive(true);
+        }
+    }
+
+    private void RefreshQamSnapshot()
+    {
+        var running = _scanner.GetRunningGame();
+        var bOv = _broadcast.GetOverview();
+        var hh = _handheld.GetStatus();
+        var shortcuts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in _hotkeys.Config.Bindings)
+            shortcuts[b.ActionId] = b.DisplayText;
+
+        static string FmtSec(long sec)
+        {
+            var ts = TimeSpan.FromSeconds(Math.Max(0, sec));
+            return ts.TotalHours >= 1 ? $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}" : $"{ts.Minutes:00}:{ts.Seconds:00}";
+        }
+
+        var fgSt = _frameGen.GetStatus();
+        _qamOverlay.UpdateSnapshot(new QuickAccessSnapshot
+        {
+            HasRunningGame = running.Running,
+            RunningGameName = running.Name ?? "",
+            IsLive = bOv.Stats.IsLive,
+            LiveTimer = bOv.Stats.IsLive ? FmtSec(bOv.Stats.ElapsedSeconds) : "",
+            IsRecording = bOv.Stats.IsRecording,
+            RecTimer = bOv.Stats.IsRecording ? FmtSec(bOv.Stats.RecordingElapsedSeconds) : "",
+            GameModeActive = _gameMode.IsActive,
+            FpsOverlayActive = _fpsOverlay.IsEnabled,
+            FrameGenActive = fgSt.MotionActive,
+            FrameGenLabel = fgSt.Installed ? $"MFG {fgSt.MultiplierLabel}" : "Instalar",
+            AudioOverlayActive = _audioOverlay.Visible,
+            PipGhostActive = _pipPlayer?.IsGhostMode ?? false,
+            HasBattery = hh.HasBattery,
+            BatteryPercent = hh.BatteryPercent,
+            IsCharging = hh.IsCharging,
+            Shortcuts = shortcuts
+        });
+    }
+
+    private async Task ExecuteGlobalActionAsync(string actionId, bool fromQam)
+    {
+        try
+        {
+            switch ((actionId ?? "").ToLowerInvariant())
+            {
+                case "qam_toggle":
+                    ToggleQamOverlay();
+                    break;
+
+                case "live_toggle":
+                {
+                    var ov = _broadcast.GetOverview();
+                    if (ov.Stats.IsLive)
+                    {
+                        var (ok, msg) = await _broadcast.StopConsoleStreamAsync();
+                        _toastOverlay.Enqueue("Transmissão Encerrada", msg, "■", Color.FromArgb(148, 163, 184));
+                    }
+                    else
+                    {
+                        _toastOverlay.Enqueue("Iniciando Transmissão...", "Conectando via Motor OBS Zero-Copy GPU...", "🔴", Color.FromArgb(239, 68, 68));
+                        var (ok, msg) = await _broadcast.StartConsoleStreamAsync();
+                        _toastOverlay.Enqueue(
+                            ok ? "🔴 AO VIVO!" : "Falha ao Iniciar Live",
+                            msg == "OBS_NOT_INSTALLED" ? "Instale o Motor OBS Zero-Copy em Transmitir → Live." : msg,
+                            ok ? "🔴" : "⚠️",
+                            ok ? Color.FromArgb(239, 68, 68) : Color.FromArgb(245, 158, 11));
+                    }
+                    SendEvent("broadcast:overview-updated", _broadcast.GetOverview());
+                    break;
+                }
+
+                case "record_toggle":
+                {
+                    var ov = _broadcast.GetOverview();
+                    if (ov.Stats.IsRecording)
+                    {
+                        var (ok, msg, _) = await _broadcast.StopLocalRecordingAsync();
+                        _toastOverlay.Enqueue("Gravação Salva!", msg, "💾", Color.FromArgb(74, 222, 128));
+                    }
+                    else
+                    {
+                        _toastOverlay.Enqueue("Iniciando Gravação...", "Capturando em 60 FPS Zero-Copy GPU...", "⏺", Color.FromArgb(244, 63, 94));
+                        var (ok, msg, _) = await _broadcast.StartLocalRecordingAsync();
+                        _toastOverlay.Enqueue(
+                            ok ? "⏺ Gravando Gameplay!" : "Falha na Gravação",
+                            msg == "OBS_NOT_INSTALLED" ? "Instale o Motor OBS Zero-Copy em Transmitir → Gravação." : msg,
+                            ok ? "⏺" : "⚠️",
+                            ok ? Color.FromArgb(244, 63, 94) : Color.FromArgb(245, 158, 11));
+                    }
+                    SendEvent("broadcast:overview-updated", _broadcast.GetOverview());
+                    break;
+                }
+
+                case "gamemode_toggle":
+                {
+                    if (_gameMode.IsActive)
+                    {
+                        var (ok, msg, _) = await Task.Run(() => _gameMode.Disable());
+                        _toastOverlay.Enqueue("Modo Normal Restaurado", msg, "✓", Color.FromArgb(56, 189, 248));
+                    }
+                    else
+                    {
+                        var runPid = _scanner.GetRunningGame().Pid;
+                        var (ok, msg, _) = await Task.Run(() => _gameMode.Enable(runPid));
+                        _toastOverlay.Enqueue("🚀 Modo Jogo Ativado!", msg, "🚀", Color.FromArgb(34, 197, 94));
+                    }
+                    SendEvent("gamemode:update", _gameMode.GetStatusPayload());
+                    break;
+                }
+
+                case "fps_toggle":
+                {
+                    bool next = !_fpsOverlay.IsEnabled;
+                    _prefs.FpsOverlayEnabled = next;
+                    _store.SavePrefs(_prefs);
+                    _fpsOverlay.ApplySettings(next, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner);
+                    SendEvent("fps:state", new { enabled = next, style = _prefs.FpsOverlayStyle, corner = _prefs.FpsOverlayCorner });
+                    _toastOverlay.Enqueue("Overlay de FPS", next ? $"Ativado ({_prefs.FpsOverlayStyle.ToUpperInvariant()})" : "Desativado", "📊", Color.FromArgb(56, 189, 248));
+                    break;
+                }
+
+                case "audio_overlay_toggle":
+                {
+                    bool next = !_audioOverlay.Visible;
+                    SetAudioOverlayEnabled(next);
+                    _toastOverlay.Enqueue("Player de Música", next ? "Visível por cima dos jogos" : "Oculto", "🎵", Color.FromArgb(16, 185, 129));
+                    break;
+                }
+
+                case "pip_ghost_toggle":
+                {
+                    if (_pipPlayer != null && !_pipPlayer.IsDisposed && _pipPlayer.Visible)
+                    {
+                        _pipPlayer.ToggleGhostMode();
+                        _toastOverlay.Enqueue("PIP Modo Fantasma", _pipPlayer.IsGhostMode ? "Cliques passam direto pro jogo" : "PIP interativo novamente", "👻", Color.FromArgb(139, 92, 246));
+                    }
+                    else
+                    {
+                        _toastOverlay.Enqueue("PIP Inativo", "Abra um vídeo em PIP primeiro em Multimídia.", "🪟", Color.FromArgb(148, 163, 184));
+                    }
+                    break;
+                }
+
+                case "ram_clean":
+                {
+                    var wvPids = MemoryOptimizer.GetWebViewProcessIds(_web.CoreWebView2);
+                    MemoryOptimizer.TrimSelfAndWebViewTree(_web.CoreWebView2?.BrowserProcessId, wvPids);
+                    var runPid = _scanner.GetRunningGame().Pid;
+                    var cleanRes = await Task.Run(() => _optimizer.CleanRam(runPid, purgeStandbyList: true));
+                    SendEvent("optimizer:ram-update", new { ram = cleanRes.Snapshot, config = _optimizer.Config });
+                    _toastOverlay.Enqueue(
+                        cleanRes.StandbyListPurged ? "RAM + Standby List Limpos! 🧹" : "Memória RAM Otimizada! 🧹",
+                        cleanRes.Message,
+                        "🧹",
+                        Color.FromArgb(20, 184, 166));
+                    break;
+                }
+
+                case "framegen_toggle":
+                {
+                    var run = _scanner.GetRunningGame();
+                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId);
+                    SendEvent("framegen:status", st);
+                    _toastOverlay.Enqueue(
+                        ok ? (st.MotionActive ? "⚡ Frame Gen ATIVO!" : "Frame Gen Pausado") : "MFG Super Motion",
+                        msg == "MFGSM_NOT_INSTALLED"
+                            ? "Instale o MFG Super Motion (1 clique) em Sistema → Gerador de Quadros!"
+                            : msg,
+                        ok ? "⚡" : "📦",
+                        st.MotionActive ? Color.FromArgb(168, 85, 247) : Color.FromArgb(148, 163, 184));
+                    break;
+                }
+
+                case "focus_lume":
+                {
+                    if (_qamOverlay.Visible)
+                    {
+                        _qamOverlay.HideBar();
+                        _xinput.SetOverlayNavActive(false);
+                    }
+                    BringLumeStationToFront();
+                    break;
+                }
+
+                case "close_game":
+                {
+                    var running = _scanner.GetRunningGame();
+                    if (!running.Running)
+                    {
+                        _toastOverlay.Enqueue("Nenhum jogo aberto", "Nenhum jogo ativo foi detectado no momento.", "🎮", Color.FromArgb(148, 163, 184));
+                        break;
+                    }
+                    var (ok, msg) = await Task.Run(() => _scanner.CloseRunningGame(force: false));
+                    _toastOverlay.Enqueue(ok ? "Jogo Encerrado" : "Aviso", msg, "⏹", Color.FromArgb(239, 68, 68));
+                    if (_qamOverlay.Visible)
+                    {
+                        _qamOverlay.HideBar();
+                        _xinput.SetOverlayNavActive(false);
+                    }
+                    if (ok) BringLumeStationToFront();
+                    break;
+                }
+
+                case "return_desktop":
+                {
+                    ReturnToWindowsDesktop();
+                    break;
+                }
+            }
+
+            if (_qamOverlay.Visible && !string.Equals(actionId, "qam_toggle", StringComparison.OrdinalIgnoreCase))
+                RefreshQamSnapshot();
+        }
+        catch { }
     }
 
     private async Task<CoreWebView2Environment> GetActiveProfileWebEnvAsync()

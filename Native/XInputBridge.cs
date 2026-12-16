@@ -124,11 +124,14 @@ public sealed class XInputBridge : IDisposable
     private readonly Thread _thread;
     private bool _useEx = true;
     private volatile bool _lowPower;
+    private volatile bool _overlayNavActive;
 
     public void SetLowPowerMode(bool lowPower) => _lowPower = lowPower;
+    public void SetOverlayNavActive(bool active) => _overlayNavActive = active;
 
     public event Action<string>? OnAction;
     public event Action? OnGuidePressed;
+    public event Action? OnQuickComboPressed;
     public event Action? OnRightStickMouseActive;
     public event Action<bool, int, string>? OnConnectionChanged;
 
@@ -267,6 +270,7 @@ public sealed class XInputBridge : IDisposable
         ushort prev = 0;
         long guideDownAt = 0;
         bool comboFired = false;
+        bool quickComboFired = false;
         var held = new Dictionary<string, (long Since, long LastRepeat)>();
 
         long lastBatteryPoll = 0;
@@ -315,7 +319,7 @@ public sealed class XInputBridge : IDisposable
                     guideDownAt = 0;
                 }
 
-                // Fallback combo: Start + Back together
+                // Fallback combo: Start + Back together -> same as Guide
                 bool comboNow = (buttons & (BTN_START | BTN_BACK)) == (BTN_START | BTN_BACK);
                 if (comboNow && !comboFired)
                 {
@@ -325,6 +329,19 @@ public sealed class XInputBridge : IDisposable
                 else if (!comboNow)
                 {
                     comboFired = false;
+                }
+
+                // Quick combo: LB + RB + Start (works globally even during games!)
+                const ushort QuickComboMask = BTN_LB | BTN_RB | BTN_START;
+                bool qComboNow = (buttons & QuickComboMask) == QuickComboMask;
+                if (qComboNow && !quickComboFired)
+                {
+                    quickComboFired = true;
+                    OnQuickComboPressed?.Invoke();
+                }
+                else if (!qComboNow)
+                {
+                    quickComboFired = false;
                 }
 
                 // Right Analog Stick -> Full-Controller Virtual Mouse (ONLY when LumeStation is foreground!)
@@ -421,8 +438,8 @@ public sealed class XInputBridge : IDisposable
                     accumWheel = 0f;
                 }
 
-                // In low-power mode (gaming/background), ONLY listen for Guide/Start+Back to wake LumeStation
-                if (!_lowPower)
+                // In low-power mode (gaming/background), ONLY listen for Guide/Combos unless the Top Quick Access Bar is open!
+                if (!_lowPower || _overlayNavActive)
                 {
                     foreach (var (name, mask) in NavButtons)
                     {
@@ -463,8 +480,8 @@ public sealed class XInputBridge : IDisposable
                 // Ignore transient DLL errors and continue polling
             }
 
-            // Adaptive sleep: 650ms disconnected, 180ms gaming/hibernated, 16ms (60Hz) when moving Right Stick mouse, 28ms navigating
-            int sleepMs = !IsConnected ? 650 : (_lowPower ? 180 : (rightStickActive ? 16 : 28));
+            // Adaptive sleep: 650ms disconnected, 180ms gaming/hibernated (28ms if QAM overlay open), 16ms Right Stick mouse, 28ms navigating
+            int sleepMs = !IsConnected ? 650 : (_overlayNavActive ? 28 : (_lowPower ? 180 : (rightStickActive ? 16 : 28)));
             Thread.Sleep(sleepMs);
         }
 

@@ -11,7 +11,9 @@
     'trophies:sync', 'game:add-custom', 'covers:pick-local', 'covers:auto-fetch',
     'fps:install-presentmon', 'emu:pick-exe', 'emu:pick-roms',
     'iptv:add-source', 'iptv:load', 'iptv:pick-m3u', 'iptv:series-info',
-    'gamemode:enable', 'gamemode:disable', 'store:deals', 'store:deals-br', 'store:deal-detail'
+    'gamemode:enable', 'gamemode:disable', 'store:deals', 'store:deals-br', 'store:deal-detail',
+    'optimizer:clean-ram', 'optimizer:scan-cache', 'optimizer:clean-cache',
+    'framegen:install', 'framegen:toggle-motion'
   ]);
 
   function invoke(cmd, payload = {}) {
@@ -2790,6 +2792,7 @@
     $('#det-source-label').textContent = game.platformLabel;
     $('#det-status-badge').textContent = isInst ? 'INSTALADO' : 'NA CONTA';
     $('#det-btn-play').textContent = isInst ? '▶ Jogar' : '⬇ Instalar';
+    updateDetailsFrameGenButton(game.id);
     $('#det-btn-fav').textContent = isFav ? '♥' : '♡';
     $('#det-btn-rename')?.classList.toggle('hidden', !isNonStoreGame(game));
     $('#det-btn-folder').disabled = !isInst || (!game.installDir && !game.exePath);
@@ -5673,6 +5676,12 @@
       publisher: 'VirtualDrivers / MikeTheTech · Open Source (GitHub Releases)',
       url: 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest',
       desc: 'Instala um monitor virtual oficial no Windows para permitir duplicar telas automaticamente ou desligar o monitor físico do PC enquanto você transmite jogos para Smart TVs, Xbox, Switch ou Portáteis.'
+    },
+    mfgsm: {
+      name: 'MFG SUPER MOTION (Gerador de Quadros IA)',
+      publisher: 'NODIX-TECH · GitHub Releases Oficial (PolyForm Strict License)',
+      url: 'https://github.com/NODIX-TECH/MFG-SUPER-MOTION/releases/latest',
+      desc: 'O LumeStation baixará o instalador oficial original do MFG SUPER MOTION direto do GitHub da NODIX-TECH (sem precisar de Admin), sincronizará automaticamente seus perfis (SMAI / SMFG / DLSS MFG / XeSS MFG x2–x4) e permitirá ligar/desligar o gerador de quadros dentro de qualquer jogo pelo atalho global Ctrl+Shift+F ou pela Barra Superior!'
     }
   };
 
@@ -6425,10 +6434,13 @@
     else if (appKey === 'obs') res = await invoke('broadcast:obs-install');
     else if (appKey === 'handbrake') res = await invoke('broadcast:hb-install');
     else if (appKey === 'vdd') res = await invoke('display:install-vdd');
+    else if (appKey === 'mfgsm') res = await invoke('framegen:install');
     else res = await invoke('remote:install', { appId: appKey });
 
     setTimeout(() => prog?.classList.add('hidden'), 1800);
+    setTimeout(() => $('#fg-install-progress')?.classList.add('hidden'), 1800);
     if (appKey === 'vdd' && res?.status) renderVirtualDisplayStatus(res.status);
+    else if (appKey === 'mfgsm' && res?.frameGen) renderFrameGenPanel(res.frameGen);
     else if (res?.status) renderRemoteStatus(res.status);
     if (res?.overview) renderBroadcastOverview(res.overview);
     showToast(res?.ok ? 'Instalação Concluída' : 'Aviso na Instalação', res?.message || '');
@@ -6444,10 +6456,16 @@
 
   onEvent('stream:install-progress', (d) => {
     if (!d) return;
+    const pct = Math.max(0, Math.min(100, Number(d.pct) || 0));
+    if (d.appId === 'mfgsm') {
+      $('#fg-install-progress')?.classList.remove('hidden');
+      if ($('#fg-inst-msg')) $('#fg-inst-msg').textContent = d.message || 'Baixando MFG Super Motion...';
+      if ($('#fg-inst-pct')) $('#fg-inst-pct').textContent = `${pct}%`;
+      if ($('#fg-inst-fill')) $('#fg-inst-fill').style.width = `${pct}%`;
+    }
     const prog = $('#tx-install-progress');
     prog?.classList.remove('hidden');
     if ($('#tx-inst-msg')) $('#tx-inst-msg').textContent = d.message || 'Baixando...';
-    const pct = Math.max(0, Math.min(100, Number(d.pct) || 0));
     if ($('#tx-inst-pct')) $('#tx-inst-pct').textContent = `${pct}%`;
     if ($('#tx-inst-fill')) $('#tx-inst-fill').style.width = `${pct}%`;
   });
@@ -7651,6 +7669,561 @@
   $('#btn-minimize').addEventListener('click', () => { toggleCentral(false); invoke('window:minimize'); });
   $('#btn-quit').addEventListener('click', () => invoke('window:quit'));
 
+  // ═══════════════════ CONSOLE OS & CONFIGURABLE GLOBAL HOTKEYS (v3.1.0 Phase 1) ═══════════════════
+  const cosState = {
+    consoleOs: null,
+    hotkeys: null,
+    recordingActionId: null
+  };
+
+  function domEventToWin32Vk(e) {
+    const code = e.code || '';
+    if (/^Key([A-Z])$/.test(code)) return { vk: code.charCodeAt(3), name: code[3] };
+    if (/^Digit([0-9])$/.test(code)) return { vk: 0x30 + Number(code[5]), name: code[5] };
+    if (/^F([1-9]|1[0-2])$/.test(code)) {
+      const n = Number(code.slice(1));
+      return { vk: 0x70 + (n - 1), name: `F${n}` };
+    }
+    const map = {
+      Space: [0x20, 'Space'],
+      Tab: [0x09, 'Tab'],
+      Insert: [0x2D, 'Insert'],
+      Delete: [0x2E, 'Delete'],
+      Home: [0x24, 'Home'],
+      End: [0x23, 'End'],
+      PageUp: [0x21, 'PageUp'],
+      PageDown: [0x22, 'PageDown'],
+      ArrowUp: [0x26, '↑'],
+      ArrowDown: [0x28, '↓'],
+      ArrowLeft: [0x25, '←'],
+      ArrowRight: [0x27, '→'],
+      Pause: [0x13, 'Pause'],
+      Backquote: [0xC0, '`'],
+      Minus: [0xBD, '-'],
+      Equal: [0xBB, '=']
+    };
+    if (map[code]) return { vk: map[code][0], name: map[code][1] };
+    return null;
+  }
+
+  function stopHotkeyRecording() {
+    if (!cosState.recordingActionId) return;
+    cosState.recordingActionId = null;
+    invoke('hotkeys:suspend', { suspended: false });
+    renderHotkeysList();
+  }
+
+  function startHotkeyRecording(actionId) {
+    if (cosState.recordingActionId === actionId) {
+      stopHotkeyRecording();
+      return;
+    }
+    cosState.recordingActionId = actionId;
+    invoke('hotkeys:suspend', { suspended: true });
+    renderHotkeysList();
+  }
+
+  function renderConsoleOsPanel(cos) {
+    if (cos) cosState.consoleOs = cos;
+    const c = cosState.consoleOs || {};
+    const setT = (sel, on) => {
+      const el = $(sel);
+      if (!el) return;
+      el.classList.toggle('on', !!on);
+      el.textContent = on ? 'Ligado' : 'Desligado';
+    };
+    setT('#toggle-cos-enabled', !!c.enabled);
+    setT('#toggle-cos-startup', !!c.startWithWindows);
+    setT('#toggle-cos-autogamemode', !!c.autoGameModeOnBoot);
+    setT('#toggle-cos-returngame', c.returnToLumeOnGameExit !== false);
+  }
+
+  function renderHotkeysList(hk) {
+    if (hk) cosState.hotkeys = hk;
+    const cfg = cosState.hotkeys;
+    if (!cfg) return;
+
+    const gBtn = $('#toggle-hk-global');
+    if (gBtn) {
+      gBtn.classList.toggle('on', cfg.globalEnabled !== false);
+      gBtn.textContent = cfg.globalEnabled !== false ? 'Atalhos Ligados' : 'Atalhos Pausados';
+    }
+
+    $$('#hk-gamepad-qam-picker button').forEach((b) =>
+      b.classList.toggle('active', b.dataset.gpQam === (cfg.gamepadQamMode || 'guide_qam'))
+    );
+
+    const box = $('#hotkeys-list');
+    if (!box) return;
+    const list = cfg.bindings || [];
+    box.innerHTML = list.map((b) => {
+      const isRec = cosState.recordingActionId === b.actionId;
+      const hasConflict = !!b.conflictMessage;
+      const statusHtml = hasConflict
+        ? `<span class="hk-status err">⚠ ${escapeHtml(b.conflictMessage)}</span>`
+        : (b.registered
+            ? `<span class="hk-status ok">✓ Ativo no Windows</span>`
+            : `<span class="hk-status off">○ Desativado</span>`);
+      const btnText = isRec ? '⏺ Pressione a combinação...' : (b.displayText || 'Desativado');
+      return `
+        <div class="hotkey-row ${hasConflict ? 'conflict' : ''}">
+          <div class="hk-info">
+            <span class="hk-icon">${escapeHtml(b.icon || '⌨')}</span>
+            <div>
+              <strong>${escapeHtml(b.label)}</strong>
+              <small>${escapeHtml(b.description || '')}</small>
+              ${statusHtml}
+            </div>
+          </div>
+          <div class="hk-controls">
+            <button type="button" class="hk-record-btn ${isRec ? 'recording' : ''}" data-hk-rec="${escapeHtml(b.actionId)}" ${b.fixedEmergency ? 'disabled title="Atalho fixo de segurança do Console OS"' : ''}>${escapeHtml(btnText)}</button>
+            ${!b.fixedEmergency ? `<button type="button" class="btn-ghost compact" data-hk-clear="${escapeHtml(b.actionId)}" title="Desativar este atalho">✕</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    box.querySelectorAll('[data-hk-rec]').forEach((btn) => btn.addEventListener('click', () => {
+      SFX.move();
+      startHotkeyRecording(btn.dataset.hkRec);
+    }));
+    box.querySelectorAll('[data-hk-clear]').forEach((btn) => btn.addEventListener('click', async () => {
+      const aid = btn.dataset.hkClear;
+      if (!cosState.hotkeys) return;
+      const target = (cosState.hotkeys.bindings || []).find((x) => x.actionId === aid);
+      if (!target) return;
+      target.enabled = false;
+      target.vk = 0;
+      target.keyName = '';
+      target.ctrl = false;
+      target.alt = false;
+      target.shift = false;
+      target.win = false;
+      const r = await invoke('hotkeys:save', cosState.hotkeys);
+      if (r?.hotkeys) renderHotkeysList(r.hotkeys);
+      SFX.back();
+      showToast('Atalho Desativado', target.label);
+    }));
+  }
+
+  window.addEventListener('keydown', async (e) => {
+    if (!cosState.recordingActionId) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    if (e.key === 'Escape') {
+      stopHotkeyRecording();
+      SFX.back();
+      return;
+    }
+
+    // Ignore pure modifier presses until the actual key is pressed
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+
+    const mapped = domEventToWin32Vk(e);
+    if (!mapped) {
+      showToast('Tecla não suportada', 'Use letras (A-Z), números (0-9), F1-F12, Home, End, Insert, Delete ou Setas.');
+      return;
+    }
+
+    const isFnKey = mapped.vk >= 0x70 && mapped.vk <= 0x7B;
+    if (!isFnKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      showToast('Use um Modificador', 'Combine com Ctrl, Alt ou Shift (ou use uma tecla F1–F12) para não atrapalhar jogos!');
+      return;
+    }
+
+    const aid = cosState.recordingActionId;
+    cosState.recordingActionId = null;
+    if (!cosState.hotkeys) return;
+    const target = (cosState.hotkeys.bindings || []).find((x) => x.actionId === aid);
+    if (!target) {
+      invoke('hotkeys:suspend', { suspended: false });
+      return;
+    }
+
+    target.ctrl = !!e.ctrlKey;
+    target.alt = !!e.altKey;
+    target.shift = !!e.shiftKey;
+    target.win = false;
+    target.vk = mapped.vk;
+    target.keyName = mapped.name;
+    target.enabled = true;
+
+    const r = await invoke('hotkeys:save', cosState.hotkeys);
+    if (r?.hotkeys) {
+      renderHotkeysList(r.hotkeys);
+      const updated = (r.hotkeys.bindings || []).find((x) => x.actionId === aid);
+      if (updated?.conflictMessage) {
+        showToast('Conflito de Atalho ⚠', `${updated.displayText}: ${updated.conflictMessage}`);
+      } else {
+        SFX.confirm();
+        showToast('Atalho Global Salvo ✓', `${target.label} → ${updated?.displayText || ''}`);
+      }
+    }
+  }, true);
+
+  $('#btn-cos-test-qam')?.addEventListener('click', () => {
+    SFX.confirm();
+    invoke('qam:toggle');
+  });
+  $('#btn-cos-desktop')?.addEventListener('click', () => {
+    SFX.back();
+    invoke('console-os:desktop');
+  });
+  async function updateConsoleOsPatch(patch, toastTitle) {
+    const r = await invoke('console-os:save', patch);
+    if (r?.consoleOs) renderConsoleOsPanel(r.consoleOs);
+    if (r?.prefs) {
+      state.prefs = { ...state.prefs, ...r.prefs };
+      if (typeof r.fullscreen === 'boolean') state.fullscreen = r.fullscreen;
+      applyPrefs();
+    }
+    SFX.confirm();
+    if (r?.message || toastTitle) showToast(toastTitle || 'Console OS', r?.message || 'Configuração aplicada!');
+  }
+  $('#toggle-cos-enabled')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.enabled);
+    updateConsoleOsPatch({ enabled: next }, next ? '🎮 Modo Console OS Ativo!' : 'Modo Console OS Desativado');
+  });
+  $('#toggle-cos-startup')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.startWithWindows);
+    updateConsoleOsPatch({ startWithWindows: next }, 'Inicialização do Windows');
+  });
+  $('#toggle-cos-autogamemode')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.autoGameModeOnBoot);
+    updateConsoleOsPatch({ autoGameModeOnBoot: next }, 'Modo Jogo no Boot');
+  });
+  $('#toggle-cos-returngame')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.returnToLumeOnGameExit !== false);
+    updateConsoleOsPatch({ returnToLumeOnGameExit: next }, 'Retorno Automático ao Console');
+  });
+  $('#toggle-hk-global')?.addEventListener('click', async () => {
+    if (!cosState.hotkeys) return;
+    cosState.hotkeys.globalEnabled = cosState.hotkeys.globalEnabled === false;
+    const r = await invoke('hotkeys:save', cosState.hotkeys);
+    if (r?.hotkeys) renderHotkeysList(r.hotkeys);
+    SFX.confirm();
+    showToast('Atalhos Globais', cosState.hotkeys.globalEnabled ? 'Atalhos globais ativados!' : 'Atalhos globais pausados (emergência mantido).');
+  });
+  $('#btn-hk-reset')?.addEventListener('click', async () => {
+    const r = await invoke('hotkeys:reset');
+    if (r?.hotkeys) renderHotkeysList(r.hotkeys);
+    SFX.confirm();
+    showToast('Atalhos Restaurados ↺', 'Todos os atalhos voltaram ao padrão.');
+  });
+  $$('#hk-gamepad-qam-picker button').forEach((b) => b.addEventListener('click', async () => {
+    if (!cosState.hotkeys) return;
+    cosState.hotkeys.gamepadQamMode = b.dataset.gpQam;
+    const r = await invoke('hotkeys:save', cosState.hotkeys);
+    if (r?.hotkeys) renderHotkeysList(r.hotkeys);
+    SFX.confirm();
+    showToast('Controle Atualizado 🎮', b.textContent.trim());
+  }));
+
+  // ═══════════════════ SYSTEM OPTIMIZER & EXTREME GAME MODE UI (v3.1.0 Phase 2) ═══════════════════
+  const optState = {
+    ram: null,
+    config: null,
+    categories: []
+  };
+
+  function fmtMbGb(mb) {
+    const n = Number(mb) || 0;
+    return n >= 1024 ? `${(n / 1024).toFixed(2)} GB` : `${Math.round(n)} MB`;
+  }
+
+  function renderGameModeConfigUi() {
+    const cfg = state.gameMode?.config || {};
+    const prof = cfg.profile === 'extreme' ? 'extreme' : 'balanced';
+    $$('#gm-profile-picker button').forEach((b) =>
+      b.classList.toggle('active', b.dataset.gmProf === prof)
+    );
+    if ($('#gm-opt-browsers')) $('#gm-opt-browsers').checked = cfg.closeBrowsersInExtreme !== false;
+    if ($('#gm-opt-ram')) $('#gm-opt-ram').checked = cfg.purgeStandbyRamOnEnable !== false;
+    if ($('#gm-opt-explorer')) $('#gm-opt-explorer').checked = !!cfg.suspendExplorerInExtreme;
+    if ($('#gm-custom-procs')) $('#gm-custom-procs').value = (cfg.customStopProcesses || []).join(', ');
+  }
+
+  function readGameModeConfigForm() {
+    const prof = $('#gm-profile-picker button.active')?.dataset.gmProf || 'balanced';
+    const rawCustom = ($('#gm-custom-procs')?.value || '')
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      profile: prof,
+      closeBrowsersInExtreme: !!$('#gm-opt-browsers')?.checked,
+      purgeStandbyRamOnEnable: !!$('#gm-opt-ram')?.checked,
+      suspendExplorerInExtreme: !!$('#gm-opt-explorer')?.checked,
+      customStopProcesses: rawCustom
+    };
+  }
+
+  function renderOptimizerRam(ram, cfg) {
+    if (ram) optState.ram = ram;
+    if (cfg) optState.config = cfg;
+    const r = optState.ram;
+    const c = optState.config || {};
+    if (r) {
+      if ($('#opt-ram-used')) $('#opt-ram-used').textContent = fmtMbGb(r.usedMb);
+      if ($('#opt-ram-avail')) $('#opt-ram-avail').textContent = fmtMbGb(r.availableMb);
+      if ($('#opt-ram-cache')) $('#opt-ram-cache').textContent = fmtMbGb(r.standbyCacheMb);
+      if ($('#opt-ram-total')) $('#opt-ram-total').textContent = `${fmtMbGb(r.totalMb)} (${r.memoryLoadPercent || 0}%)`;
+      if ($('#opt-ram-bar')) $('#opt-ram-bar').style.width = `${Math.max(0, Math.min(100, r.memoryLoadPercent || 0))}%`;
+      if ($('#opt-ram-admin-hint')) {
+        $('#opt-ram-admin-hint').textContent = r.isAdmin
+          ? '✓ Modo Admin ativo — Purga real da Standby Memory List (ISLC) desbloqueada!'
+          : 'Limpa Working Sets normalmente. Clique em "🛡️ Admin" no Modo Jogo acima para desbloquear também a purga da Standby List (ISLC).';
+      }
+    }
+    const tBtn = $('#toggle-opt-auto-ram');
+    if (tBtn) {
+      tBtn.classList.toggle('on', !!c.autoCleanRamEnabled);
+      tBtn.textContent = c.autoCleanRamEnabled ? 'Ligado' : 'Desligado';
+    }
+    if ($('#opt-auto-threshold') && c.autoCleanMinFreeGb) {
+      $('#opt-auto-threshold').value = String(Math.round(c.autoCleanMinFreeGb));
+    }
+  }
+
+  function renderCacheCategories(cats) {
+    optState.categories = cats || [];
+    const box = $('#opt-cache-list');
+    if (!box) return;
+    if (!optState.categories.length) {
+      box.innerHTML = `<div class="empty-state" style="padding:14px;">Nenhuma categoria encontrada.</div>`;
+      return;
+    }
+    const totalMb = optState.categories.reduce((acc, c) => acc + (Number(c.sizeMb) || 0), 0);
+    if ($('#opt-cache-summary')) {
+      $('#opt-cache-summary').textContent = `Análise concluída: ${fmtMbGb(totalMb)} encontrados nas categorias abaixo. Marque o que deseja limpar.`;
+    }
+    box.innerHTML = optState.categories.map((c) => `
+      <label class="opt-cache-row ${c.advancedWarning ? 'warn' : ''}">
+        <div style="display:flex; gap:10px; align-items:flex-start; min-width:0; flex:1;">
+          <input type="checkbox" data-opt-cat="${escapeHtml(c.id)}" ${c.defaultSelected ? 'checked' : ''} style="margin-top:3px;" />
+          <div>
+            <strong>${escapeHtml(c.label)}</strong>
+            <small>${escapeHtml(c.description || '')}${c.fileCount > 0 ? ` · ${c.fileCount} arquivos` : ''}</small>
+          </div>
+        </div>
+        <span class="opt-cache-size">${c.id === 'recycle_bin' ? 'Lixeira' : fmtMbGb(c.sizeMb)}</span>
+      </label>
+    `).join('');
+  }
+
+  $$('#gm-profile-picker button').forEach((b) => b.addEventListener('click', async () => {
+    $$('#gm-profile-picker button').forEach((x) => x.classList.toggle('active', x === b));
+    const r = await invoke('gamemode:save-config', readGameModeConfigForm());
+    if (r?.gameMode) { state.gameMode = r.gameMode; renderGameModeUI(); }
+    SFX.confirm();
+    showToast('Perfil Modo Jogo', b.dataset.gmProf === 'extreme'
+      ? '🔥 Modo Jogo EXTREMO selecionado (mais agressivo, 100% reversível)!'
+      : '⚖ Modo Jogo Equilibrado selecionado.');
+  }));
+  $('#btn-gm-save-cfg')?.addEventListener('click', async () => {
+    const r = await invoke('gamemode:save-config', readGameModeConfigForm());
+    if (r?.gameMode) { state.gameMode = r.gameMode; renderGameModeUI(); renderGameModeConfigUi(); }
+    SFX.confirm();
+    showToast('Modo Jogo Salvo ✓', 'Opções do perfil salvas e prontas para a próxima ativação.');
+  });
+  ['#gm-opt-browsers', '#gm-opt-ram', '#gm-opt-explorer'].forEach((sel) => {
+    $(sel)?.addEventListener('change', async () => {
+      const r = await invoke('gamemode:save-config', readGameModeConfigForm());
+      if (r?.gameMode) state.gameMode = r.gameMode;
+    });
+  });
+
+  $('#btn-opt-refresh-ram')?.addEventListener('click', async () => {
+    const r = await invoke('optimizer:status');
+    if (r?.ok) renderOptimizerRam(r.ram, r.config);
+    SFX.move();
+  });
+  $('#btn-opt-clean-ram')?.addEventListener('click', async () => {
+    const btn = $('#btn-opt-clean-ram');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Limpando RAM...'; }
+    const r = await invoke('optimizer:clean-ram');
+    if (btn) { btn.disabled = false; btn.textContent = '🧹 Limpar RAM Agora'; }
+    if (r?.ram) renderOptimizerRam(r.ram, r.config);
+    SFX.confirm();
+    showToast('Limpeza de RAM 🧹', r?.result?.message || 'Memória otimizada!');
+  });
+  async function saveAutoRamConfig(nextEnabled) {
+    const cfg = {
+      autoCleanRamEnabled: typeof nextEnabled === 'boolean' ? nextEnabled : !!(optState.config?.autoCleanRamEnabled),
+      autoCleanMinFreeGb: Number($('#opt-auto-threshold')?.value || 4),
+      autoCleanIntervalSeconds: 45
+    };
+    const r = await invoke('optimizer:save-config', cfg);
+    if (r?.config) renderOptimizerRam(r.ram, r.config);
+    SFX.confirm();
+    showToast('Auto-Otimizador RAM', cfg.autoCleanRamEnabled
+      ? `Ativo! Limpará automaticamente se a RAM livre cair abaixo de ${cfg.autoCleanMinFreeGb} GB.`
+      : 'Auto-limpeza em segundo plano desativada.');
+  }
+  $('#toggle-opt-auto-ram')?.addEventListener('click', () => saveAutoRamConfig(!(optState.config?.autoCleanRamEnabled)));
+  $('#opt-auto-threshold')?.addEventListener('change', () => {
+    if (optState.config?.autoCleanRamEnabled) saveAutoRamConfig(true);
+  });
+
+  $('#btn-opt-scan-cache')?.addEventListener('click', async () => {
+    const box = $('#opt-cache-list');
+    if (box) box.innerHTML = `<div class="empty-state" style="padding:14px;">🔍 Analisando arquivos temporários, dumps e cache...</div>`;
+    const r = await invoke('optimizer:scan-cache');
+    if (r?.ok) renderCacheCategories(r.categories || []);
+    SFX.move();
+  });
+  $('#btn-opt-clean-cache')?.addEventListener('click', async () => {
+    const selected = $$('#opt-cache-list [data-opt-cat]:checked').map((el) => el.dataset.optCat);
+    if (!selected.length) {
+      showToast('Selecione categorias', 'Clique em "🔍 Analisar Cache" e marque ao menos uma opção.');
+      return;
+    }
+    const btn = $('#btn-opt-clean-cache');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Limpando...'; }
+    const r = await invoke('optimizer:clean-cache', { categories: selected });
+    if (btn) { btn.disabled = false; btn.textContent = '🗑 Limpar Selecionados'; }
+    if (r?.result?.updatedCategories) renderCacheCategories(r.result.updatedCategories);
+    SFX.confirm();
+    showToast('Cache Limpo 🗑', r?.result?.message || 'Arquivos temporários removidos!');
+  });
+
+  // ═══════════════════ FRAME GENERATION (MFG SUPER MOTION — v3.1.0 Phase 3) ═══════════════════
+  const fgState = {
+    status: null
+  };
+
+  function updateDetailsFrameGenButton(gameId) {
+    const btn = $('#det-btn-framegen');
+    if (!btn || !gameId) return;
+    const ov = fgState.status?.config?.gameOverrides || {};
+    const key = Object.keys(ov).find((k) => k.toLowerCase() === String(gameId).toLowerCase());
+    const active = !!(key && ov[key]?.autoEnable);
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-ghost', !active);
+    const mul = fgState.status?.multiplierLabel || 'x2';
+    btn.textContent = active
+      ? `⚡ Frame Gen Automático: ATIVO (${mul})`
+      : '⚡ Frame Gen Automático: Desligado';
+  }
+
+  function renderFrameGenPanel(st) {
+    if (!st) return;
+    fgState.status = st;
+    const pill = $('#fg-status-pill');
+    if (pill) {
+      pill.textContent = st.motionActive
+        ? `● ${st.statusText}`
+        : (st.installed ? `● ${st.statusText}` : '○ Não instalado');
+      pill.className = `tx-status-pill ${st.motionActive ? 'on' : (st.installed ? 'ready' : '')}`;
+    }
+
+    $('#btn-fg-install')?.classList.toggle('hidden', !!st.installed);
+    $('#btn-fg-toggle-live')?.classList.toggle('hidden', !st.installed);
+    $('#btn-fg-launch')?.classList.toggle('hidden', !st.installed);
+    $('#btn-fg-stop')?.classList.toggle('hidden', !st.appRunning);
+
+    const tBtn = $('#btn-fg-toggle-live');
+    if (tBtn) tBtn.textContent = st.motionActive ? '⏸ Pausar Frame Gen' : '⚡ Ativar Frame Gen Agora';
+
+    const cfg = st.config || {};
+    if ($('#fg-generator')) $('#fg-generator').value = String(cfg.generator ?? 3);
+    if ($('#fg-multiplier')) $('#fg-multiplier').value = String(cfg.multiplier ?? 2);
+    if ($('#fg-upscaler')) $('#fg-upscaler').value = String(cfg.upscaler ?? 0);
+    if ($('#fg-capture-api')) $('#fg-capture-api').value = String(cfg.captureApi ?? 1);
+    if ($('#fg-low-latency')) $('#fg-low-latency').checked = cfg.lowLatency !== false;
+    if ($('#fg-vrr')) $('#fg-vrr').checked = cfg.vrr !== false;
+    if ($('#fg-start-min')) $('#fg-start-min').checked = cfg.startMinimized !== false;
+
+    if (state.detailsGame) updateDetailsFrameGenButton(state.detailsGame.id);
+  }
+
+  function readFrameGenFormConfig() {
+    return {
+      customExePath: fgState.status?.config?.customExePath || '',
+      generator: Number($('#fg-generator')?.value ?? 3),
+      multiplier: Number($('#fg-multiplier')?.value ?? 2),
+      upscaler: Number($('#fg-upscaler')?.value ?? 0),
+      captureApi: Number($('#fg-capture-api')?.value ?? 1),
+      lowLatency: !!$('#fg-low-latency')?.checked,
+      vrr: !!$('#fg-vrr')?.checked,
+      startMinimized: !!$('#fg-start-min')?.checked,
+      gameOverrides: fgState.status?.config?.gameOverrides || {}
+    };
+  }
+
+  $('#btn-fg-install')?.addEventListener('click', () => requestThirdPartyConsent('mfgsm'));
+  $('#btn-fg-pick-exe')?.addEventListener('click', async () => {
+    const r = await invoke('framegen:pick-exe');
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    if (r?.ok) { SFX.confirm(); showToast('MFG Super Motion ⚡', r.message || 'Vinculado!'); }
+  });
+  $('#btn-fg-save')?.addEventListener('click', async () => {
+    const r = await invoke('framegen:save-config', readFrameGenFormConfig());
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    SFX.confirm();
+    showToast('MFG Super Motion Sincronizado ✓', 'Configurações gravadas no preferences.json oficial!');
+  });
+  ['#fg-generator', '#fg-multiplier', '#fg-upscaler', '#fg-capture-api', '#fg-low-latency', '#fg-vrr', '#fg-start-min'].forEach((sel) => {
+    $(sel)?.addEventListener('change', async () => {
+      const r = await invoke('framegen:save-config', readFrameGenFormConfig());
+      if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    });
+  });
+  $('#btn-fg-launch')?.addEventListener('click', async () => {
+    const r = await invoke('framegen:launch', { minimized: false });
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    SFX.confirm();
+    showToast('MFG Super Motion', r?.message || '');
+  });
+  $('#btn-fg-toggle-live')?.addEventListener('click', async () => {
+    const r = await invoke('framegen:toggle-motion');
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    if (!r?.ok && r?.message === 'MFGSM_NOT_INSTALLED') {
+      requestThirdPartyConsent('mfgsm');
+      return;
+    }
+    SFX.confirm();
+    showToast('Gerador de Quadros ⚡', r?.message || '');
+  });
+  $('#btn-fg-stop')?.addEventListener('click', async () => {
+    const r = await invoke('framegen:stop');
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    SFX.back();
+    showToast('MFG Super Motion', r?.message || 'Encerrado.');
+  });
+  $('#det-btn-framegen')?.addEventListener('click', async () => {
+    const g = state.detailsGame;
+    if (!g) return;
+    if (!fgState.status?.installed) {
+      requestThirdPartyConsent('mfgsm');
+      return;
+    }
+    const r = await invoke('framegen:toggle-game', { gameId: g.id });
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    SFX.confirm();
+    showToast('Frame Gen por Jogo ⚡', r?.enabled
+      ? `Ativação automática ligada para ${g.name}!`
+      : `Ativação automática desligada para ${g.name}.`);
+  });
+
+  onEvent('framegen:status', (st) => renderFrameGenPanel(st));
+
+  onEvent('optimizer:ram-update', (d) => {
+    if (d) renderOptimizerRam(d.ram, d.config);
+  });
+
+  onEvent('fps:state', (f) => {
+    if (!f) return;
+    state.fps = { ...state.fps, ...f };
+    applyPrefs();
+  });
+  onEvent('gamemode:update', (gm) => {
+    if (!gm) return;
+    state.gameMode = gm;
+    renderGameModeUI();
+  });
+
   // Bootstrap
   async function init() {
     updateClock();
@@ -7686,8 +8259,13 @@
       if (data.gameMode) state.gameMode = data.gameMode;
       if (data.handheld) renderHandheldStatus(data.handheld);
       if (data.virtualDisplay) renderVirtualDisplayStatus(data.virtualDisplay);
+      if (data.consoleOs) renderConsoleOsPanel(data.consoleOs);
+      if (data.hotkeys) renderHotkeysList(data.hotkeys);
+      if (data.optimizer) renderOptimizerRam(data.optimizer.ram, data.optimizer.config);
+      if (data.frameGen) renderFrameGenPanel(data.frameGen);
       state.portable = !!data.portable;
       renderGameModeUI();
+      renderGameModeConfigUi();
       renderTvPinnedStreamings();
       if (data.media) renderMusicPlayer(data.media);
       if (data.localAudio) audioState.local = data.localAudio;

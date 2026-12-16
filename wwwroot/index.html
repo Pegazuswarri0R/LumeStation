@@ -1384,14 +1384,35 @@
             </div>
           </div>
 
-          <div class="setting-row gamemode-setting-box">
-            <div style="min-width:0;">
-              <strong>🚀 Modo Jogo + Transmissão (Máximo FPS &amp; Live Fluida — 100% Reversível)</strong>
-              <small id="sys-gamemode-desc">Desabilita processos e serviços extras do Windows desnecessários para jogar e transmitir, prioriza o jogo + encoder da live (FFmpeg/OBS/Apollo), ativa timer 1ms e energia máxima. Restaura TODOS os processos automaticamente ao sair do LumeStation.</small>
+          <div class="setting-row gamemode-setting-box" style="flex-direction:column; align-items:stretch; gap:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+              <div style="min-width:0; flex:1;">
+                <strong>🚀 Modo Jogo + Transmissão (Equilibrado ou Extremo — 100% Reversível)</strong>
+                <small id="sys-gamemode-desc">Desabilita processos e serviços extras do Windows desnecessários para jogar e transmitir, prioriza o jogo + encoder da live (OBS/FFmpeg/Apollo), ativa timer 1ms e energia máxima. Restaura TODOS os processos automaticamente ao sair.</small>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex-shrink:0;">
+                <button id="btn-sys-gamemode" class="btn-primary compact">🚀 Ativar Modo Jogo</button>
+                <button id="btn-sys-gamemode-admin" class="btn-ghost compact" title="Opcional: eleva o LUME para pausar serviços do Windows e purgar Standby RAM (ISLC)">🛡️ Admin</button>
+              </div>
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; flex-shrink:0;">
-              <button id="btn-sys-gamemode" class="btn-primary compact">🚀 Ativar Modo Jogo</button>
-              <button id="btn-sys-gamemode-admin" class="btn-ghost compact" title="Opcional: eleva o LUME para também pausar serviços do Windows (SysMain, WSearch, DiagTrack)">🛡️ Admin</button>
+
+            <div class="gm-extreme-controls">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                <span style="font-size:0.8rem; font-weight:700; color:var(--text);">Nível de Agressividade:</span>
+                <div class="seg-group" id="gm-profile-picker">
+                  <button data-gm-prof="balanced" class="active">⚖ Equilibrado</button>
+                  <button data-gm-prof="extreme">🔥 Extremo (Agressivo)</button>
+                </div>
+              </div>
+              <div class="gm-checks-row">
+                <label class="gm-check"><input id="gm-opt-browsers" type="checkbox" checked /> 🌐 Fechar navegadores no Extremo (Chrome/Edge/Firefox)</label>
+                <label class="gm-check"><input id="gm-opt-ram" type="checkbox" checked /> 🧹 Purgar RAM + Standby ao ativar</label>
+                <label class="gm-check" title="Libera RAM/VRAM e zera notificações; relança explorer.exe automaticamente ao desativar, sair ou em Ctrl+Alt+Shift+D"><input id="gm-opt-explorer" type="checkbox" /> 🖥 Suspender Explorer no Extremo (restaura ao sair)</label>
+              </div>
+              <div class="inline-form" style="margin-top:2px;">
+                <input id="gm-custom-procs" class="search-input compact" type="text" placeholder="Processos extras p/ pausar (ex: wallpaper64, iCUE, lghub_agent)" style="flex:1; max-width:none;" />
+                <button id="btn-gm-save-cfg" class="btn-ghost compact">💾 Salvar Perfil</button>
+              </div>
             </div>
           </div>
 
@@ -1446,6 +1467,211 @@
               <button id="btn-sys-sgdb-save" class="btn-ghost">Salvar</button>
             </div>
           </div>
+        </div>
+
+        <!-- Full-Width Panel: Built-in Frame Generation (Official MFG SUPER MOTION Integration) -->
+        <div class="panel framegen-panel" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag" style="color:#c084fc; border-color:rgba(168,85,247,0.35); background:rgba(168,85,247,0.12);">⚡ GERADOR DE QUADROS EMBUTIDO · MFG SUPER MOTION (x2 / x3 / x4)</span>
+              <h3>Gerador de Quadros (MFG Super Motion)</h3>
+              <p class="cos-sub">Multiplique os FPS de qualquer jogo sem suporte nativo a DLSS/FSR Frame Gen usando o <strong>MFG Super Motion</strong> oficial (NODIX-TECH), controlado direto pelo atalho global <code>Ctrl+Shift+F</code>, pela Barra Superior ou automaticamente por jogo!</p>
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;">
+              <span id="fg-status-pill" class="tx-status-pill">○ Verificando...</span>
+              <div class="cos-head-actions">
+                <button id="btn-fg-install" class="btn-primary compact">⬇ Instalar MFG Super Motion (Oficial)</button>
+                <button id="btn-fg-toggle-live" class="btn-primary compact hidden">⚡ Ativar / Pausar Agora</button>
+                <button id="btn-fg-launch" class="btn-ghost compact hidden">▶ Abrir App</button>
+                <button id="btn-fg-stop" class="btn-ghost danger compact hidden">■ Encerrar</button>
+                <button id="btn-fg-pick-exe" class="btn-ghost compact" title="Se você já instalou o MFG Super Motion em outra pasta">📂 Localizar .exe</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="fg-install-progress" class="progress-banner hidden" style="margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px;">
+              <strong id="fg-inst-msg">Baixando MFG Super Motion oficial...</strong>
+              <span id="fg-inst-pct" class="acf-pct">0%</span>
+            </div>
+            <div class="disk-bar"><div id="fg-inst-fill" class="disk-bar-used" style="width:0%"></div></div>
+          </div>
+
+          <div class="bc-form-grid">
+            <div class="bc-field">
+              <label>Motor de Geração de Quadros</label>
+              <select id="fg-generator" class="mm-select">
+                <option value="3" selected>🧠 SMAI (IA — Universal NVIDIA / AMD / Intel · Recomendado)</option>
+                <option value="2">⚡ SMFG (MSM FG — Baixa Latência)</option>
+                <option value="0">🟢 DLSS MFG (NVIDIA RTX)</option>
+                <option value="1">🔵 XeSS MFG (Intel / Universal)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Multiplicador de FPS</label>
+              <select id="fg-multiplier" class="mm-select">
+                <option value="2" selected>x2 — Equilibrado (Recomendado · Menor latência)</option>
+                <option value="3">x3 — Ultra Fluido (Monitores 144Hz–180Hz)</option>
+                <option value="4">x4 — Máximo (Monitores 240Hz+)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>Upscaler Integrado</label>
+              <select id="fg-upscaler" class="mm-select">
+                <option value="0" selected>Desligado (Resolução Nativa)</option>
+                <option value="5">SMSR 1.0 (Super Resolution)</option>
+                <option value="6">AMD FSR 1.0</option>
+                <option value="4">Anime4K (Jogos Anime / Estilizados)</option>
+                <option value="1">Somente Nitidez (Sharpening)</option>
+              </select>
+            </div>
+            <div class="bc-field">
+              <label>API de Captura</label>
+              <select id="fg-capture-api" class="mm-select">
+                <option value="1" selected>🚀 WGC (Windows 10/11 — Recomendado)</option>
+                <option value="0">⚡ DXGI (Desktop Duplication)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="gm-checks-row" style="margin-top:10px; align-items:center; justify-content:space-between;">
+            <div class="gm-checks-row">
+              <label class="gm-check"><input id="fg-low-latency" type="checkbox" checked /> ⚡ Baixa Latência</label>
+              <label class="gm-check"><input id="fg-vrr" type="checkbox" checked /> 🖥 Suporte VRR / G-Sync / FreeSync</label>
+              <label class="gm-check"><input id="fg-start-min" type="checkbox" checked /> 🔽 Iniciar Minimizado</label>
+            </div>
+            <button id="btn-fg-save" class="btn-ghost compact">💾 Sincronizar com MFG</button>
+          </div>
+
+          <div style="margin-top:10px; padding:8px 11px; border-radius:9px; font-size:0.76rem; background:rgba(168,85,247,0.09); border:1px solid rgba(168,85,247,0.28); color:rgba(226,232,240,0.92);">
+            💡 <strong>Dica:</strong> Para melhor resultado, rode o jogo em <strong>Janela Sem Bordas (Borderless)</strong>. Você pode marcar <strong>⚡ Frame Gen Automático</strong> individualmente na ficha de qualquer jogo (botão <strong>X</strong>) para evitar uso em jogos competitivos com anti-cheat de kernel.
+          </div>
+        </div>
+
+        <!-- Full-Width Panel: Native System Optimizer (RAM Standby List ISLC + Safe Cache Cleaner) -->
+        <div class="panel optimizer-panel" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag">🧹 OTIMIZADOR INTERNO NATIVO · STANDBY RAM (ESTILO ISLC) &amp; CACHE SEGURO</span>
+              <h3>Limpeza de Memória RAM &amp; Cache do Sistema</h3>
+              <p class="cos-sub">Libere RAM presa em <em>Standby Cache</em> para eliminar engasgos em jogos e remova arquivos temporários sem nunca apagar seus logins ou saves.</p>
+            </div>
+            <div class="cos-head-actions">
+              <button id="btn-opt-clean-ram" class="btn-primary compact">🧹 Limpar RAM Agora</button>
+              <button id="btn-opt-refresh-ram" class="btn-ghost compact">↻ Atualizar</button>
+            </div>
+          </div>
+
+          <div class="opt-ram-card">
+            <div class="opt-ram-metrics">
+              <div class="tx-metric"><small>RAM EM USO</small><strong id="opt-ram-used">--</strong></div>
+              <div class="tx-metric"><small>DISPONÍVEL</small><strong id="opt-ram-avail">--</strong></div>
+              <div class="tx-metric"><small>CACHE / STANDBY</small><strong id="opt-ram-cache">--</strong></div>
+              <div class="tx-metric"><small>TOTAL / CARGA</small><strong id="opt-ram-total">--</strong></div>
+            </div>
+            <div class="disk-bar" style="height:10px; margin:10px 0;"><div id="opt-ram-bar" class="disk-bar-used" style="width:0%"></div></div>
+            <div class="opt-auto-islc">
+              <div>
+                <strong>⚡ Auto-Limpeza de RAM em Segundo Plano (Estilo ISLC)</strong>
+                <small id="opt-ram-admin-hint">Limpa automaticamente quando a memória livre cair abaixo do limite escolhido.</small>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="opt-auto-threshold" class="mm-select" style="width:auto; min-width:130px;">
+                  <option value="2">Abaixo de 2 GB</option>
+                  <option value="4" selected>Abaixo de 4 GB</option>
+                  <option value="6">Abaixo de 6 GB</option>
+                  <option value="8">Abaixo de 8 GB</option>
+                  <option value="12">Abaixo de 12 GB</option>
+                </select>
+                <button id="toggle-opt-auto-ram" class="toggle-btn">Desligado</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hk-section-head" style="margin-top:16px;">
+            <div>
+              <h4>🗑 Limpador Seguro de Cache &amp; Arquivos Temporários</h4>
+              <small id="opt-cache-summary">Clique em "Analisar Cache" para calcular quanto espaço pode ser liberado com segurança.</small>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button id="btn-opt-scan-cache" class="btn-ghost compact">🔍 Analisar Cache</button>
+              <button id="btn-opt-clean-cache" class="btn-primary compact">🗑 Limpar Selecionados</button>
+            </div>
+          </div>
+
+          <div id="opt-cache-list" class="opt-cache-list">
+            <div class="empty-state" style="padding:14px;">Clique em <strong>🔍 Analisar Cache</strong> acima para inspecionar temporários, dumps, miniaturas e cache HTTP do LumeStation.</div>
+          </div>
+        </div>
+
+        <!-- Full-Width Panel: Console OS Total Focus + Configurable Global Hotkeys & Top Quick Access Bar -->
+        <div class="panel console-os-panel" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag">🎮 MODO CONSOLE OS · FOCO TOTAL &amp; BARRA SUPERIOR SOBREPOSTA</span>
+              <h3>Console OS &amp; Atalhos Globais Configuráveis</h3>
+              <p class="cos-sub">Use o LumeStation como um sistema operacional de console e acione Live, Gravação, Modo Jogo, FPS, Limpeza de RAM e Gerador de Quadros de dentro de qualquer jogo sem dar Alt+Tab!</p>
+            </div>
+            <div class="cos-head-actions">
+              <button id="btn-cos-test-qam" class="btn-primary compact">🎛 Testar Barra Superior</button>
+              <button id="btn-cos-desktop" class="btn-ghost compact" title="Atalho de emergência: Ctrl + Alt + Shift + D">🖥 Ir para Windows</button>
+            </div>
+          </div>
+
+          <div class="cos-settings-grid">
+            <div class="setting-row">
+              <div>
+                <strong>🎮 Modo Console OS (Foco Total)</strong>
+                <small>Força Big Picture tela cheia acima da barra do Windows ao iniciar (emergência: <code>Ctrl+Alt+Shift+D</code>)</small>
+              </div>
+              <button id="toggle-cos-enabled" class="toggle-btn">Desligado</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>🚀 Iniciar com o Windows</strong>
+                <small>Abre o LumeStation automaticamente ao ligar o PC (em modo Console OS se ativado)</small>
+              </div>
+              <button id="toggle-cos-startup" class="toggle-btn">Desligado</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>⚡ Ativar Modo Jogo no Boot</strong>
+                <small>Liga o Modo Jogo automaticamente ao iniciar o LumeStation no Console OS</small>
+              </div>
+              <button id="toggle-cos-autogamemode" class="toggle-btn">Desligado</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>🏠 Voltar ao Console ao Fechar Jogo</strong>
+                <small>Traz o LumeStation automaticamente de volta ao foco assim que você encerra um jogo</small>
+              </div>
+              <button id="toggle-cos-returngame" class="toggle-btn on">Ligado</button>
+            </div>
+            <div class="setting-row" style="grid-column: 1 / -1;">
+              <div>
+                <strong>🎮 Botão no Controle para Barra Superior Rápida (Sobreposta no Jogo)</strong>
+                <small>1 toque no Guide abre a barra sobreposta no jogo (<code>LB+RB+Start</code> traz o LumeStation completo)</small>
+              </div>
+              <div class="seg-group" id="hk-gamepad-qam-picker">
+                <button data-gp-qam="guide_qam" class="active">🎮 1 Toque no Guide</button>
+                <button data-gp-qam="lb_rb_start">LB + RB + Start</button>
+                <button data-gp-qam="disabled">Desativado</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hk-section-head">
+            <div>
+              <h4>⌨ Atalhos Globais de Teclado (Funcionam Dentro dos Jogos)</h4>
+              <small>Clique no botão do atalho e pressione a nova combinação (ex: <code>Ctrl+Shift+R</code> ou <code>F1–F12</code>). Pressione <code>Esc</code> para cancelar.</small>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button id="toggle-hk-global" class="toggle-btn on">Atalhos Ligados</button>
+              <button id="btn-hk-reset" class="btn-ghost compact">↺ Restaurar Padrões</button>
+            </div>
+          </div>
+
+          <div id="hotkeys-list" class="hotkey-list"></div>
         </div>
       </div>
     </main>
@@ -1670,6 +1896,7 @@
             <span id="det-status-badge" class="badge-good">INSTALADO</span>
           </div>
           <button id="det-btn-play" class="btn-primary det-play-btn">▶ Jogar</button>
+          <button id="det-btn-framegen" class="btn-ghost compact" style="width:100%; margin-top:8px;" title="Ativa o Gerador de Quadros (MFG Super Motion) automaticamente ao iniciar este jogo">⚡ Frame Gen Automático: Desligado</button>
           <div class="det-icon-actions">
             <button id="det-btn-trophies" class="det-circle-btn" title="Ver Troféus">🏆</button>
             <button id="det-btn-covers" class="det-circle-btn" title="Capas SteamGridDB">🎨</button>
@@ -2109,7 +2336,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v3.0.4</span>
+    <span id="app-credit-ver" class="acb-ver">v3.1.0</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
