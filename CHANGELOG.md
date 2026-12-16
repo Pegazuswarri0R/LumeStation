@@ -5,6 +5,18 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.0.4] — 2026-12-16
+
+### Motor Estúdio OBS Embutido (Zero-Copy GPU) — 60 FPS Cravados sem Travadas
+- **🎬 OBS Studio Portable Absorvido Invisivelmente no LumeStation (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Integrado o motor **OBS Studio Portable oficial** (`Data\tools\obs\`, 100% isolado via `portable_mode.txt`, sem instalador nem popups) diretamente no **Modo Console Integrado** e na **Gravação Local**, controlado de forma transparente via **OBS WebSocket v5** (porta dedicada `4458`)!
+  - **100% Zero-Copy dentro da VRAM da GPU:** captura jogos DirectX/Vulkan em tela cheia (`game_capture` automático) e área de trabalho (`monitor_capture` WGC com vinculação dinâmica automática ao monitor principal), aplica conversão **Ultrawide 21:9 → 16:9 com bordas pretas** por shader na própria GPU (zero achatamento!) e codifica em **NVENC / AMF / QuickSync** sem copiar quadros pela RAM/CPU — eliminando definitivamente as travadas em `1080p60` e `1440p60`!
+  - **Instalação 1-Clique com Consentimento:** baixa o `.zip` portátil oficial do OBS no GitHub, extrai em `Data\tools\obs`, gera automaticamente perfil, cenas (`LumeStation Gameplay`), áudio **WASAPI Sistema + Microfone** sincronizado ao vivo com os sliders do LumeStation e encerra o processo automaticamente quando a live/gravação termina ou o app fecha.
+  - **💡 Aviso Inteligente na Interface:** dica clara nas abas de **Live** e **Gravação** orientando o usuário a escolher o **Motor Estúdio OBS Embutido (Zero-Copy GPU)** caso a transmissão ou gravação apresente engasgos, com botão rápido **`⚡ Usar Motor OBS`** quando outro motor estiver ativo.
+  - **Motores Alternativos Preservados:** mantém `WGC Nativo` (`Services/WgcScreenCapture.cs`), `DXGI (ddagrab)` e `GDI` disponíveis no seletor de Motor de Captura.
+
+---
+
 ## [v3.0.3] — 2026-12-14
 
 ### Novidades

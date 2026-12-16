@@ -3,7 +3,7 @@
 ; Supports silent auto-update with automatic restart (/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.3"
+  #define MyAppVersion "3.0.4"
 #endif
 
 [Setup]
@@ -40,9 +40,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos adicionais:"; Flags: checkedonce
 Name: "startupicon"; Description: "Iniciar LumeStation automaticamente com o Windows"; GroupDescription: "Inicialização:"; Flags: unchecked
 
+#ifndef SourceDir
+  #define SourceDir "..\LumeStation PORTABLE"
+#endif
+
 [Files]
-; Copies the entire self-contained win-x64 publish output EXCEPT Data\ and portable.flag
-Source: "..\LumeStation PORTABLE\*"; DestDir: "{app}"; Excludes: "Data\*,Data,portable.flag"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Copies the entire self-contained win-x64 publish output EXCEPT Data\, archives and portable.flag
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "Data\*,Data,Data.*,*.rar,*.zip,portable.flag"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 

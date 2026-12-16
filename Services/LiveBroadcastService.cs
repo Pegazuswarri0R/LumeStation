@@ -24,7 +24,7 @@ public sealed class BroadcastConfigDto
     public int Fps { get; set; } = 60; // 30 | 60 default (supports 24..120)
     public int BitrateKbps { get; set; } = 6000;
     public string Encoder { get; set; } = "auto"; // auto | nvenc | amf | qsv | x264
-    public string CaptureEngine { get; set; } = "gdi"; // gdi (nunca congela em tela cheia) | dxgi (60fps GPU para jogos em Janela Sem Bordas)
+    public string CaptureEngine { get; set; } = "obs"; // obs (Zero-Copy GPU invisível — 60 FPS lisos!) | wgc | dxgi | gdi
     public bool VerticalMode { get; set; } = false; // legacy compat -> synced with AspectRatio == "9:16"
     public bool UltrawideTo16x9Letterbox { get; set; } = false; // Converts 21:9 ultrawide into 16:9 YouTube/Twitch standard with black letterbox bars (no squashing)
 
@@ -46,7 +46,7 @@ public sealed class BroadcastConfigDto
     public string RecAspectRatio { get; set; } = "auto"; // auto | 21:9 | 16:9 | 9:16
     public int RecFps { get; set; } = 60;
     public string RecEncoder { get; set; } = "auto";
-    public string RecCaptureEngine { get; set; } = "gdi"; // gdi | dxgi
+    public string RecCaptureEngine { get; set; } = "obs"; // obs | wgc | dxgi | gdi
     public string RecAudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
     public string RecAudioDevice { get; set; } = "";
     public int RecSystemAudioVolume { get; set; } = 100;
@@ -169,12 +169,14 @@ public sealed class LiveBroadcastService : IDisposable
     // Mode 1: Integrated Console FFmpeg Engine (Live)
     private Process? _ffmpegProc;
     private WasapiLoopbackCapture? _liveLoopback;
+    private WgcScreenCapture? _liveWgc;
     private DateTimeOffset _streamStartedAt;
     private readonly object _procLock = new();
 
     // Local Maximum-Quality Recording Engine (FFmpeg)
     private Process? _recProc;
     private WasapiLoopbackCapture? _recLoopback;
+    private WgcScreenCapture? _recWgc;
     private DateTimeOffset _recStartedAt;
     private string? _recCurrentFile;
     private readonly object _recLock = new();
@@ -183,9 +185,14 @@ public sealed class LiveBroadcastService : IDisposable
     private Process? _hbProc;
     private readonly object _hbLock = new();
 
-    // Mode 2: Native OBS WebSocket v5 Client
+    // Mode 2 & Embedded Zero-Copy Studio Engine: Native OBS WebSocket v5 Client
     private ClientWebSocket? _obsWs;
     private CancellationTokenSource? _obsCts;
+    private CancellationTokenSource? _obsPollCts;
+    private Process? _managedObsProc;
+    private bool _liveUsingObs;
+    private bool _recUsingObs;
+    private string? _lastObsVideoSig;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _obsPending = new();
     private ObsStateDto _obsState = new();
 
@@ -252,8 +259,8 @@ public sealed class LiveBroadcastService : IDisposable
                         loaded.RecAspectRatio = GetDefaultMonitorAspect();
                     if (loaded.RecFps <= 0) loaded.RecFps = 60;
                     if (string.IsNullOrWhiteSpace(loaded.RecEncoder)) loaded.RecEncoder = "auto";
-                    if (string.IsNullOrWhiteSpace(loaded.CaptureEngine)) loaded.CaptureEngine = "gdi";
-                    if (string.IsNullOrWhiteSpace(loaded.RecCaptureEngine)) loaded.RecCaptureEngine = "gdi";
+                    if (string.IsNullOrWhiteSpace(loaded.CaptureEngine) || loaded.CaptureEngine == "wgc") loaded.CaptureEngine = "obs";
+                    if (string.IsNullOrWhiteSpace(loaded.RecCaptureEngine) || loaded.RecCaptureEngine == "wgc") loaded.RecCaptureEngine = "obs";
                     loaded.PlatformStreamKeys ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.PlatformServerUrls ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.ConnectedPlatforms ??= new List<string>();
@@ -327,8 +334,8 @@ public sealed class LiveBroadcastService : IDisposable
             _config.PlatformServerUrls[plat] = _config.CustomServerUrl.Trim();
 
         _config.ConnectedPlatforms = mergedConn.ToList();
-        if (string.IsNullOrWhiteSpace(_config.CaptureEngine)) _config.CaptureEngine = "gdi";
-        if (string.IsNullOrWhiteSpace(_config.RecCaptureEngine)) _config.RecCaptureEngine = "gdi";
+        if (string.IsNullOrWhiteSpace(_config.CaptureEngine)) _config.CaptureEngine = "obs";
+        if (string.IsNullOrWhiteSpace(_config.RecCaptureEngine)) _config.RecCaptureEngine = "obs";
 
         if (string.IsNullOrWhiteSpace(_config.RecordingDir))
             _config.RecordingDir = GetDefaultVideosDir();
@@ -347,6 +354,15 @@ public sealed class LiveBroadcastService : IDisposable
             File.WriteAllText(_store.BroadcastConfigPath, JsonSerializer.Serialize(_config, JsonOpts));
         }
         catch { }
+
+        if (_liveUsingObs || _recUsingObs)
+        {
+            bool recOnly = _recUsingObs && !_liveUsingObs;
+            _ = ApplyObsAudioMixerAsync(
+                recOnly ? _config.RecAudioMode : _config.AudioMode,
+                recOnly ? _config.RecSystemAudioVolume : _config.SystemAudioVolume,
+                recOnly ? _config.RecMicVolume : _config.MicVolume);
+        }
         return _config;
     }
 
@@ -879,16 +895,20 @@ public sealed class LiveBroadcastService : IDisposable
     {
         if (overrideConfig != null) SaveConfig(overrideConfig);
 
-        var ffmpeg = FindFfmpegPath();
-        if (ffmpeg == null)
-            return (false, "Motor FFmpeg não instalado. Autorize a instalação para transmitir pelo Modo Console.");
-
         if (string.IsNullOrWhiteSpace(_config.StreamKey) && !_config.Platform.Equals("custom", StringComparison.OrdinalIgnoreCase))
-            return (false, "Cole a Chave de Transmissão (Stream Key) da sua plataforma antes de iniciar a live.");
+            return (false, "Cole ou capture a Chave de Transmissão (Stream Key) da sua plataforma antes de iniciar a live.");
 
         var rtmpUrl = BuildRtmpDestination(_config);
         if (string.IsNullOrWhiteSpace(rtmpUrl))
             return (false, "Servidor RTMP inválido. Verifique a URL do servidor e a chave.");
+
+        var capMode = (_config.CaptureEngine ?? "obs").Trim().ToLowerInvariant();
+        if (capMode == "obs")
+            return await StartObsManagedStreamAsync();
+
+        var ffmpeg = FindFfmpegPath();
+        if (ffmpeg == null)
+            return (false, "Motor FFmpeg não instalado. Autorize a instalação ou selecione o Motor Estúdio OBS Zero-Copy.");
 
         await StopConsoleStreamAsync();
 
@@ -903,24 +923,47 @@ public sealed class LiveBroadcastService : IDisposable
 
         var (vf, w, h) = BuildVideoFilterForAspect(
             _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
-        bool wantDxgi = string.Equals(_config.CaptureEngine, "dxgi", StringComparison.OrdinalIgnoreCase);
+        if (capMode is not ("wgc" or "dxgi" or "gdi")) capMode = "wgc";
         return await StartConsoleStreamInternalAsync(
-            ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h,
-            useDxgiCapture: wantDxgi, allowSoftwareFallback: encChoice != "x264");
+            ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, aspect == "9:16",
+            captureMode: capMode, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message)> StartConsoleStreamInternalAsync(
         string ffmpeg, string rtmpUrl, string encChoice, string quality, int fps, int kbps, int gop,
-        string vf, int w, int h, bool useDxgiCapture, bool allowSoftwareFallback)
+        string vf, int w, int h, bool cropVertical, string captureMode, bool allowSoftwareFallback)
     {
         string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
-        string effectiveVf = useDxgiCapture ? $"hwdownload,format=bgra,{vf}" : vf;
+        WgcScreenCapture? wgc = null;
+        string actualMode = captureMode;
+
+        if (actualMode == "wgc")
+        {
+            wgc = new WgcScreenCapture(w, h, fps, cropToFill: cropVertical);
+            if (!wgc.Start())
+            {
+                wgc.Dispose();
+                wgc = null;
+                actualMode = "gdi";
+            }
+        }
+
+        string effectiveVf = actualMode switch
+        {
+            "wgc" => "setsar=1",
+            "dxgi" => $"hwdownload,format=bgra,{vf}",
+            _ => vf
+        };
+
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
             _config.AudioMode, _config.AudioDevice, _config.SystemAudioVolume, _config.MicVolume, effectiveVf);
 
-        string captureInput = useDxgiCapture
-            ? $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\""
-            : $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop";
+        string captureInput = actualMode switch
+        {
+            "wgc" => $"-f rawvideo -pix_fmt nv12 -s {w}x{h} -r {fps} -i \"{wgc!.PipePath}\"",
+            "dxgi" => $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\"",
+            _ => $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop"
+        };
 
         string args =
             $"-hide_banner -loglevel warning -stats " +
@@ -938,6 +981,7 @@ public sealed class LiveBroadcastService : IDisposable
             if (proc == null)
             {
                 loopback?.Dispose();
+                wgc?.Dispose();
                 return (false, "Falha ao iniciar o processo FFmpeg.");
             }
 
@@ -945,10 +989,11 @@ public sealed class LiveBroadcastService : IDisposable
             {
                 _ffmpegProc = proc;
                 _liveLoopback = loopback;
+                _liveWgc = wgc;
                 _streamStartedAt = DateTimeOffset.UtcNow;
             }
 
-            string capTag = useDxgiCapture ? "DXGI GPU" : "GDI";
+            string capTag = actualMode switch { "wgc" => "WGC GPU 60fps", "dxgi" => "DXGI GPU", _ => "GDI" };
             _stats.IsLive = true;
             _stats.Mode = "console";
             _stats.Platform = _config.Platform;
@@ -964,18 +1009,19 @@ public sealed class LiveBroadcastService : IDisposable
             {
                 await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
+                wgc?.Dispose();
                 var err = _stats.LastError;
-                if (useDxgiCapture && IsDdaGrabError(err))
+                if (actualMode == "dxgi" && IsDdaGrabError(err))
                 {
                     return await StartConsoleStreamInternalAsync(
-                        ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h,
-                        useDxgiCapture: false, allowSoftwareFallback: allowSoftwareFallback);
+                        ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, cropVertical,
+                        captureMode: "gdi", allowSoftwareFallback: allowSoftwareFallback);
                 }
                 if (allowSoftwareFallback && IsHardwareEncoderError(err))
                 {
                     return await StartConsoleStreamInternalAsync(
-                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h,
-                        useDxgiCapture: useDxgiCapture, allowSoftwareFallback: false);
+                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h, cropVertical,
+                        captureMode: actualMode, allowSoftwareFallback: false);
                 }
                 return (false, err ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
             }
@@ -985,23 +1031,30 @@ public sealed class LiveBroadcastService : IDisposable
         catch (Exception ex)
         {
             loopback?.Dispose();
+            wgc?.Dispose();
             return (false, $"Erro ao iniciar live: {ex.Message}");
         }
     }
 
     public async Task<(bool Ok, string Message)> StopConsoleStreamAsync()
     {
+        if (_liveUsingObs)
+            return await StopObsManagedStreamAsync();
+
         Process? proc;
         WasapiLoopbackCapture? lb;
+        WgcScreenCapture? wgc;
         lock (_procLock)
         {
             proc = _ffmpegProc;
             _ffmpegProc = null;
             lb = _liveLoopback;
             _liveLoopback = null;
+            wgc = _liveWgc;
+            _liveWgc = null;
         }
 
-        await StopFfmpegGracefullyAsync(proc, lb);
+        await StopFfmpegGracefullyAsync(proc, lb, wgc);
 
         _stats.IsLive = false;
         _stats.ElapsedSeconds = 0;
@@ -1016,9 +1069,13 @@ public sealed class LiveBroadcastService : IDisposable
     {
         if (overrideConfig != null) SaveConfig(overrideConfig);
 
+        var capMode = (_config.RecCaptureEngine ?? "obs").Trim().ToLowerInvariant();
+        if (capMode == "obs")
+            return await StartObsManagedRecordingAsync();
+
         var ffmpeg = FindFfmpegPath();
         if (ffmpeg == null)
-            return (false, "Motor FFmpeg não instalado. Autorize a instalação do FFmpeg para gravar em qualidade máxima.", null);
+            return (false, "Motor FFmpeg não instalado. Autorize a instalação ou selecione o Motor Estúdio OBS Zero-Copy.", null);
 
         await StopLocalRecordingAsync();
 
@@ -1035,25 +1092,48 @@ public sealed class LiveBroadcastService : IDisposable
             : _config.RecAspectRatio;
 
         var (vf, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
-        bool wantDxgiRec = string.Equals(_config.RecCaptureEngine, "dxgi", StringComparison.OrdinalIgnoreCase);
+        if (capMode is not ("wgc" or "dxgi" or "gdi")) capMode = "wgc";
         return await StartLocalRecordingInternalAsync(
-            ffmpeg, outFile, encChoice, fps, gop, vf, w, h,
-            useDxgiCapture: wantDxgiRec, allowSoftwareFallback: encChoice != "x264");
+            ffmpeg, outFile, encChoice, fps, gop, vf, w, h, recAspect == "9:16",
+            captureMode: capMode, allowSoftwareFallback: encChoice != "x264");
     }
 
     private async Task<(bool Ok, string Message, string? FilePath)> StartLocalRecordingInternalAsync(
         string ffmpeg, string outFile, string encChoice, int fps, int gop,
-        string vf, int w, int h, bool useDxgiCapture, bool allowSoftwareFallback)
+        string vf, int w, int h, bool cropVertical, string captureMode, bool allowSoftwareFallback)
     {
         // Maximum quality GPU CQP / CRF capture (near-lossless visual fidelity for later HandBrake compression!)
         string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
-        string effectiveVf = useDxgiCapture ? $"hwdownload,format=bgra,{vf}" : vf;
+        WgcScreenCapture? wgc = null;
+        string actualMode = captureMode;
+
+        if (actualMode == "wgc")
+        {
+            wgc = new WgcScreenCapture(w, h, fps, cropToFill: cropVertical);
+            if (!wgc.Start())
+            {
+                wgc.Dispose();
+                wgc = null;
+                actualMode = "gdi";
+            }
+        }
+
+        string effectiveVf = actualMode switch
+        {
+            "wgc" => "setsar=1",
+            "dxgi" => $"hwdownload,format=bgra,{vf}",
+            _ => vf
+        };
+
         var (audioInputs, filterAndMap, loopback) = BuildAudioPipeline(
             _config.RecAudioMode, _config.RecAudioDevice, _config.RecSystemAudioVolume, _config.RecMicVolume, effectiveVf);
 
-        string captureInput = useDxgiCapture
-            ? $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\""
-            : $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop";
+        string captureInput = actualMode switch
+        {
+            "wgc" => $"-f rawvideo -pix_fmt nv12 -s {w}x{h} -r {fps} -i \"{wgc!.PipePath}\"",
+            "dxgi" => $"-init_hw_device d3d11va=d3d -filter_hw_device d3d -f lavfi -i \"ddagrab=framerate={fps}:draw_mouse=1:output_fmt=bgra:dup_frames=1\"",
+            _ => $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop"
+        };
 
         string args =
             $"-y -hide_banner -loglevel warning -stats " +
@@ -1072,6 +1152,7 @@ public sealed class LiveBroadcastService : IDisposable
             if (proc == null)
             {
                 loopback?.Dispose();
+                wgc?.Dispose();
                 return (false, "Falha ao iniciar o gravador FFmpeg.", null);
             }
 
@@ -1079,11 +1160,12 @@ public sealed class LiveBroadcastService : IDisposable
             {
                 _recProc = proc;
                 _recLoopback = loopback;
+                _recWgc = wgc;
                 _recStartedAt = DateTimeOffset.UtcNow;
                 _recCurrentFile = outFile;
             }
 
-            string capTag = useDxgiCapture ? "DXGI GPU" : "GDI";
+            string capTag = actualMode switch { "wgc" => "WGC GPU 60fps", "dxgi" => "DXGI GPU", _ => "GDI" };
             _stats.IsRecording = true;
             _stats.RecordingFilePath = outFile;
             _stats.RecordingElapsedSeconds = 0;
@@ -1100,18 +1182,19 @@ public sealed class LiveBroadcastService : IDisposable
             {
                 await Task.WhenAny(monitorTask, Task.Delay(700));
                 loopback?.Dispose();
+                wgc?.Dispose();
                 var err = _stats.LastError;
-                if (useDxgiCapture && IsDdaGrabError(err))
+                if (actualMode == "dxgi" && IsDdaGrabError(err))
                 {
                     return await StartLocalRecordingInternalAsync(
-                        ffmpeg, outFile, encChoice, fps, gop, vf, w, h,
-                        useDxgiCapture: false, allowSoftwareFallback: allowSoftwareFallback);
+                        ffmpeg, outFile, encChoice, fps, gop, vf, w, h, cropVertical,
+                        captureMode: "gdi", allowSoftwareFallback: allowSoftwareFallback);
                 }
                 if (allowSoftwareFallback && IsHardwareEncoderError(err))
                 {
                     return await StartLocalRecordingInternalAsync(
-                        ffmpeg, outFile, "x264", fps, gop, vf, w, h,
-                        useDxgiCapture: useDxgiCapture, allowSoftwareFallback: false);
+                        ffmpeg, outFile, "x264", fps, gop, vf, w, h, cropVertical,
+                        captureMode: actualMode, allowSoftwareFallback: false);
                 }
                 return (false, err ?? "A gravação foi encerrada inesperadamente. Verifique a pasta e o encoder.", null);
             }
@@ -1121,14 +1204,19 @@ public sealed class LiveBroadcastService : IDisposable
         catch (Exception ex)
         {
             loopback?.Dispose();
+            wgc?.Dispose();
             return (false, $"Erro ao gravar: {ex.Message}", null);
         }
     }
 
     public async Task<(bool Ok, string Message, string? SavedFile)> StopLocalRecordingAsync()
     {
+        if (_recUsingObs)
+            return await StopObsManagedRecordingAsync();
+
         Process? proc;
         WasapiLoopbackCapture? lb;
+        WgcScreenCapture? wgc;
         string? saved;
         lock (_recLock)
         {
@@ -1136,11 +1224,13 @@ public sealed class LiveBroadcastService : IDisposable
             _recProc = null;
             lb = _recLoopback;
             _recLoopback = null;
+            wgc = _recWgc;
+            _recWgc = null;
             saved = _recCurrentFile;
             _recCurrentFile = null;
         }
 
-        await StopFfmpegGracefullyAsync(proc, lb);
+        await StopFfmpegGracefullyAsync(proc, lb, wgc);
 
         _stats.IsRecording = false;
         _stats.RecordingElapsedSeconds = 0;
@@ -1467,7 +1557,7 @@ public sealed class LiveBroadcastService : IDisposable
         return proc;
     }
 
-    private static async Task StopFfmpegGracefullyAsync(Process? proc, WasapiLoopbackCapture? lb)
+    private static async Task StopFfmpegGracefullyAsync(Process? proc, WasapiLoopbackCapture? lb, WgcScreenCapture? wgc = null)
     {
         if (proc != null)
         {
@@ -1477,6 +1567,7 @@ public sealed class LiveBroadcastService : IDisposable
                 {
                     try { await proc.StandardInput.WriteAsync("q"); await proc.StandardInput.FlushAsync(); } catch { }
                     try { lb?.Dispose(); } catch { }
+                    try { wgc?.Dispose(); } catch { }
                     if (!proc.WaitForExit(3500))
                         proc.Kill(true);
                 }
@@ -1485,6 +1576,7 @@ public sealed class LiveBroadcastService : IDisposable
             finally { proc.Dispose(); }
         }
         try { lb?.Dispose(); } catch { }
+        try { wgc?.Dispose(); } catch { }
     }
 
     private async Task MonitorFfmpegProcessAsync(Process proc, bool isRecording)
@@ -1534,12 +1626,14 @@ public sealed class LiveBroadcastService : IDisposable
         {
             bool wasCur;
             WasapiLoopbackCapture? lb = null;
+            WgcScreenCapture? wgc = null;
             lock (_recLock)
             {
                 wasCur = _recProc == proc;
-                if (wasCur) { _recProc = null; lb = _recLoopback; _recLoopback = null; }
+                if (wasCur) { _recProc = null; lb = _recLoopback; _recLoopback = null; wgc = _recWgc; _recWgc = null; }
             }
             lb?.Dispose();
+            wgc?.Dispose();
             if (wasCur)
             {
                 _stats.IsRecording = false;
@@ -1553,12 +1647,14 @@ public sealed class LiveBroadcastService : IDisposable
         {
             bool wasCur;
             WasapiLoopbackCapture? lb = null;
+            WgcScreenCapture? wgc = null;
             lock (_procLock)
             {
                 wasCur = _ffmpegProc == proc;
-                if (wasCur) { _ffmpegProc = null; lb = _liveLoopback; _liveLoopback = null; }
+                if (wasCur) { _ffmpegProc = null; lb = _liveLoopback; _liveLoopback = null; wgc = _liveWgc; _liveWgc = null; }
             }
             lb?.Dispose();
+            wgc?.Dispose();
             if (wasCur)
             {
                 _stats.IsLive = false;
@@ -1686,10 +1782,20 @@ public sealed class LiveBroadcastService : IDisposable
         };
     }
 
-    // ═══════════════════════ MODE 2: STUDIO MODE (OBS STUDIO + WEBSOCKET v5) ═══════════════════════
+    // ═══════════════════════ MODE 2 & EMBEDDED ZERO-COPY ENGINE (OBS STUDIO PORTABLE + WEBSOCKET v5) ═══════════════════════
+
+    private const int EmbeddedObsWsPort = 4458;
+
+    public string EmbeddedObsDir => Path.Combine(_store.ToolsDir, "obs");
+
+    public bool IsEmbeddedObsInstalled() =>
+        File.Exists(Path.Combine(EmbeddedObsDir, "bin", "64bit", "obs64.exe"));
 
     public string? FindObsPath()
     {
+        var embedded = Path.Combine(EmbeddedObsDir, "bin", "64bit", "obs64.exe");
+        if (File.Exists(embedded)) return embedded;
+
         string[] candidates =
         {
             @"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
@@ -1699,65 +1805,91 @@ public sealed class LiveBroadcastService : IDisposable
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    private string GetObsConfigRoot(string? obsExePath = null)
+    {
+        var exe = obsExePath ?? FindObsPath();
+        if (!string.IsNullOrWhiteSpace(exe) &&
+            exe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase))
+        {
+            return Path.Combine(EmbeddedObsDir, "config", "obs-studio");
+        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio");
+    }
+
+    private int GetEffectiveObsWsPort(string? obsExePath = null)
+    {
+        var exe = obsExePath ?? FindObsPath();
+        if (!string.IsNullOrWhiteSpace(exe) &&
+            exe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase))
+            return EmbeddedObsWsPort;
+        return _config.ObsPort > 0 ? _config.ObsPort : 4455;
+    }
+
     public async Task<(bool Ok, string Message)> InstallObsAsync(CancellationToken ct = default)
     {
         try
         {
-            OnInstallProgress?.Invoke("obs", 8, "Consultando versão oficial mais recente do OBS Studio no GitHub...");
+            if (IsEmbeddedObsInstalled())
+            {
+                var cfg = await AutoConfigureObsAsync(ct);
+                return (true, $"Motor OBS Embutido já instalado! {cfg.Message}");
+            }
+
+            OnInstallProgress?.Invoke("obs", 5, "Consultando versão oficial mais recente do OBS Studio Portable no GitHub...");
             using var resp = await Http.GetAsync("https://api.github.com/repos/obsproject/obs-studio/releases/latest", ct);
             resp.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
 
             string url = "";
-            string fileName = "OBS-Studio-Windows-Installer.exe";
+            string fileName = "OBS-Studio-Windows-x64.zip";
             if (doc.RootElement.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
                 foreach (var a in assets.EnumerateArray())
                 {
                     var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
                     var dl = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
-                    if (name.Contains("Windows-x64-Installer", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    if (name.Contains("Windows-x64", StringComparison.OrdinalIgnoreCase) &&
+                        name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                        !name.Contains("pdb", StringComparison.OrdinalIgnoreCase))
                     {
                         url = dl;
                         fileName = name;
                         break;
                     }
-                    if (string.IsNullOrEmpty(url) && name.EndsWith("Installer.exe", StringComparison.OrdinalIgnoreCase) && !name.Contains("arm64", StringComparison.OrdinalIgnoreCase))
-                    {
-                        url = dl;
-                        fileName = name;
-                    }
                 }
             }
 
             if (string.IsNullOrWhiteSpace(url))
-                return (false, "Não foi possível localizar o instalador oficial do OBS Studio.");
+                return (false, "Não foi possível localizar o pacote OBS Studio Portable oficial (.zip) no GitHub.");
 
-            var localPath = Path.Combine(Path.GetTempPath(), "LumeStation-Installers", fileName);
-            Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+            var localZip = Path.Combine(Path.GetTempPath(), "LumeStation-Installers", fileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(localZip)!);
 
-            await DownloadWithProgressAsync(url, localPath, (pct, mbDone, mbTotal) =>
+            await DownloadWithProgressAsync(url, localZip, (pct, mbDone, mbTotal) =>
             {
-                int mapped = 12 + (int)Math.Round(pct * 0.72);
+                int mapped = 8 + (int)Math.Round(pct * 0.72);
                 var sz = mbTotal > 0 ? $"{mbDone:0.0} / {mbTotal:0.0} MB" : $"{mbDone:0.0} MB";
-                OnInstallProgress?.Invoke("obs", mapped, $"Baixando OBS Studio oficial... {sz}");
+                OnInstallProgress?.Invoke("obs", mapped, $"Baixando Motor OBS Zero-Copy oficial... {sz}");
             }, ct);
 
-            OnInstallProgress?.Invoke("obs", 88, "Executando instalador oficial do OBS Studio...");
-            using var proc = Process.Start(new ProcessStartInfo { FileName = localPath, UseShellExecute = true });
-            if (proc != null) await proc.WaitForExitAsync(ct);
-
-            OnInstallProgress?.Invoke("obs", 100, "OBS Studio finalizado!");
-            if (FindObsPath() != null)
+            OnInstallProgress?.Invoke("obs", 84, "Extraindo Motor OBS Portable para Data\\tools\\obs...");
+            await Task.Run(() =>
             {
-                var cfg = await AutoConfigureObsAsync(ct);
-                return (true, $"OBS Studio instalado! {cfg.Message}");
-            }
-            return (true, "Instalador do OBS Studio concluído.");
+                Directory.CreateDirectory(EmbeddedObsDir);
+                ZipFile.ExtractToDirectory(localZip, EmbeddedObsDir, overwriteFiles: true);
+                File.WriteAllText(Path.Combine(EmbeddedObsDir, "portable_mode.txt"), "LumeStation Embedded Zero-Copy OBS Mode");
+            }, ct);
+
+            try { File.Delete(localZip); } catch { }
+
+            OnInstallProgress?.Invoke("obs", 95, "Configurando cenas Zero-Copy GPU, Ultrawide 16:9 e WebSocket...");
+            var cfgRes = await AutoConfigureObsAsync(ct);
+            OnInstallProgress?.Invoke("obs", 100, "Motor OBS Zero-Copy pronto!");
+            return (true, $"Motor Estúdio OBS Zero-Copy instalado em Data\\tools\\obs! {cfgRes.Message}");
         }
         catch (Exception ex)
         {
-            return (false, $"Erro ao instalar OBS Studio: {ex.Message}");
+            return (false, $"Erro ao instalar OBS Studio Portable: {ex.Message}");
         }
     }
 
@@ -1765,88 +1897,639 @@ public sealed class LiveBroadcastService : IDisposable
     {
         try
         {
-            var diag = await _remote.RunDiagnosticsAsync(ct);
-            var obsRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio");
-            var profileDir = Path.Combine(obsRoot, "basic", "profiles", "LumeStation");
-            var wsDir = Path.Combine(obsRoot, "plugin_config", "obs-websocket");
-            Directory.CreateDirectory(profileDir);
-            Directory.CreateDirectory(wsDir);
-
+            var diag = _remote.BuildQuickDiag();
             var (_, outW, outH) = BuildVideoFilterForAspect(
                 _config.Resolution,
                 _config.VerticalMode ? "9:16" : _config.AspectRatio,
                 isHighQualityRecord: false,
                 ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
-            string obsEnc = diag.GpuVendor switch
-            {
-                "nvidia" => "nvenc",
-                "amd" => "amd",
-                "intel" => "qsv",
-                _ => "x264"
-            };
-            var recDir = GetEffectiveRecordingDir();
-            Directory.CreateDirectory(recDir);
+            await WriteObsFullConfigAsync(
+                outW, outH, Math.Clamp(_config.Fps, 24, 120),
+                Math.Clamp(_config.BitrateKbps, 1500, 20000),
+                _config.Encoder, _config.RecordingQuality, _config.VerticalMode, diag, ct);
 
-            var basicIni = $"""
-                [General]
-                Name=LumeStation
-
-                [Output]
-                Mode=Simple
-
-                [SimpleOutput]
-                VBitrate={_config.BitrateKbps}
-                ABitrate=160
-                StreamEncoder={obsEnc}
-                Preset=p4
-                FilePath={recDir.Replace('\\', '/')}
-                RecFormat2=mp4
-                RecQuality=HQ
-
-                [Video]
-                BaseCX={diag.ScreenWidth}
-                BaseCY={diag.ScreenHeight}
-                OutputCX={outW}
-                OutputCY={outH}
-                FPSCommon={_config.Fps}
-                """;
-            await File.WriteAllTextAsync(Path.Combine(profileDir, "basic.ini"), basicIni, Encoding.UTF8, ct);
-
-            var server = GetPlatformBaseServer(_config.Platform, _config.CustomServerUrl);
-            var serviceObj = new
-            {
-                type = "rtmp_custom",
-                settings = new
-                {
-                    server = server.TrimEnd('/'),
-                    key = _config.StreamKey ?? ""
-                }
-            };
-            await File.WriteAllTextAsync(
-                Path.Combine(profileDir, "service.json"),
-                JsonSerializer.Serialize(serviceObj, JsonOpts),
-                Encoding.UTF8,
-                ct);
-
-            var wsCfgPath = Path.Combine(wsDir, "config.json");
-            if (!File.Exists(wsCfgPath))
-            {
-                var wsCfg = new
-                {
-                    server_enabled = true,
-                    server_port = _config.ObsPort > 0 ? _config.ObsPort : 4455,
-                    auth_required = !string.IsNullOrWhiteSpace(_config.ObsPassword),
-                    server_password = _config.ObsPassword ?? "",
-                    alerts_enabled = false
-                };
-                await File.WriteAllTextAsync(wsCfgPath, JsonSerializer.Serialize(wsCfg, JsonOpts), Encoding.UTF8, ct);
-            }
-
-            return (true, $"Perfil 'LumeStation' criado no OBS ({diag.EncoderLabel}, {outW}x{outH}@{_config.Fps}fps, {_config.BitrateKbps} kbps) e OBS WebSocket ativado!");
+            return (true, $"OBS configurado ({diag.EncoderLabel}, {outW}x{outH}@{_config.Fps}fps, {_config.BitrateKbps} kbps, Cenas Zero-Copy + WebSocket prontos)!");
         }
         catch (Exception ex)
         {
             return (false, $"Erro ao configurar perfil do OBS: {ex.Message}");
+        }
+    }
+
+    private async Task WriteObsFullConfigAsync(
+        int outW, int outH, int fps, int kbps, string? encPref, string? recQuality,
+        bool cropVertical, RemoteNetworkDiagDto diag, CancellationToken ct)
+    {
+        var obsExe = FindObsPath();
+        bool isEmbedded = !string.IsNullOrWhiteSpace(obsExe) && obsExe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase);
+        var obsRoot = GetObsConfigRoot(obsExe);
+        var profileDir = Path.Combine(obsRoot, "basic", "profiles", "LumeStation");
+        var scenesDir = Path.Combine(obsRoot, "basic", "scenes");
+        var wsDir = Path.Combine(obsRoot, "plugin_config", "obs-websocket");
+        Directory.CreateDirectory(profileDir);
+        Directory.CreateDirectory(scenesDir);
+        Directory.CreateDirectory(wsDir);
+
+        var recDir = GetEffectiveRecordingDir();
+        Directory.CreateDirectory(recDir);
+
+        // 1. Suppress all first-run wizards, popups & update checks (and disable preview while minimized to save GPU!)
+        if (isEmbedded || !File.Exists(Path.Combine(obsRoot, "user.ini")))
+        {
+            var userIni = """
+                [General]
+                FirstRun=true
+                EnableAutoUpdates=false
+                ConfirmOnExit=false
+                Pre23Defaults=false
+                SysTrayEnabled=true
+                SysTrayWhenStarted=true
+                SysTrayMinimizeToTray=true
+
+                [BasicWindow]
+                PreviewEnabled=false
+                """;
+            await File.WriteAllTextAsync(Path.Combine(obsRoot, "user.ini"), userIni, Encoding.UTF8, ct);
+            await File.WriteAllTextAsync(Path.Combine(obsRoot, "global.ini"), userIni, Encoding.UTF8, ct);
+        }
+
+        // 2. Hardware Zero-Copy Encoder selection (NVIDIA NVENC / AMD AMF / Intel QSV / x264)
+        var resolvedEnc = ResolveEncoderChoice(encPref);
+        string obsEnc = resolvedEnc switch
+        {
+            "nvenc" => "nvenc",
+            "amf" => "amd",
+            "qsv" => "qsv",
+            _ => "x264"
+        };
+        string recQualObs = (recQuality ?? "max").ToLowerInvariant() switch
+        {
+            "lossless_near" => "Lossless",
+            "high" => "Small",
+            _ => "HQ"
+        };
+        string presetObs = (_config.OutputQuality ?? "high").ToLowerInvariant() switch
+        {
+            "ultra" => "p5",
+            "medium" => "p3",
+            "low" => "p1",
+            _ => "p4"
+        };
+
+        var basicIni = $"""
+            [General]
+            Name=LumeStation
+
+            [Output]
+            Mode=Simple
+
+            [SimpleOutput]
+            VBitrate={kbps}
+            ABitrate=160
+            StreamEncoder={obsEnc}
+            Preset={presetObs}
+            NVENCPreset2={presetObs}
+            RecEncoder={obsEnc}
+            FilePath={recDir.Replace('\\', '/')}
+            RecFormat2=hybrid_mp4
+            RecQuality={recQualObs}
+            UseAdvanced=false
+            EnforceBitrate=true
+
+            [Video]
+            BaseCX={outW}
+            BaseCY={outH}
+            OutputCX={outW}
+            OutputCY={outH}
+            FPSInt={fps}
+            FPSType=1
+            ScaleType=bicubic
+
+            [Audio]
+            SampleRate=48000
+            ChannelSetup=Stereo
+            DesktopAudioDevice1=disabled
+            AuxAudioDevice1=disabled
+
+            [AdvOut]
+            TrackIndex=1
+            """;
+        await File.WriteAllTextAsync(Path.Combine(profileDir, "basic.ini"), basicIni, Encoding.UTF8, ct);
+
+        // 3. RTMP Stream Service (uses per-platform saved key!)
+        var server = GetPlatformBaseServer(_config.Platform, _config.CustomServerUrl);
+        var serviceObj = new
+        {
+            type = "rtmp_custom",
+            settings = new
+            {
+                server = server.TrimEnd('/'),
+                key = _config.StreamKey ?? ""
+            }
+        };
+        await File.WriteAllTextAsync(
+            Path.Combine(profileDir, "service.json"),
+            JsonSerializer.Serialize(serviceObj, JsonOpts),
+            Encoding.UTF8,
+            ct);
+
+        // 4. WebSocket v5 configuration (always active on dedicated port 4458 for embedded OBS!)
+        int wsPort = GetEffectiveObsWsPort(obsExe);
+        var wsCfgPath = Path.Combine(wsDir, "config.json");
+        if (isEmbedded || !File.Exists(wsCfgPath))
+        {
+            var wsCfg = new
+            {
+                first_load = false,
+                server_enabled = true,
+                server_port = wsPort,
+                auth_required = !isEmbedded && !string.IsNullOrWhiteSpace(_config.ObsPassword),
+                server_password = isEmbedded ? "" : (_config.ObsPassword ?? ""),
+                alerts_enabled = false
+            };
+            await File.WriteAllTextAsync(wsCfgPath, JsonSerializer.Serialize(wsCfg, JsonOpts), Encoding.UTF8, ct);
+        }
+
+        // 5. Auto-generated Zero-Copy GPU Scene Collection ("LumeStation.json"):
+        //    Layer 1: Windows Graphics Capture (monitor_capture, method=2) with OBS_BOUNDS_SCALE_INNER (clean 16:9 black letterbox on ultrawide!)
+        //    Layer 2: Automatic Game Capture (game_capture, any_fullscreen) for Exclusive Fullscreen DirectX/Vulkan games!
+        //    Audio:   Native WASAPI System Audio + Microphone (volumes synced live via WebSocket!)
+        int boundsType = cropVertical ? 1 : 2; // 2 = OBS_BOUNDS_SCALE_INNER (letterbox), 1 = OBS_BOUNDS_SCALE_OUTER (9:16 fill)
+        var sceneCollection = new
+        {
+            current_scene = "LumeStation Gameplay",
+            current_program_scene = "LumeStation Gameplay",
+            scene_order = new[] { new { name = "LumeStation Gameplay" } },
+            name = "LumeStation",
+            sources = new object[]
+            {
+                new
+                {
+                    id = "monitor_capture",
+                    versioned_id = "monitor_capture",
+                    name = "Lume Tela WGC",
+                    enabled = true,
+                    settings = new
+                    {
+                        method = 2, // Windows Graphics Capture (Zero-Copy GPU!)
+                        capture_cursor = true,
+                        force_sdr = false
+                    }
+                },
+                new
+                {
+                    id = "game_capture",
+                    versioned_id = "game_capture",
+                    name = "Lume Jogo DirectX",
+                    enabled = true,
+                    settings = new
+                    {
+                        capture_mode = "any_fullscreen",
+                        capture_cursor = true,
+                        allow_transparency = false,
+                        anti_cheat_hook = true,
+                        priority = 1
+                    }
+                },
+                new
+                {
+                    id = "wasapi_output_capture",
+                    versioned_id = "wasapi_output_capture",
+                    name = "Lume Audio Sistema",
+                    enabled = true,
+                    settings = new { device_id = "default" }
+                },
+                new
+                {
+                    id = "wasapi_input_capture",
+                    versioned_id = "wasapi_input_capture",
+                    name = "Lume Microfone",
+                    enabled = true,
+                    settings = new { device_id = "default" }
+                },
+                new
+                {
+                    id = "scene",
+                    versioned_id = "scene",
+                    name = "LumeStation Gameplay",
+                    enabled = true,
+                    settings = new
+                    {
+                        id_counter = 4,
+                        custom_size = false,
+                        items = new object[]
+                        {
+                            new
+                            {
+                                name = "Lume Tela WGC",
+                                id = 1,
+                                visible = true,
+                                locked = false,
+                                pos = new { x = 0.0, y = 0.0 },
+                                rot = 0.0,
+                                scale = new { x = 1.0, y = 1.0 },
+                                align = 5,
+                                bounds_type = boundsType,
+                                bounds_align = 0,
+                                bounds = new { x = (double)outW, y = (double)outH }
+                            },
+                            new
+                            {
+                                name = "Lume Jogo DirectX",
+                                id = 2,
+                                visible = true,
+                                locked = false,
+                                pos = new { x = 0.0, y = 0.0 },
+                                rot = 0.0,
+                                scale = new { x = 1.0, y = 1.0 },
+                                align = 5,
+                                bounds_type = boundsType,
+                                bounds_align = 0,
+                                bounds = new { x = (double)outW, y = (double)outH }
+                            },
+                            new
+                            {
+                                name = "Lume Audio Sistema",
+                                id = 3,
+                                visible = true,
+                                locked = false
+                            },
+                            new
+                            {
+                                name = "Lume Microfone",
+                                id = 4,
+                                visible = true,
+                                locked = false
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        await File.WriteAllTextAsync(
+            Path.Combine(scenesDir, "LumeStation.json"),
+            JsonSerializer.Serialize(sceneCollection, new JsonSerializerOptions { WriteIndented = true }),
+            Encoding.UTF8,
+            ct);
+    }
+
+    private async Task<(bool Ok, string Message)> EnsureManagedObsConnectedAsync(
+        int outW, int outH, int fps, int kbps, string? encPref, string? recQuality, bool cropVertical,
+        string? audioMode, int sysVolPct, int micVolPct)
+    {
+        var obsExe = FindObsPath();
+        if (obsExe == null)
+            return (false, "OBS_NOT_INSTALLED");
+
+        bool isEmbedded = obsExe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase);
+        int wsPort = GetEffectiveObsWsPort(obsExe);
+        string pwd = isEmbedded ? "" : (_config.ObsPassword ?? "");
+        string videoSig = $"{outW}x{outH}@{fps}:{kbps}:{encPref}:{recQuality}:{cropVertical}";
+
+        bool needRestart = !_obsState.Connected || _obsWs == null || _obsWs.State != WebSocketState.Open ||
+                           (!_liveUsingObs && !_recUsingObs && !string.Equals(_lastObsVideoSig, videoSig, StringComparison.Ordinal));
+
+        if (needRestart)
+        {
+            if (!_liveUsingObs && !_recUsingObs)
+                await ShutdownManagedObsIfIdleAsync(force: true);
+
+            var diag = _remote.BuildQuickDiag();
+            await WriteObsFullConfigAsync(outW, outH, fps, kbps, encPref, recQuality, cropVertical, diag, CancellationToken.None);
+            _lastObsVideoSig = videoSig;
+
+            // Launch OBS silently in tray (zero popups, isolated portable profile!)
+            if (!_obsState.Connected || _managedObsProc == null || _managedObsProc.HasExited)
+            {
+                var portFlag = isEmbedded ? "--portable " : "";
+                var args = $"{portFlag}--profile \"LumeStation\" --collection \"LumeStation\" --minimize-to-tray --disable-updater --disable-shutdown-check --multi";
+                _managedObsProc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = obsExe,
+                    Arguments = args,
+                    WorkingDirectory = Path.GetDirectoryName(obsExe) ?? "",
+                    UseShellExecute = false,
+                    CreateNoWindow = false,
+                    WindowStyle = ProcessWindowStyle.Minimized
+                });
+            }
+
+            // Wait smoothly for OBS WebSocket v5 to come online (up to 16s on cold first start)
+            bool connected = false;
+            string lastErr = "";
+            for (int attempt = 0; attempt < 26; attempt++)
+            {
+                await Task.Delay(attempt < 4 ? 700 : 550);
+                var (cOk, cMsg, _) = await ConnectObsAsync("127.0.0.1", wsPort, pwd, persistConfig: false);
+                if (cOk) { connected = true; break; }
+                lastErr = cMsg;
+                if (_managedObsProc != null && _managedObsProc.HasExited) break;
+            }
+            if (!connected)
+                return (false, $"O motor OBS não respondeu no WebSocket local (porta {wsPort}): {lastErr}");
+
+            // Wait until OBS finishes loading the LumeStation scene collection & WASAPI audio devices (avoids startup race!)
+            for (int w = 0; w < 24; w++)
+            {
+                await RefreshObsStateAsync();
+                if (_obsState.Scenes.Count > 0) break;
+                await Task.Delay(250);
+            }
+
+            // Auto-bind Lume Tela WGC to the real primary monitor via OBS's own monitor_id list (works on ANY monitor/PC!)
+            await BindObsPrimaryMonitorAsync();
+        }
+
+        // Sync audio mixer volumes & mutes live via OBS WebSocket v5
+        await ApplyObsAudioMixerAsync(audioMode, sysVolPct, micVolPct);
+        StartObsStatsPoller();
+        return (true, "Motor OBS Zero-Copy conectado!");
+    }
+
+    private async Task BindObsPrimaryMonitorAsync()
+    {
+        if (_obsWs == null || _obsWs.State != WebSocketState.Open) return;
+        try
+        {
+            var props = await ObsRequestAsync("GetInputPropertiesListPropertyItems", new
+            {
+                inputName = "Lume Tela WGC",
+                propertyName = "monitor_id"
+            });
+            if (props.ValueKind == JsonValueKind.Object &&
+                props.TryGetProperty("propertyItems", out var items) &&
+                items.ValueKind == JsonValueKind.Array)
+            {
+                string? chosenId = null;
+                foreach (var it in items.EnumerateArray())
+                {
+                    var val = it.TryGetProperty("itemValue", out var v) ? v.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(val) && !val.Equals("DUMMY", StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosenId = val;
+                        break;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(chosenId))
+                {
+                    await ObsRequestAsync("SetInputSettings", new
+                    {
+                        inputName = "Lume Tela WGC",
+                        inputSettings = new
+                        {
+                            monitor_id = chosenId,
+                            method = 2,
+                            capture_cursor = true,
+                            force_sdr = false
+                        },
+                        overlay = true
+                    });
+                }
+            }
+        }
+        catch { }
+    }
+
+    private async Task ApplyObsAudioMixerAsync(string? audioMode, int sysVolPct, int micVolPct)
+    {
+        if (_obsWs == null || _obsWs.State != WebSocketState.Open) return;
+        var mode = (audioMode ?? "system_mic").ToLowerInvariant();
+        bool wantSys = mode is "system" or "system_mic";
+        bool wantMic = mode is "mic" or "system_mic";
+        double sysMul = Math.Clamp(sysVolPct, 0, 200) / 100.0;
+        double micMul = Math.Clamp(micVolPct, 0, 200) / 100.0;
+
+        try { await ObsRequestAsync("SetInputMute", new { inputName = "Lume Audio Sistema", inputMuted = !wantSys }); } catch { }
+        try { await ObsRequestAsync("SetInputVolume", new { inputName = "Lume Audio Sistema", inputVolumeMul = sysMul }); } catch { }
+        try { await ObsRequestAsync("SetInputMute", new { inputName = "Lume Microfone", inputMuted = !wantMic }); } catch { }
+        try { await ObsRequestAsync("SetInputVolume", new { inputName = "Lume Microfone", inputVolumeMul = micMul }); } catch { }
+    }
+
+    private async Task<(bool Ok, string Message)> StartObsManagedStreamAsync()
+    {
+        var aspect = string.IsNullOrWhiteSpace(_config.AspectRatio)
+            ? (_config.VerticalMode ? "9:16" : "16:9")
+            : _config.AspectRatio;
+        var (_, w, h) = BuildVideoFilterForAspect(
+            _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
+        int fps = Math.Clamp(_config.Fps, 24, 120);
+        int kbps = Math.Clamp(_config.BitrateKbps, 1500, 20000);
+
+        var (ok, msg) = await EnsureManagedObsConnectedAsync(
+            w, h, fps, kbps, _config.Encoder, _config.RecordingQuality, aspect == "9:16",
+            _config.AudioMode, _config.SystemAudioVolume, _config.MicVolume);
+        if (!ok) return (false, msg);
+
+        try
+        {
+            // Push exact RTMP server + key right before StartStream
+            var server = GetPlatformBaseServer(_config.Platform, _config.CustomServerUrl).TrimEnd('/');
+            await ObsRequestAsync("SetStreamServiceSettings", new
+            {
+                streamServiceType = "rtmp_custom",
+                streamServiceSettings = new { server, key = _config.StreamKey ?? "" }
+            });
+            await ObsRequestAsync("StartStream");
+            await Task.Delay(900);
+            var st = await ObsRequestAsync("GetStreamStatus");
+            bool active = st.TryGetProperty("outputActive", out var oa) && oa.GetBoolean();
+            bool reconnecting = st.TryGetProperty("outputReconnecting", out var or) && or.GetBoolean();
+            if (!active && !reconnecting)
+                return (false, "O motor OBS não conseguiu conectar ao servidor RTMP. Verifique sua Chave de Transmissão e conexão.");
+
+            _liveUsingObs = true;
+            _streamStartedAt = DateTimeOffset.UtcNow;
+            var enc = ResolveEncoderChoice(_config.Encoder).ToUpperInvariant();
+            _stats.IsLive = true;
+            _stats.Mode = "console";
+            _stats.Platform = _config.Platform;
+            _stats.EncoderUsed = $"{enc} · OBS Zero-Copy";
+            _stats.LastError = null;
+            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)";
+            OnStatsChanged?.Invoke(_stats);
+            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)!");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao iniciar live no motor OBS: {ex.Message}");
+        }
+    }
+
+    private async Task<(bool Ok, string Message)> StopObsManagedStreamAsync()
+    {
+        try
+        {
+            if (_obsWs != null && _obsWs.State == WebSocketState.Open)
+                await ObsRequestAsync("StopStream");
+        }
+        catch { }
+
+        _liveUsingObs = false;
+        _stats.IsLive = false;
+        _stats.ElapsedSeconds = 0;
+        _stats.StatusText = _stats.IsRecording ? "Gravando localmente (OBS Zero-Copy)" : "Transmissão encerrada";
+        OnStatsChanged?.Invoke(_stats);
+
+        if (!_recUsingObs)
+            await ShutdownManagedObsIfIdleAsync(force: false);
+
+        return (true, "Transmissão encerrada.");
+    }
+
+    private async Task<(bool Ok, string Message, string? FilePath)> StartObsManagedRecordingAsync()
+    {
+        var recAspect = string.IsNullOrWhiteSpace(_config.RecAspectRatio) || _config.RecAspectRatio == "auto"
+            ? GetDefaultMonitorAspect()
+            : _config.RecAspectRatio;
+        var (_, w, h) = BuildVideoFilterForAspect(_config.RecResolution, recAspect, isHighQualityRecord: true);
+        int fps = Math.Clamp(_config.RecFps > 0 ? _config.RecFps : 60, 24, 120);
+        int kbps = Math.Clamp(_config.BitrateKbps, 2500, 20000);
+
+        var (ok, msg) = await EnsureManagedObsConnectedAsync(
+            w, h, fps, kbps, _config.RecEncoder, _config.RecordingQuality, recAspect == "9:16",
+            _config.RecAudioMode, _config.RecSystemAudioVolume, _config.RecMicVolume);
+        if (!ok) return (false, msg, null);
+
+        try
+        {
+            var recDir = GetEffectiveRecordingDir();
+            Directory.CreateDirectory(recDir);
+            try { await ObsRequestAsync("SetRecordDirectory", new { recordDirectory = recDir }); } catch { }
+            await ObsRequestAsync("StartRecord");
+
+            bool active = false;
+            for (int chk = 0; chk < 8; chk++)
+            {
+                await Task.Delay(300);
+                var st = await ObsRequestAsync("GetRecordStatus");
+                if (st.ValueKind == JsonValueKind.Object && st.TryGetProperty("outputActive", out var oa) && oa.GetBoolean())
+                {
+                    active = true;
+                    break;
+                }
+            }
+            if (!active)
+                return (false, "O motor OBS não conseguiu iniciar o gravador (verifique a pasta de destino e o encoder GPU).", null);
+
+            _recUsingObs = true;
+            _recStartedAt = DateTimeOffset.UtcNow;
+            var enc = ResolveEncoderChoice(_config.RecEncoder).ToUpperInvariant();
+            _stats.IsRecording = true;
+            _stats.RecordingElapsedSeconds = 0;
+            _stats.EncoderUsed = $"{enc} · OBS Zero-Copy";
+            _stats.LastError = null;
+            if (!_stats.IsLive)
+                _stats.StatusText = $"⏺ Gravando ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)";
+            OnStatsChanged?.Invoke(_stats);
+            return (true, $"Gravação iniciada em qualidade máxima ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)!", recDir);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao gravar no motor OBS: {ex.Message}", null);
+        }
+    }
+
+    private async Task<(bool Ok, string Message, string? SavedFile)> StopObsManagedRecordingAsync()
+    {
+        string? savedPath = null;
+        try
+        {
+            if (_obsWs != null && _obsWs.State == WebSocketState.Open)
+            {
+                var res = await ObsRequestAsync("StopRecord");
+                if (res.ValueKind == JsonValueKind.Object && res.TryGetProperty("outputPath", out var op))
+                    savedPath = op.GetString();
+            }
+        }
+        catch { }
+
+        _recUsingObs = false;
+        _stats.IsRecording = false;
+        _stats.RecordingElapsedSeconds = 0;
+        if (!_stats.IsLive)
+            _stats.StatusText = savedPath != null ? $"Gravação salva: {Path.GetFileName(savedPath)}" : "Pronto para transmitir";
+        OnStatsChanged?.Invoke(_stats);
+
+        if (!_liveUsingObs)
+            await ShutdownManagedObsIfIdleAsync(force: false);
+
+        return (true, savedPath != null ? $"Vídeo salvo em: {savedPath}" : "Gravação salva!", savedPath);
+    }
+
+    private void StartObsStatsPoller()
+    {
+        try { _obsPollCts?.Cancel(); } catch { }
+        _obsPollCts = new CancellationTokenSource();
+        var ct = _obsPollCts.Token;
+        _ = Task.Run(async () =>
+        {
+            long prevBytes = 0;
+            var prevAt = DateTimeOffset.UtcNow;
+            while (!ct.IsCancellationRequested && _obsWs != null && _obsWs.State == WebSocketState.Open)
+            {
+                try
+                {
+                    await Task.Delay(1500, ct);
+                    if (!_liveUsingObs && !_recUsingObs) continue;
+
+                    var statsEl = await ObsRequestAsync("GetStats");
+                    if (statsEl.ValueKind == JsonValueKind.Object && statsEl.TryGetProperty("activeFps", out var fpsEl))
+                        _stats.Fps = Math.Round(fpsEl.GetDouble(), 1);
+
+                    var now = DateTimeOffset.UtcNow;
+                    if (_liveUsingObs)
+                    {
+                        var st = await ObsRequestAsync("GetStreamStatus");
+                        if (st.ValueKind == JsonValueKind.Object)
+                        {
+                            if (st.TryGetProperty("outputDuration", out var durEl))
+                                _stats.ElapsedSeconds = durEl.GetInt64() / 1000;
+                            if (st.TryGetProperty("outputBytes", out var bytesEl))
+                            {
+                                long curBytes = bytesEl.GetInt64();
+                                double dt = Math.Max(0.5, (now - prevAt).TotalSeconds);
+                                if (prevBytes > 0 && curBytes >= prevBytes)
+                                    _stats.BitrateKbps = Math.Round(((curBytes - prevBytes) * 8.0 / 1000.0) / dt, 0);
+                                prevBytes = curBytes;
+                                prevAt = now;
+                            }
+                        }
+                    }
+                    if (_recUsingObs)
+                    {
+                        var rt = await ObsRequestAsync("GetRecordStatus");
+                        if (rt.ValueKind == JsonValueKind.Object && rt.TryGetProperty("outputDuration", out var rdur))
+                            _stats.RecordingElapsedSeconds = rdur.GetInt64() / 1000;
+                    }
+                    OnStatsChanged?.Invoke(_stats);
+                }
+                catch { }
+            }
+        }, ct);
+    }
+
+    private async Task ShutdownManagedObsIfIdleAsync(bool force)
+    {
+        try { _obsPollCts?.Cancel(); } catch { }
+        await DisconnectObsAsync();
+        if (_managedObsProc != null)
+        {
+            try
+            {
+                if (!_managedObsProc.HasExited && (force || (!_liveUsingObs && !_recUsingObs)))
+                {
+                    _managedObsProc.CloseMainWindow();
+                    if (!_managedObsProc.WaitForExit(2500))
+                        _managedObsProc.Kill(true);
+                }
+            }
+            catch { }
+            finally
+            {
+                try { _managedObsProc.Dispose(); } catch { }
+                _managedObsProc = null;
+            }
         }
     }
 
@@ -1856,7 +2539,9 @@ public sealed class LiveBroadcastService : IDisposable
         if (exe == null) return (false, "OBS Studio não encontrado.");
         try
         {
-            var args = "--profile \"LumeStation\"" + (minimized ? " --minimize-to-tray" : "");
+            bool isEmbedded = exe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase);
+            var portFlag = isEmbedded ? "--portable " : "";
+            var args = $"{portFlag}--profile \"LumeStation\" --collection \"LumeStation\" --disable-updater" + (minimized ? " --minimize-to-tray" : "");
             Process.Start(new ProcessStartInfo
             {
                 FileName = exe,
@@ -1864,7 +2549,7 @@ public sealed class LiveBroadcastService : IDisposable
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
                 UseShellExecute = true
             });
-            return (true, "OBS Studio iniciado com o perfil LumeStation!");
+            return (true, "OBS Studio iniciado com o perfil e cenas do LumeStation!");
         }
         catch (Exception ex)
         {
@@ -1872,18 +2557,21 @@ public sealed class LiveBroadcastService : IDisposable
         }
     }
 
-    public async Task<(bool Ok, string Message, ObsStateDto State)> ConnectObsAsync(string? host = null, int? port = null, string? password = null)
+    public async Task<(bool Ok, string Message, ObsStateDto State)> ConnectObsAsync(string? host = null, int? port = null, string? password = null, bool persistConfig = true)
     {
         await DisconnectObsAsync();
 
         var h = string.IsNullOrWhiteSpace(host) ? (_config.ObsHost ?? "127.0.0.1") : host.Trim();
-        var p = port is > 0 ? port.Value : (_config.ObsPort > 0 ? _config.ObsPort : 4455);
+        var p = port is > 0 ? port.Value : GetEffectiveObsWsPort();
         var pwd = password ?? _config.ObsPassword ?? "";
 
-        _config.ObsHost = h;
-        _config.ObsPort = p;
-        _config.ObsPassword = pwd;
-        SaveConfig(_config);
+        if (persistConfig)
+        {
+            _config.ObsHost = h;
+            _config.ObsPort = p;
+            _config.ObsPassword = pwd;
+            SaveConfig(_config);
+        }
 
         try
         {
@@ -2096,8 +2784,25 @@ public sealed class LiveBroadcastService : IDisposable
                     var reqId = d7.TryGetProperty("requestId", out var idEl) ? idEl.GetString() ?? "" : "";
                     if (_obsPending.TryRemove(reqId, out var tcs))
                     {
-                        var data = d7.TryGetProperty("responseData", out var rd) ? rd.Clone() : default;
-                        tcs.TrySetResult(data);
+                        bool okStatus = true;
+                        string errComment = "";
+                        if (d7.TryGetProperty("requestStatus", out var rs) && rs.ValueKind == JsonValueKind.Object)
+                        {
+                            if (rs.TryGetProperty("result", out var resEl) && resEl.ValueKind == JsonValueKind.False)
+                                okStatus = false;
+                            if (rs.TryGetProperty("comment", out var cEl))
+                                errComment = cEl.GetString() ?? "";
+                        }
+                        if (!okStatus)
+                        {
+                            tcs.TrySetException(new InvalidOperationException(
+                                string.IsNullOrWhiteSpace(errComment) ? "OBS WebSocket recusou o comando." : errComment));
+                        }
+                        else
+                        {
+                            var data = d7.TryGetProperty("responseData", out var rd) ? rd.Clone() : default;
+                            tcs.TrySetResult(data);
+                        }
                     }
                 }
                 else if (op == 5 && root.TryGetProperty("d", out var d5))
@@ -2109,9 +2814,22 @@ public sealed class LiveBroadcastService : IDisposable
                         evData.TryGetProperty("outputActive", out var sa))
                     {
                         _obsState.Streaming = sa.GetBoolean();
-                        _stats.IsLive = _obsState.Streaming;
-                        _stats.Mode = "obs";
-                        _stats.StatusText = _obsState.Streaming ? "OBS AO VIVO" : "OBS Conectado";
+                        if (_liveUsingObs || _config.Mode != "obs")
+                        {
+                            _stats.Mode = "console";
+                            _stats.IsLive = _obsState.Streaming;
+                            if (!_obsState.Streaming && _liveUsingObs)
+                            {
+                                _liveUsingObs = false;
+                                _stats.StatusText = _stats.IsRecording ? "Gravando localmente (OBS Zero-Copy)" : "Transmissão finalizada";
+                            }
+                        }
+                        else
+                        {
+                            _stats.IsLive = _obsState.Streaming;
+                            _stats.Mode = "obs";
+                            _stats.StatusText = _obsState.Streaming ? "OBS AO VIVO" : "OBS Conectado";
+                        }
                         OnStatsChanged?.Invoke(_stats);
                         changed = true;
                     }
@@ -2120,6 +2838,8 @@ public sealed class LiveBroadcastService : IDisposable
                     {
                         _obsState.Recording = ra.GetBoolean();
                         _stats.IsRecording = _obsState.Recording;
+                        if (!_obsState.Recording && _recUsingObs)
+                            _recUsingObs = false;
                         OnStatsChanged?.Invoke(_stats);
                         changed = true;
                     }
@@ -2236,8 +2956,8 @@ public sealed class LiveBroadcastService : IDisposable
     public void Dispose()
     {
         try { CancelHandBrake(); } catch { }
-        try { _ = StopConsoleStreamAsync(); } catch { }
-        try { _ = StopLocalRecordingAsync(); } catch { }
-        try { _ = DisconnectObsAsync(); } catch { }
+        try { StopConsoleStreamAsync().GetAwaiter().GetResult(); } catch { }
+        try { StopLocalRecordingAsync().GetAwaiter().GetResult(); } catch { }
+        try { ShutdownManagedObsIfIdleAsync(force: true).GetAwaiter().GetResult(); } catch { }
     }
 }

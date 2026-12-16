@@ -5657,10 +5657,10 @@
       desc: 'O Modo Console integrado utiliza o executável oficial do FFmpeg (isolado na pasta Data\\tools\\ffmpeg do LumeStation) com aceleração por hardware (NVENC / AMF / QuickSync) para transmitir para Twitch, YouTube, Instagram, Facebook e Kick com impacto mínimo de CPU.'
     },
     obs: {
-      name: 'OBS Studio (Oficial)',
-      publisher: 'OBS Project · Open Source (GitHub Releases)',
+      name: 'Motor Estúdio OBS Portable (Zero-Copy GPU)',
+      publisher: 'OBS Project · Open Source Oficial (GitHub Releases)',
       url: 'https://github.com/obsproject/obs-studio/releases/latest',
-      desc: 'O LumeStation baixará o instalador oficial do OBS Studio, criará um perfil calibrado para sua GPU e velocidade de internet e ativará o servidor OBS WebSocket v5 local para controle direto pelo console.'
+      desc: 'O LumeStation baixará o pacote portátil oficial do OBS Studio (.zip oficial, isolado em Data\\tools\\obs — sem instalador nem popups), criará automaticamente cenas Zero-Copy GPU (WGC + Captura de Jogo DirectX/Vulkan + 16:9 Ultrawide + Áudio WASAPI) e rodará tudo de forma invisível em 1 clique com 60 FPS cravados!'
     },
     handbrake: {
       name: 'HandBrakeCLI (Compressor Oficial de Vídeo)',
@@ -6172,6 +6172,65 @@
     }
   }
 
+  function updateCaptureEngineBanner(ovOverride) {
+    const ov = ovOverride || txState.broadcastOv || {};
+    const eng = $('#bc-capture')?.value || 'obs';
+    const pill = $('#bc-ffmpeg-status');
+    const obsReady = !!ov.obs?.installed;
+    const ffReady = !!ov.ffmpegInstalled;
+
+    if (eng === 'obs') {
+      if (pill) {
+        pill.textContent = obsReady ? '● Motor OBS Zero-Copy Pronto' : '○ Motor OBS Não Instalado';
+        pill.className = `tx-status-pill ${obsReady ? 'on' : ''}`;
+      }
+      $('#bc-obs-engine-install-box')?.classList.toggle('hidden', obsReady);
+      $('#bc-ffmpeg-install-box')?.classList.add('hidden');
+    } else {
+      if (pill) {
+        pill.textContent = ffReady ? '● FFmpeg Pronto' : '○ FFmpeg Não Instalado';
+        pill.className = `tx-status-pill ${ffReady ? 'on' : ''}`;
+      }
+      $('#bc-obs-engine-install-box')?.classList.add('hidden');
+      $('#bc-ffmpeg-install-box')?.classList.toggle('hidden', ffReady);
+    }
+
+    const bcTip = $('#bc-obs-tip');
+    const bcTipTxt = $('#bc-obs-tip-txt');
+    const bcSw = $('#btn-bc-switch-obs');
+    if (bcTip && bcTipTxt) {
+      if (eng === 'obs') {
+        bcTip.style.background = 'rgba(56,189,248,0.08)';
+        bcTip.style.borderColor = 'rgba(56,189,248,0.28)';
+        bcTipTxt.innerHTML = '💡 <strong>Dica:</strong> Se a transmissão apresentar engasgos ou não estiver boa, mantenha o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong> selecionado para 60 FPS lisos.';
+        bcSw?.classList.add('hidden');
+      } else {
+        bcTip.style.background = 'rgba(245,158,11,0.14)';
+        bcTip.style.borderColor = 'rgba(245,158,11,0.52)';
+        bcTipTxt.innerHTML = '⚠️ <strong>Aviso:</strong> Se a transmissão travar ou não ficar boa com este motor, troque para o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong>!';
+        bcSw?.classList.remove('hidden');
+      }
+    }
+
+    const recEng = $('#rec-capture')?.value || 'obs';
+    const recTip = $('#rec-obs-tip');
+    const recTipTxt = $('#rec-obs-tip-txt');
+    const recSw = $('#btn-rec-switch-obs');
+    if (recTip && recTipTxt) {
+      if (recEng === 'obs') {
+        recTip.style.background = 'rgba(56,189,248,0.08)';
+        recTip.style.borderColor = 'rgba(56,189,248,0.28)';
+        recTipTxt.innerHTML = '💡 <strong>Dica:</strong> Se a gravação travar ou não ficar boa, mantenha o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong> selecionado.';
+        recSw?.classList.add('hidden');
+      } else {
+        recTip.style.background = 'rgba(245,158,11,0.14)';
+        recTip.style.borderColor = 'rgba(245,158,11,0.52)';
+        recTipTxt.innerHTML = '⚠️ <strong>Aviso:</strong> Se a gravação travar ou não ficar boa, troque para o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong>!';
+        recSw?.classList.remove('hidden');
+      }
+    }
+  }
+
   function renderBroadcastOverview(ov) {
     if (!ov) return;
     txState.broadcastOv = ov;
@@ -6223,7 +6282,7 @@
     if ($('#bc-fps')) $('#bc-fps').value = String(cfg.fps || 60);
     if ($('#bc-bitrate')) $('#bc-bitrate').value = String(cfg.bitrateKbps || 6000);
     if ($('#bc-encoder')) $('#bc-encoder').value = cfg.encoder || 'auto';
-    if ($('#bc-capture')) $('#bc-capture').value = cfg.captureEngine || 'gdi';
+    if ($('#bc-capture')) $('#bc-capture').value = cfg.captureEngine || 'obs';
     if ($('#bc-audio-mode')) $('#bc-audio-mode').value = cfg.audioMode || 'system_mic';
     if ($('#bc-sys-vol')) $('#bc-sys-vol').value = String(cfg.systemAudioVolume ?? 100);
     if ($('#bc-sys-vol-lbl')) $('#bc-sys-vol-lbl').textContent = `${cfg.systemAudioVolume ?? 100}%`;
@@ -6240,7 +6299,7 @@
     if ($('#rec-fps')) $('#rec-fps').value = String(cfg.recFps || 60);
     if ($('#rec-quality')) $('#rec-quality').value = cfg.recordingQuality || 'max';
     if ($('#rec-encoder')) $('#rec-encoder').value = cfg.recEncoder || 'auto';
-    if ($('#rec-capture')) $('#rec-capture').value = cfg.recCaptureEngine || 'gdi';
+    if ($('#rec-capture')) $('#rec-capture').value = cfg.recCaptureEngine || 'obs';
     if ($('#rec-audio-mode')) $('#rec-audio-mode').value = cfg.recAudioMode || 'system_mic';
     if ($('#rec-sys-vol')) $('#rec-sys-vol').value = String(cfg.recSystemAudioVolume ?? 100);
     if ($('#rec-sys-vol-lbl')) $('#rec-sys-vol-lbl').textContent = `${cfg.recSystemAudioVolume ?? 100}%`;
@@ -6266,12 +6325,7 @@
     }
     updateAudioMixerVisibility();
 
-    const ffPill = $('#bc-ffmpeg-status');
-    if (ffPill) {
-      ffPill.textContent = ov.ffmpegInstalled ? '● FFmpeg Pronto' : '○ FFmpeg Não Instalado';
-      ffPill.className = `tx-status-pill ${ov.ffmpegInstalled ? 'on' : ''}`;
-    }
-    $('#bc-ffmpeg-install-box')?.classList.toggle('hidden', !!ov.ffmpegInstalled);
+    updateCaptureEngineBanner(ov);
 
     const hbPill = $('#hb-status-pill');
     if (hbPill) {
@@ -6300,7 +6354,7 @@
       fps: Number($('#bc-fps')?.value || 60),
       bitrateKbps: Number($('#bc-bitrate')?.value || 6000),
       encoder: $('#bc-encoder')?.value || 'auto',
-      captureEngine: $('#bc-capture')?.value || 'gdi',
+      captureEngine: $('#bc-capture')?.value || 'obs',
       verticalMode: liveAspect === '9:16',
       ultrawideTo16x9Letterbox: !!txState.ultrawide169 && liveAspect !== '9:16',
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
@@ -6313,7 +6367,7 @@
       recAspectRatio: $('#rec-aspect')?.value || '21:9',
       recFps: Number($('#rec-fps')?.value || 60),
       recEncoder: $('#rec-encoder')?.value || 'auto',
-      recCaptureEngine: $('#rec-capture')?.value || 'gdi',
+      recCaptureEngine: $('#rec-capture')?.value || 'obs',
       recAudioMode: $('#rec-audio-mode')?.value || 'system_mic',
       recAudioDevice: $('#rec-audio')?.value || '',
       recSystemAudioVolume: Number($('#rec-sys-vol')?.value ?? 100),
@@ -7150,7 +7204,24 @@
   $('#btn-apollo-install')?.addEventListener('click', () => requestThirdPartyConsent('apollo'));
   $('#btn-sunshine-install')?.addEventListener('click', () => requestThirdPartyConsent('sunshine'));
   $('#btn-parsec-install')?.addEventListener('click', () => requestThirdPartyConsent('parsec'));
+  $('#btn-bc-install-obs-engine')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
   $('#btn-bc-install-ffmpeg')?.addEventListener('click', () => requestThirdPartyConsent('ffmpeg'));
+  $('#bc-capture')?.addEventListener('change', () => updateCaptureEngineBanner());
+  $('#rec-capture')?.addEventListener('change', () => updateCaptureEngineBanner());
+  $('#btn-bc-switch-obs')?.addEventListener('click', async () => {
+    if ($('#bc-capture')) $('#bc-capture').value = 'obs';
+    updateCaptureEngineBanner();
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.confirm();
+    showToast('Motor OBS Selecionado 🎬', 'Captura Zero-Copy GPU ativada para transmissões em 60 FPS lisos!');
+  });
+  $('#btn-rec-switch-obs')?.addEventListener('click', async () => {
+    if ($('#rec-capture')) $('#rec-capture').value = 'obs';
+    updateCaptureEngineBanner();
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.confirm();
+    showToast('Motor OBS Selecionado 🎬', 'Captura Zero-Copy GPU ativada para gravações em 60 FPS lisos!');
+  });
   $('#btn-obs-install')?.addEventListener('click', () => requestThirdPartyConsent('obs'));
   $('#btn-hb-install')?.addEventListener('click', () => requestThirdPartyConsent('handbrake'));
   $('#btn-vdd-install')?.addEventListener('click', () => requestThirdPartyConsent('vdd'));
@@ -7291,15 +7362,26 @@
       SFX.back();
       return;
     }
-    if (!txState.broadcastOv?.ffmpegInstalled) {
+    const cfg = readBroadcastFormConfig();
+    if (cfg.recCaptureEngine === 'obs') {
+      if (!txState.broadcastOv?.obs?.installed) {
+        requestThirdPartyConsent('obs');
+        return;
+      }
+    } else if (!txState.broadcastOv?.ffmpegInstalled) {
       requestThirdPartyConsent('ffmpeg');
       return;
     }
-    const cfg = readBroadcastFormConfig();
-    showToast('Iniciando Gravação...', 'Capturando em qualidade máxima na pasta escolhida...');
+    showToast('Iniciando Gravação...', cfg.recCaptureEngine === 'obs'
+      ? 'Inicializando Motor OBS Zero-Copy GPU em qualidade máxima...'
+      : 'Capturando em qualidade máxima na pasta escolhida...');
     const r = await invoke('broadcast:rec-start', { config: cfg });
     if (r?.overview) renderBroadcastOverview(r.overview);
-    showToast(r?.ok ? '⏺ Gravando (Máxima Qualidade)!' : 'Erro ao gravar', r?.message || '');
+    if (!r?.ok && r?.message === 'OBS_NOT_INSTALLED') {
+      requestThirdPartyConsent('obs');
+      return;
+    }
+    showToast(r?.ok ? '⏺ Gravando (Zero-Copy GPU)!' : 'Erro ao gravar', r?.message || '');
     if (r?.ok) SFX.confirm();
   }
   $('#btn-rec-start')?.addEventListener('click', toggleLocalRecording);
@@ -7463,13 +7545,24 @@
   $('#btn-bc-auto')?.addEventListener('click', runAutoOptimizeBroadcast);
   $('#btn-bc-start')?.addEventListener('click', async () => {
     const cfg = readBroadcastFormConfig();
-    if (!txState.broadcastOv?.ffmpegInstalled) {
+    if (cfg.captureEngine === 'obs') {
+      if (!txState.broadcastOv?.obs?.installed) {
+        requestThirdPartyConsent('obs');
+        return;
+      }
+    } else if (!txState.broadcastOv?.ffmpegInstalled) {
       requestThirdPartyConsent('ffmpeg');
       return;
     }
-    showToast('Iniciando Live...', 'Conectando ao servidor RTMP com aceleração GPU...');
+    showToast('Iniciando Live...', cfg.captureEngine === 'obs'
+      ? 'Conectando via Motor OBS Zero-Copy GPU (60 FPS lisos)...'
+      : 'Conectando ao servidor RTMP com aceleração GPU...');
     const r = await invoke('broadcast:start', { config: cfg });
     if (r?.overview) renderBroadcastOverview(r.overview);
+    if (!r?.ok && r?.message === 'OBS_NOT_INSTALLED') {
+      requestThirdPartyConsent('obs');
+      return;
+    }
     showToast(r?.ok ? '🔴 AO VIVO!' : 'Não foi possível iniciar', r?.message || '');
     if (r?.ok) SFX.confirm();
   });

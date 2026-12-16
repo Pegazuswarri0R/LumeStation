@@ -804,7 +804,7 @@
         <!-- Mode Switcher -->
         <div class="tx-mode-bar">
           <div class="seg-group" id="bc-mode-picker">
-            <button class="active" data-bc-mode="console">🎮 Modo Console (Integrado — FFmpeg GPU)</button>
+            <button class="active" data-bc-mode="console">🎮 Modo Console (Integrado — Zero-Copy GPU)</button>
             <button data-bc-mode="obs">🎬 Modo Estúdio (OBS Studio + WebSocket)</button>
           </div>
           <div class="tx-live-status-strip" id="bc-live-strip">
@@ -824,18 +824,23 @@
           <button class="bc-plat-btn" data-bc-plat="custom" style="--bp-rgb:56,189,248;"><strong>⚙ RTMP Personalizado</strong><small>Qualquer servidor RTMP/RTMPS</small></button>
         </div>
 
-        <!-- MODE 1 PANEL: CONSOLE INTEGRATED (FFMPEG GPU) -->
+        <!-- MODE 1 PANEL: CONSOLE INTEGRATED (OBS ZERO-COPY GPU + FFMPEG FALLBACK) -->
         <div id="bc-console-panel" class="tx-card">
           <div class="tx-card-head">
             <div>
-              <span class="tx-rec-tag">🎮 TRANSMISSÃO EM 1 CLIQUE · ACELERAÇÃO GPU (NVENC / AMF / QSV)</span>
+              <span class="tx-rec-tag">🎮 TRANSMISSÃO EM 1 CLIQUE · MOTOR OBS ZERO-COPY GPU (60 FPS LISOS · NVENC / AMF / QSV)</span>
               <h3>Modo Console Integrado</h3>
             </div>
-            <span id="bc-ffmpeg-status" class="tx-status-pill">○ Verificando FFmpeg...</span>
+            <span id="bc-ffmpeg-status" class="tx-status-pill">○ Verificando Motor...</span>
+          </div>
+
+          <div id="bc-obs-engine-install-box" class="tx-consent-inline hidden">
+            <p>O <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong> roda de forma invisível em <code>Data\tools\obs</code> sem sair do LumeStation, capturando jogos DirectX/Vulkan em tela cheia na própria GPU com <strong>60 FPS cravados e 0 travadas</strong>.</p>
+            <button id="btn-bc-install-obs-engine" class="btn-primary">⬇ Instalar Motor OBS Zero-Copy (1 Clique · Oficial)</button>
           </div>
 
           <div id="bc-ffmpeg-install-box" class="tx-consent-inline hidden">
-            <p>O <strong>Modo Console</strong> usa o motor open-source <strong>FFmpeg</strong> (em <code>Data\tools\ffmpeg</code>) com aceleração da sua GPU para transmitir com impacto mínimo de CPU.</p>
+            <p>O motor alternativo <strong>FFmpeg</strong> (em <code>Data\tools\ffmpeg</code>) permite captura WGC/DXGI/GDI caso você prefira não usar o motor OBS Zero-Copy.</p>
             <button id="btn-bc-install-ffmpeg" class="btn-primary">⬇ Instalar Motor FFmpeg (Oficial)</button>
           </div>
 
@@ -937,9 +942,15 @@
             <div class="bc-field">
               <label>Motor de Captura</label>
               <select id="bc-capture" class="mm-select">
-                <option value="gdi">🛡 Padrão Seguro (GDI — Nunca congela em Tela Cheia)</option>
-                <option value="dxgi">⚡ DXGI GPU 60 FPS (Use com jogo em Janela Sem Bordas)</option>
+                <option value="obs" selected>🎬 Motor Estúdio OBS Embutido (Zero-Copy GPU — 60 FPS Lisos · Recomendado)</option>
+                <option value="wgc">🚀 Windows Graphics Capture (WGC — FFmpeg)</option>
+                <option value="dxgi">⚡ DXGI GPU (ddagrab — Janela Sem Bordas)</option>
+                <option value="gdi">🛡 Compatibilidade Clássica (GDI)</option>
               </select>
+              <div id="bc-obs-tip" style="margin-top:6px; padding:7px 10px; border-radius:9px; font-size:0.76rem; line-height:1.35; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28); color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <span id="bc-obs-tip-txt">💡 <strong>Dica:</strong> Se a transmissão apresentar engasgos ou não estiver fluida, mantenha o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong> selecionado.</span>
+                <button id="btn-bc-switch-obs" type="button" class="btn-primary compact hidden" style="padding:4px 10px; font-size:0.74rem;">⚡ Usar Motor OBS</button>
+              </div>
             </div>
           </div>
 
@@ -1102,9 +1113,15 @@
               <div class="bc-field">
                 <label>Motor de Captura (Gravação)</label>
                 <select id="rec-capture" class="mm-select">
-                  <option value="gdi">🛡 Padrão Seguro (GDI — Nunca congela em Tela Cheia)</option>
-                  <option value="dxgi">⚡ DXGI GPU 60 FPS (Use com jogo em Janela Sem Bordas)</option>
+                  <option value="obs" selected>🎬 Motor Estúdio OBS Embutido (Zero-Copy GPU — 60 FPS Lisos · Recomendado)</option>
+                  <option value="wgc">🚀 Windows Graphics Capture (WGC — FFmpeg)</option>
+                  <option value="dxgi">⚡ DXGI GPU (ddagrab — Janela Sem Bordas)</option>
+                  <option value="gdi">🛡 Compatibilidade Clássica (GDI)</option>
                 </select>
+                <div id="rec-obs-tip" style="margin-top:6px; padding:7px 10px; border-radius:9px; font-size:0.76rem; line-height:1.35; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.28); color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <span id="rec-obs-tip-txt">💡 <strong>Dica:</strong> Se a gravação travar ou não ficar boa, selecione o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong>.</span>
+                  <button id="btn-rec-switch-obs" type="button" class="btn-primary compact hidden" style="padding:4px 10px; font-size:0.74rem;">⚡ Usar Motor OBS</button>
+                </div>
               </div>
             </div>
 
@@ -2092,7 +2109,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v3.0.3</span>
+    <span id="app-credit-ver" class="acb-ver">v3.0.4</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
