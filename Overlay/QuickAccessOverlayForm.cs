@@ -174,6 +174,21 @@ public sealed class QuickAccessOverlayForm : Form
                 _focusIndex = (_focusIndex + 1) % _tiles.Count;
                 Invalidate();
                 return true;
+            case "up":
+            case "y":
+                if (_focusIndex >= 0 && _focusIndex < _tiles.Count && _tiles[_focusIndex].ActionId == "framegen_toggle")
+                {
+                    OnActionSelected?.Invoke("framegen_cycle_mul");
+                    return true;
+                }
+                return false;
+            case "down":
+                if (_focusIndex >= 0 && _focusIndex < _tiles.Count && _tiles[_focusIndex].ActionId == "framegen_toggle")
+                {
+                    OnActionSelected?.Invoke("framegen_cycle_mul_down");
+                    return true;
+                }
+                return false;
             case "confirm":
                 if (_focusIndex >= 0 && _focusIndex < _tiles.Count)
                 {
@@ -245,7 +260,7 @@ public sealed class QuickAccessOverlayForm : Form
                 ActionId = "framegen_toggle",
                 Icon = "⚡",
                 Title = "Frame Gen",
-                SubLabel = _snap.FrameGenActive ? $"ATIVO · {_snap.FrameGenLabel}" : _snap.FrameGenLabel,
+                SubLabel = _snap.FrameGenActive ? $"ATIVO · {_snap.FrameGenLabel} ▾" : $"{_snap.FrameGenLabel} ▾",
                 Shortcut = Sc("framegen_toggle"),
                 Active = _snap.FrameGenActive,
                 Accent = Color.FromArgb(168, 85, 247)
@@ -410,6 +425,19 @@ public sealed class QuickAccessOverlayForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right)
+        {
+            for (int i = 0; i < _tileRects.Length && i < _tiles.Count; i++)
+            {
+                if (_tileRects[i].Contains(e.Location) && _tiles[i].ActionId == "framegen_toggle")
+                {
+                    _focusIndex = i;
+                    OnActionSelected?.Invoke("framegen_cycle_mul");
+                    return;
+                }
+            }
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
 
         if (_closeRect.Contains(e.Location))
@@ -424,6 +452,12 @@ public sealed class QuickAccessOverlayForm : Form
             if (_tileRects[i].Contains(e.Location))
             {
                 _focusIndex = i;
+                // Clicking the lower multiplier pill ("MFG x2 ▾") inside the Frame Gen tile cycles x2 -> x3 -> x4 directly!
+                if (_tiles[i].ActionId == "framegen_toggle" && e.Location.Y >= _tileRects[i].Top + 40)
+                {
+                    OnActionSelected?.Invoke("framegen_cycle_mul");
+                    return;
+                }
                 OnActionSelected?.Invoke(_tiles[i].ActionId);
                 return;
             }
@@ -461,7 +495,10 @@ public sealed class QuickAccessOverlayForm : Form
             : "⚡ LumeStation OS  ·  Barra Rápida Gamer";
         TextRenderer.DrawText(g, leftText, fBrand, new Point(14, 6), Color.FromArgb(236, 244, 255));
 
-        string hintText = "◀ ▶ Navegar  ·  Ⓐ Confirmar  ·  Ⓑ / Guide Fechar";
+        bool fgFocused = _focusIndex >= 0 && _focusIndex < _tiles.Count && _tiles[_focusIndex].ActionId == "framegen_toggle";
+        string hintText = fgFocused
+            ? "◀ ▶ Navegar  ·  ▲ ▼ / Clique Dir. Trocar x2/x3/x4  ·  Ⓐ Ativar  ·  Ⓑ Fechar"
+            : "◀ ▶ Navegar  ·  Ⓐ Confirmar  ·  Ⓑ / Guide Fechar";
         var hintSize = TextRenderer.MeasureText(hintText, fHint);
         int hintX = (Width - hintSize.Width) / 2;
         if (hintX > 280 && hintX + hintSize.Width < Width - 140)

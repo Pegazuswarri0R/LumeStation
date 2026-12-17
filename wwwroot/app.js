@@ -6148,6 +6148,41 @@
     if (reasonEl) reasonEl.textContent = rec.reason || '';
   }
 
+  function updateMultistreamUi(enabled, targets, savedKeysOverride, savedUrlsOverride) {
+    txState.multistreamEnabled = !!enabled;
+    const savedKeys = savedKeysOverride || txState.broadcastOv?.config?.platformStreamKeys || {};
+    const savedUrls = savedUrlsOverride || txState.broadcastOv?.config?.platformServerUrls || {};
+    const targetSet = new Set((targets || []).map((x) => String(x).toLowerCase()));
+
+    const box = $('#bc-multistream-box');
+    const btn = $('#btn-bc-multistream-toggle');
+    const txt = $('#bc-multi-btn-txt');
+    const desc = $('#bc-multi-desc');
+    if (box) box.classList.toggle('active', txState.multistreamEnabled);
+    if (btn) btn.classList.toggle('active', txState.multistreamEnabled);
+
+    $$('#bc-multi-targets [data-multi-plat]').forEach((cb) => {
+      const p = cb.dataset.multiPlat;
+      if (targets) cb.checked = targetSet.has(p);
+      const hasCred = p === 'custom' ? !!savedUrls[p] : !!savedKeys[p];
+      const badge = $(`[data-multi-key-st="${p}"]`);
+      if (badge) {
+        badge.textContent = hasCred ? '● Chave pronta' : (p === 'custom' ? '○ Sem URL' : '○ Sem chave');
+        badge.style.color = hasCred ? '#4ade80' : '';
+      }
+    });
+
+    const chosen = $$('#bc-multi-targets [data-multi-plat]:checked').map((cb) => cb.dataset.multiPlat);
+    if (txt) txt.textContent = txState.multistreamEnabled ? `✓ Multistream ATIVO (${chosen.length})` : 'Ativar Multistream';
+    if (desc) {
+      desc.textContent = txState.multistreamEnabled
+        ? (chosen.length >= 2
+            ? `ATIVO: Transmitindo simultaneamente para ${chosen.map((c) => c.toUpperCase()).join(' + ')} com 1 único encode GPU (0% GPU extra)!`
+            : 'ATIVO: Marque 2 ou mais plataformas com "● Chave pronta" abaixo para transmitir em paralelo!')
+        : 'Marque abaixo as plataformas pré-configuradas (com suas chaves já salvas) para transmitir ao mesmo tempo com 1 único encode NVENC/AMF/QSV!';
+    }
+  }
+
   function updateUltrawide169Ui(enabled, ovOverride) {
     const ov = ovOverride || txState.broadcastOv || {};
     const monW = ov.monitorWidth || 1920;
@@ -6299,6 +6334,7 @@
     if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${cfg.micVolume ?? 100}%`;
 
     updateUltrawide169Ui(!!cfg.ultrawideTo16x9Letterbox, ov);
+    updateMultistreamUi(!!cfg.multistreamEnabled, cfg.multistreamTargets || [], savedKeys, savedUrls);
     if (ov.recommendation) renderBroadcastRecommendation(ov.recommendation, ov);
 
     // Independent Local Recording settings
@@ -6366,6 +6402,8 @@
       captureEngine: $('#bc-capture')?.value || 'obs',
       verticalMode: liveAspect === '9:16',
       ultrawideTo16x9Letterbox: !!txState.ultrawide169 && liveAspect !== '9:16',
+      multistreamEnabled: !!txState.multistreamEnabled,
+      multistreamTargets: $$('#bc-multi-targets [data-multi-plat]:checked').map((cb) => cb.dataset.multiPlat),
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
       audioDevice: $('#bc-audio')?.value || '',
       systemAudioVolume: Number($('#bc-sys-vol')?.value ?? 100),
@@ -7512,6 +7550,26 @@
     if (r?.ok) SFX.confirm();
     showToast(r?.ok ? 'Conexão RTMP Aprovada!' : 'Falha na Conexão RTMP', r?.message || '');
   });
+  $('#btn-bc-multistream-toggle')?.addEventListener('click', async () => {
+    const next = !txState.multistreamEnabled;
+    const chosen = $$('#bc-multi-targets [data-multi-plat]:checked').map((cb) => cb.dataset.multiPlat);
+    updateMultistreamUi(next, chosen);
+    const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.config && txState.broadcastOv) txState.broadcastOv.config = r.config;
+    SFX.confirm();
+    showToast(
+      next ? '📡 Multistream Ativado!' : 'Multistream Desativado',
+      next ? 'Selecione 2+ plataformas com chave salva para transmitir simultaneamente!' : 'Transmitindo apenas para a plataforma selecionada.'
+    );
+  });
+  $$('#bc-multi-targets [data-multi-plat]').forEach((cb) => cb.addEventListener('change', async () => {
+    const chosen = $$('#bc-multi-targets [data-multi-plat]:checked').map((x) => x.dataset.multiPlat);
+    updateMultistreamUi(txState.multistreamEnabled, chosen);
+    const r = await invoke('broadcast:save-config', readBroadcastFormConfig());
+    if (r?.config && txState.broadcastOv) txState.broadcastOv.config = r.config;
+    SFX.move();
+  }));
+
   $('#btn-bc-ultrawide-169')?.addEventListener('click', async () => {
     const next = !txState.ultrawide169;
     if (next) {
@@ -8223,6 +8281,13 @@
   };
   $('#btn-fg-toggle-live')?.addEventListener('click', toggleFrameGenQuick);
   $('#btn-framegen-hdr')?.addEventListener('click', toggleFrameGenQuick);
+  $('#btn-framegen-hdr')?.addEventListener('contextmenu', async (e) => {
+    e.preventDefault();
+    const r = await invoke('framegen:cycle-mul', { delta: 1 });
+    if (r?.frameGen) renderFrameGenPanel(r.frameGen);
+    SFX.move();
+    showToast(`⚡ Frame Gen ${r?.frameGen?.multiplierLabel || ''}`, r?.message || '');
+  });
   $('#q-framegen')?.addEventListener('click', () => { toggleCentral(false); toggleFrameGenQuick(); });
   $('#btn-fg-stop')?.addEventListener('click', async () => {
     const r = await invoke('framegen:stop');

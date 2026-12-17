@@ -92,6 +92,20 @@ public sealed class FrameGenService : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    private const int SW_HIDE = 0;
+    private const int SW_RESTORE = 9;
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_KEYUP = 0x0002;
 
@@ -341,13 +355,23 @@ public sealed class FrameGenService : IDisposable
             SyncMfgPreferencesJson(overrideGenerator ?? _config.Generator, overrideMultiplier ?? _config.Multiplier);
             if (!IsAppRunning())
             {
-                Process.Start(new ProcessStartInfo
+                var proc = Process.Start(new ProcessStartInfo
                 {
                     FileName = exe,
                     WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
                     UseShellExecute = true,
                     WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal
                 });
+                if (minimized && proc != null)
+                    _ = HideProcessWindowsSilentlyAsync(proc.Id);
+            }
+            else if (!minimized)
+            {
+                RestoreMfgWindows();
+            }
+            else
+            {
+                HideAllMfgWindows();
             }
             var st = GetStatus();
             OnStatusChanged?.Invoke(st);
@@ -357,6 +381,107 @@ public sealed class FrameGenService : IDisposable
         {
             return (false, $"Erro ao iniciar MFG Super Motion: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Cycles multiplier live between x2 -> x3 -> x4 (callable from Top Quick Access Bar or top-bar right click!).
+    /// Syncs preferences.json immediately; if MFG is already running invisibly in standby, quietly reloads it so the new xN applies.
+    /// </summary>
+    public async Task<(bool Ok, string Message, FrameGenStatusDto Status)> CycleMultiplierAsync(int delta = 1)
+    {
+        int cur = Math.Clamp(_config.Multiplier, 2, 4);
+        int idx = ((cur - 2) + delta) % 3;
+        if (idx < 0) idx += 3;
+        int next = 2 + idx;
+
+        _config.Multiplier = next;
+        SaveConfigInternal();
+        SyncMfgPreferencesJson(_config.Generator, next);
+
+        // If MFG is running invisibly in background (and not actively generating), softly restart it hidden so it loads the new multiplier
+        if (IsAppRunning() && !_motionToggledOn && FindExePath() != null)
+        {
+            StopApp();
+            await Task.Delay(260);
+            LaunchApp(minimized: true, overrideGenerator: _config.Generator, overrideMultiplier: next);
+        }
+
+        var st = GetStatus();
+        OnStatusChanged?.Invoke(st);
+        return (true, $"Multiplicador ajustado para x{next} ({GeneratorToLabel(_config.Generator)})!", st);
+    }
+
+    private static async Task HideProcessWindowsSilentlyAsync(int pid)
+    {
+        // Poll rapidly for ~2.5s as Avalonia creates its main window and immediately hide it (SW_HIDE) so it never steals focus!
+        for (int i = 0; i < 32; i++)
+        {
+            await Task.Delay(i < 12 ? 60 : 120);
+            HideWindowsByPid(pid);
+            HideAllMfgWindows();
+        }
+    }
+
+    private static void HideWindowsByPid(int pid)
+    {
+        try
+        {
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint winPid);
+                if (winPid == (uint)pid && IsWindowVisible(hwnd))
+                    ShowWindow(hwnd, SW_HIDE);
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    private static void HideAllMfgWindows()
+    {
+        try
+        {
+            var pids = new HashSet<uint>();
+            foreach (var p in Process.GetProcessesByName("Mfg Super Motion"))
+            {
+                try { pids.Add((uint)p.Id); } catch { }
+                finally { p.Dispose(); }
+            }
+            if (pids.Count == 0) return;
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint winPid);
+                if (pids.Contains(winPid) && IsWindowVisible(hwnd))
+                    ShowWindow(hwnd, SW_HIDE);
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    private static void RestoreMfgWindows()
+    {
+        try
+        {
+            var pids = new HashSet<uint>();
+            foreach (var p in Process.GetProcessesByName("Mfg Super Motion"))
+            {
+                try { pids.Add((uint)p.Id); } catch { }
+                finally { p.Dispose(); }
+            }
+            if (pids.Count == 0) return;
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint winPid);
+                if (pids.Contains(winPid))
+                {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
     }
 
     /// <summary>
@@ -381,11 +506,13 @@ public sealed class FrameGenService : IDisposable
         bool justStarted = false;
         if (!IsAppRunning())
         {
-            var (ok, msg) = LaunchApp(minimized: _config.StartMinimized, overrideGenerator: gen, overrideMultiplier: mul);
+            // Always launch completely hidden when toggling live from hotkey / Quick Bar!
+            var (ok, msg) = LaunchApp(minimized: true, overrideGenerator: gen, overrideMultiplier: mul);
             if (!ok) return (false, msg, GetStatus());
             justStarted = true;
-            // Wait briefly for MFG Super Motion to register its global hotkey hook
+            // Wait briefly for MFG Super Motion to register its global hotkey hook while keeping its window hidden
             await Task.Delay(1450);
+            HideAllMfgWindows();
         }
 
         // Trigger the synchronized internal bridge hotkey (Ctrl + Alt + F11) so MFG Super Motion starts/stops Frame Gen on the active game window!

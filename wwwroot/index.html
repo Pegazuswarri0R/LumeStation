@@ -73,7 +73,7 @@
             <span class="gm-dot"></span>
             <span id="btn-console-os-hdr-txt">🎮 Modo OS</span>
           </button>
-          <button id="btn-framegen-hdr" class="gamemode-hdr-btn fg-btn" title="Ligar / Pausar Gerador de Quadros (MFG Super Motion · Atalho global: Ctrl+Shift+F)">
+          <button id="btn-framegen-hdr" class="gamemode-hdr-btn fg-btn" title="Clique esq.: Ligar/Pausar MFG Super Motion · Clique dir.: Trocar x2 / x3 / x4 (Atalho global: Ctrl+Shift+F)">
             <span class="gm-dot"></span>
             <span id="btn-framegen-hdr-txt">⚡ FPS Gen</span>
           </button>
@@ -864,6 +864,28 @@
             <button id="btn-bc-apply-best" class="btn-primary compact">⚡ Aplicar Melhor Config</button>
           </div>
 
+          <!-- Multistream Simultaneous Targets (Pre-configurable · 1 GPU Encode / 0% Extra GPU!) -->
+          <div id="bc-multistream-box" class="bc-ultrawide-box" style="flex-direction:column; align-items:stretch; gap:10px; margin-bottom:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <div class="bc-uw-info">
+                <strong>📡 Multistream Simultâneo (YouTube + Twitch + Kick + Facebook — 0% GPU Extra)</strong>
+                <small id="bc-multi-desc">Marque abaixo as plataformas pré-configuradas (com suas chaves já salvas) para transmitir ao mesmo tempo com 1 único encode NVENC/AMF/QSV!</small>
+              </div>
+              <button id="btn-bc-multistream-toggle" type="button" class="bc-uw-toggle-btn">
+                <span class="bc-uw-dot"></span>
+                <span id="bc-multi-btn-txt">Ativar Multistream</span>
+              </button>
+            </div>
+            <div id="bc-multi-targets" class="gm-checks-row" style="gap:8px 14px;">
+              <label class="gm-check"><input type="checkbox" data-multi-plat="youtube" /> 🔴 YouTube Live <span class="meta-chip" data-multi-key-st="youtube">○ Sem chave</span></label>
+              <label class="gm-check"><input type="checkbox" data-multi-plat="twitch" /> 🟣 Twitch <span class="meta-chip" data-multi-key-st="twitch">○ Sem chave</span></label>
+              <label class="gm-check"><input type="checkbox" data-multi-plat="kick" /> 🟢 Kick <span class="meta-chip" data-multi-key-st="kick">○ Sem chave</span></label>
+              <label class="gm-check"><input type="checkbox" data-multi-plat="facebook" /> 🔵 Facebook Gaming <span class="meta-chip" data-multi-key-st="facebook">○ Sem chave</span></label>
+              <label class="gm-check"><input type="checkbox" data-multi-plat="instagram" /> 📸 Instagram Live <span class="meta-chip" data-multi-key-st="instagram">○ Sem chave</span></label>
+              <label class="gm-check"><input type="checkbox" data-multi-plat="custom" /> ⚙ RTMP Personalizado <span class="meta-chip" data-multi-key-st="custom">○ Sem URL</span></label>
+            </div>
+          </div>
+
           <!-- Ultrawide -> YouTube/Twitch 16:9 Letterbox Toggle Button -->
           <div id="bc-ultrawide-box" class="bc-ultrawide-box">
             <div class="bc-uw-info">
@@ -1242,16 +1264,24 @@
     <!-- View: Sistema -->
     <main id="view-sistema" class="view">
       <div class="system-layout">
-        <div class="panel">
-          <h3>Ficha Técnica do Hardware</h3>
+        <div class="panel sys-hw-panel">
+          <span class="tx-rec-tag">🖥 HARDWARE &amp; ARMAZENAMENTO</span>
+          <h3 style="margin-top:6px;">Ficha Técnica do Hardware</h3>
           <div id="sys-hardware" class="kv-list"></div>
           <h4 class="subhead">Armazenamento</h4>
           <div id="sys-disks" class="disks-list"></div>
         </div>
 
-        <div class="panel">
-          <h3>Aparência, Skins &amp; Big Picture</h3>
-          <div class="setting-row">
+        <div class="panel sys-appearance-panel">
+          <div class="cos-head" style="margin-bottom:14px;">
+            <div>
+              <span class="tx-rec-tag" style="color:#818cf8; border-color:rgba(129,140,248,0.35); background:rgba(129,140,248,0.12);">🎨 APARÊNCIA, SKINS, FPS &amp; MODO JOGO</span>
+              <h3>Personalização &amp; Desempenho do Console</h3>
+              <p class="cos-sub">Ajuste o visual das 8 skins, Big Picture, overlay de FPS/Benchmarks, Modo Jogo reversível e capas SteamGridDB.</p>
+            </div>
+          </div>
+          <div class="sys-settings-grid">
+          <div class="setting-row wide">
             <div>
               <strong>Skin / Layout do Console (F8)</strong>
               <small>Muda completamente o layout da tela inicial</small>
@@ -1392,7 +1422,7 @@
             </div>
           </div>
 
-          <div class="setting-row gamemode-setting-box" style="flex-direction:column; align-items:stretch; gap:12px;">
+          <div class="setting-row gamemode-setting-box wide" style="flex-direction:column; align-items:stretch; gap:12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
               <div style="min-width:0; flex:1;">
                 <strong>🚀 Modo Jogo + Transmissão (Equilibrado ou Extremo — 100% Reversível)</strong>
@@ -1459,7 +1489,7 @@
             <button id="toggle-clock" class="toggle-btn">24h</button>
           </div>
 
-          <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+          <div class="setting-row wide" style="flex-direction: column; align-items: stretch; gap: 10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
               <div>
                 <strong>API Key SteamGridDB</strong>
@@ -1474,6 +1504,7 @@
               <input id="sys-sgdb-key" class="search-input" type="password" placeholder="Cole sua chave API do SteamGridDB aqui..." />
               <button id="btn-sys-sgdb-save" class="btn-ghost">Salvar</button>
             </div>
+          </div>
           </div>
         </div>
 
@@ -2346,7 +2377,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v3.1.2</span>
+    <span id="app-credit-ver" class="acb-ver">v3.1.3</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

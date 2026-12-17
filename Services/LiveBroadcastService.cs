@@ -33,6 +33,10 @@ public sealed class BroadcastConfigDto
     public Dictionary<string, string> PlatformServerUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> ConnectedPlatforms { get; set; } = new();
 
+    // Multistream (simultaneous RTMP/RTMPS broadcast to 2+ pre-configured platforms with 1 GPU encode / 0% extra GPU!)
+    public bool MultistreamEnabled { get; set; } = false;
+    public List<string> MultistreamTargets { get; set; } = new();
+
     // Live Audio Mixer
     public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
     public string AudioDevice { get; set; } = ""; // DirectShow microphone name
@@ -190,6 +194,8 @@ public sealed class LiveBroadcastService : IDisposable
     private CancellationTokenSource? _obsCts;
     private CancellationTokenSource? _obsPollCts;
     private Process? _managedObsProc;
+    private Process? _relayProc;
+    private readonly object _relayLock = new();
     private bool _liveUsingObs;
     private bool _recUsingObs;
     private string? _lastObsVideoSig;
@@ -264,6 +270,7 @@ public sealed class LiveBroadcastService : IDisposable
                     loaded.PlatformStreamKeys ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.PlatformServerUrls ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.ConnectedPlatforms ??= new List<string>();
+                    loaded.MultistreamTargets ??= new List<string>();
                     // Migrate legacy single StreamKey into PlatformStreamKeys so nothing is ever lost
                     var platKey = (loaded.Platform ?? "twitch").Trim().ToLowerInvariant();
                     if (!string.IsNullOrWhiteSpace(loaded.StreamKey) && !loaded.PlatformStreamKeys.ContainsKey(platKey))
@@ -334,6 +341,11 @@ public sealed class LiveBroadcastService : IDisposable
             _config.PlatformServerUrls[plat] = _config.CustomServerUrl.Trim();
 
         _config.ConnectedPlatforms = mergedConn.ToList();
+        _config.MultistreamTargets = (incoming?.MultistreamTargets ?? _config.MultistreamTargets ?? new List<string>())
+            .Select(x => (x ?? "").Trim().ToLowerInvariant())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         if (string.IsNullOrWhiteSpace(_config.CaptureEngine)) _config.CaptureEngine = "obs";
         if (string.IsNullOrWhiteSpace(_config.RecCaptureEngine)) _config.RecCaptureEngine = "obs";
 
@@ -895,16 +907,21 @@ public sealed class LiveBroadcastService : IDisposable
     {
         if (overrideConfig != null) SaveConfig(overrideConfig);
 
-        if (string.IsNullOrWhiteSpace(_config.StreamKey) && !_config.Platform.Equals("custom", StringComparison.OrdinalIgnoreCase))
-            return (false, "Cole ou capture a Chave de Transmissão (Stream Key) da sua plataforma antes de iniciar a live.");
+        var targets = ResolveEffectiveStreamTargets(_config);
+        if (targets.Count == 0)
+        {
+            return _config.MultistreamEnabled
+                ? (false, "No Multistream, selecione ao menos 1 plataforma que já tenha Chave de Transmissão salva.")
+                : (false, "Cole ou capture a Chave de Transmissão (Stream Key) da sua plataforma antes de iniciar a live.");
+        }
 
-        var rtmpUrl = BuildRtmpDestination(_config);
+        var rtmpUrl = targets[0].Url;
         if (string.IsNullOrWhiteSpace(rtmpUrl))
             return (false, "Servidor RTMP inválido. Verifique a URL do servidor e a chave.");
 
         var capMode = (_config.CaptureEngine ?? "obs").Trim().ToLowerInvariant();
         if (capMode == "obs")
-            return await StartObsManagedStreamAsync();
+            return await StartObsManagedStreamAsync(targets);
 
         var ffmpeg = FindFfmpegPath();
         if (ffmpeg == null)
@@ -925,12 +942,116 @@ public sealed class LiveBroadcastService : IDisposable
             _config.Resolution, aspect, isHighQualityRecord: false, ultrawideLetterbox16x9: _config.UltrawideTo16x9Letterbox);
         if (capMode is not ("wgc" or "dxgi" or "gdi")) capMode = "wgc";
         return await StartConsoleStreamInternalAsync(
-            ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, aspect == "9:16",
+            ffmpeg, targets, encChoice, quality, fps, kbps, gop, vf, w, h, aspect == "9:16",
             captureMode: capMode, allowSoftwareFallback: encChoice != "x264");
     }
 
+    public static List<(string Platform, string DisplayName, string Url)> ResolveEffectiveStreamTargets(BroadcastConfigDto cfg)
+    {
+        var list = new List<(string Platform, string DisplayName, string Url)>();
+
+        if (cfg.MultistreamEnabled && cfg.MultistreamTargets is { Count: > 0 })
+        {
+            foreach (var rawPlat in cfg.MultistreamTargets.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var p = (rawPlat ?? "").Trim().ToLowerInvariant();
+                if (string.IsNullOrWhiteSpace(p)) continue;
+
+                string key = "";
+                if (cfg.PlatformStreamKeys != null && cfg.PlatformStreamKeys.TryGetValue(p, out var sk) && !string.IsNullOrWhiteSpace(sk))
+                    key = sk.Trim();
+                else if (p.Equals(cfg.Platform, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(cfg.StreamKey))
+                    key = cfg.StreamKey.Trim();
+
+                string customUrl = "";
+                if (cfg.PlatformServerUrls != null && cfg.PlatformServerUrls.TryGetValue(p, out var su) && !string.IsNullOrWhiteSpace(su))
+                    customUrl = su.Trim();
+                else if (p.Equals(cfg.Platform, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(cfg.CustomServerUrl))
+                    customUrl = cfg.CustomServerUrl.Trim();
+
+                if (string.IsNullOrWhiteSpace(key) && p != "custom") continue;
+                var baseSrv = GetPlatformBaseServer(p, customUrl);
+                if (string.IsNullOrWhiteSpace(baseSrv)) continue;
+                var full = string.IsNullOrWhiteSpace(key)
+                    ? baseSrv
+                    : (baseSrv.EndsWith('/') ? baseSrv + key : $"{baseSrv}/{key}");
+                list.Add((p, PlatformDisplayName(p), full));
+            }
+            if (list.Count > 0) return list;
+        }
+
+        // Single platform mode
+        if (!string.IsNullOrWhiteSpace(cfg.StreamKey) || cfg.Platform.Equals("custom", StringComparison.OrdinalIgnoreCase))
+        {
+            var url = BuildRtmpDestination(cfg);
+            if (!string.IsNullOrWhiteSpace(url))
+                list.Add((cfg.Platform, PlatformDisplayName(cfg.Platform), url));
+        }
+        return list;
+    }
+
+    private (bool Ok, string Message) StartMultistreamRelay(List<(string Platform, string DisplayName, string Url)> targets)
+    {
+        StopMultistreamRelay();
+        var ffmpeg = FindFfmpegPath();
+        if (ffmpeg == null)
+            return (false, "Para Multistream simultâneo (2+ plataformas), instale o motor auxiliar FFmpeg em Transmitir → Live (leva 5 segundos, 0% de GPU extra).");
+
+        try
+        {
+            var teeParts = targets.Select(t => $"[f=flv:flvflags=no_duration_filesize:onfail=ignore]{t.Url}");
+            var teeSpec = string.Join("|", teeParts);
+            var args = $"-hide_banner -loglevel warning -listen 1 -f flv -i rtmp://127.0.0.1:19360/live/lume -c copy -map 0 -f tee \"{teeSpec}\"";
+            var proc = StartFfmpegHidden(ffmpeg, args);
+            if (proc == null)
+                return (false, "Não foi possível iniciar o relay local de Multistream.");
+            // Drain stderr asynchronously so long multistreams never block on pipe buffer
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (await proc.StandardError.ReadLineAsync() is { } line)
+                    {
+                        if (line.Contains("error", StringComparison.OrdinalIgnoreCase))
+                            _stats.LastError = line;
+                    }
+                }
+                catch { }
+            });
+            lock (_relayLock) { _relayProc = proc; }
+            return (true, "Relay Multistream pronto");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro no relay Multistream: {ex.Message}");
+        }
+    }
+
+    private void StopMultistreamRelay()
+    {
+        Process? p;
+        lock (_relayLock)
+        {
+            p = _relayProc;
+            _relayProc = null;
+        }
+        if (p != null)
+        {
+            try
+            {
+                if (!p.HasExited)
+                {
+                    try { p.StandardInput.Write("q"); p.StandardInput.Flush(); } catch { }
+                    if (!p.WaitForExit(1500)) p.Kill(true);
+                }
+            }
+            catch { }
+            finally { try { p.Dispose(); } catch { } }
+        }
+    }
+
     private async Task<(bool Ok, string Message)> StartConsoleStreamInternalAsync(
-        string ffmpeg, string rtmpUrl, string encChoice, string quality, int fps, int kbps, int gop,
+        string ffmpeg, List<(string Platform, string DisplayName, string Url)> targets, string encChoice, string quality, int fps, int kbps, int gop,
         string vf, int w, int h, bool cropVertical, string captureMode, bool allowSoftwareFallback)
     {
         string videoArgs = BuildLiveVideoEncoderArgs(encChoice, quality, kbps, gop);
@@ -965,6 +1086,11 @@ public sealed class LiveBroadcastService : IDisposable
             _ => $"-probesize 42M -f gdigrab -framerate {fps} -draw_mouse 1 -i desktop"
         };
 
+        bool isMulti = targets.Count >= 2;
+        string outputClause = isMulti
+            ? $"-flags +global_header -max_muxing_queue_size 2048 -f tee \"{string.Join("|", targets.Select(t => $"[f=flv:flvflags=no_duration_filesize:onfail=ignore]{t.Url}"))}\""
+            : $"-max_muxing_queue_size 2048 -flvflags no_duration_filesize -f flv \"{targets[0].Url}\"";
+
         string args =
             $"-hide_banner -loglevel warning -stats " +
             $"{captureInput} " +
@@ -973,7 +1099,7 @@ public sealed class LiveBroadcastService : IDisposable
             $"{videoArgs} " +
             $"-fps_mode cfr -r {fps} " +
             $"-c:a aac -b:a 160k -ar 48000 " +
-            $"-max_muxing_queue_size 2048 -flvflags no_duration_filesize -f flv \"{rtmpUrl}\"";
+            outputClause;
 
         try
         {
@@ -994,12 +1120,13 @@ public sealed class LiveBroadcastService : IDisposable
             }
 
             string capTag = actualMode switch { "wgc" => "WGC GPU 60fps", "dxgi" => "DXGI GPU", _ => "GDI" };
+            string platNames = string.Join(" + ", targets.Select(t => t.DisplayName));
             _stats.IsLive = true;
             _stats.Mode = "console";
-            _stats.Platform = _config.Platform;
-            _stats.EncoderUsed = $"{encChoice.ToUpperInvariant()} · {capTag}";
+            _stats.Platform = isMulti ? "multistream" : targets[0].Platform;
+            _stats.EncoderUsed = $"{encChoice.ToUpperInvariant()} · {capTag}" + (isMulti ? " Multistream" : "");
             _stats.LastError = null;
-            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()} · {capTag})";
+            _stats.StatusText = $"AO VIVO em {platNames} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()} · {capTag})";
             OnStatsChanged?.Invoke(_stats);
 
             var monitorTask = Task.Run(() => MonitorFfmpegProcessAsync(proc, isRecording: false));
@@ -1014,19 +1141,19 @@ public sealed class LiveBroadcastService : IDisposable
                 if (actualMode == "dxgi" && IsDdaGrabError(err))
                 {
                     return await StartConsoleStreamInternalAsync(
-                        ffmpeg, rtmpUrl, encChoice, quality, fps, kbps, gop, vf, w, h, cropVertical,
+                        ffmpeg, targets, encChoice, quality, fps, kbps, gop, vf, w, h, cropVertical,
                         captureMode: "gdi", allowSoftwareFallback: allowSoftwareFallback);
                 }
                 if (allowSoftwareFallback && IsHardwareEncoderError(err))
                 {
                     return await StartConsoleStreamInternalAsync(
-                        ffmpeg, rtmpUrl, "x264", quality, fps, kbps, gop, vf, w, h, cropVertical,
+                        ffmpeg, targets, "x264", quality, fps, kbps, gop, vf, w, h, cropVertical,
                         captureMode: actualMode, allowSoftwareFallback: false);
                 }
                 return (false, err ?? "A transmissão foi encerrada imediatamente. Verifique sua Chave de Transmissão e conexão.");
             }
 
-            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()} · {capTag})!");
+            return (true, $"Transmissão iniciada em {platNames} ({w}x{h}@{fps}fps · {encChoice.ToUpperInvariant()} · {capTag})!");
         }
         catch (Exception ex)
         {
@@ -2306,7 +2433,7 @@ public sealed class LiveBroadcastService : IDisposable
         try { await ObsRequestAsync("SetInputVolume", new { inputName = "Lume Microfone", inputVolumeMul = micMul }); } catch { }
     }
 
-    private async Task<(bool Ok, string Message)> StartObsManagedStreamAsync()
+    private async Task<(bool Ok, string Message)> StartObsManagedStreamAsync(List<(string Platform, string DisplayName, string Url)> targets)
     {
         var aspect = string.IsNullOrWhiteSpace(_config.AspectRatio)
             ? (_config.VerticalMode ? "9:16" : "16:9")
@@ -2321,37 +2448,66 @@ public sealed class LiveBroadcastService : IDisposable
             _config.AudioMode, _config.SystemAudioVolume, _config.MicVolume);
         if (!ok) return (false, msg);
 
+        bool isMulti = targets.Count >= 2;
+        string obsServer;
+        string obsKey;
+
+        if (isMulti)
+        {
+            var (rOk, rMsg) = StartMultistreamRelay(targets);
+            if (!rOk) return (false, rMsg);
+            await Task.Delay(350);
+            obsServer = "rtmp://127.0.0.1:19360/live";
+            obsKey = "lume";
+        }
+        else
+        {
+            StopMultistreamRelay();
+            var t0 = targets[0];
+            var baseSrv = GetPlatformBaseServer(t0.Platform,
+                _config.PlatformServerUrls.TryGetValue(t0.Platform, out var su) ? su : _config.CustomServerUrl).TrimEnd('/');
+            var key0 = _config.PlatformStreamKeys.TryGetValue(t0.Platform, out var sk) && !string.IsNullOrWhiteSpace(sk)
+                ? sk.Trim()
+                : (_config.StreamKey ?? "");
+            obsServer = baseSrv;
+            obsKey = key0;
+        }
+
         try
         {
-            // Push exact RTMP server + key right before StartStream
-            var server = GetPlatformBaseServer(_config.Platform, _config.CustomServerUrl).TrimEnd('/');
             await ObsRequestAsync("SetStreamServiceSettings", new
             {
                 streamServiceType = "rtmp_custom",
-                streamServiceSettings = new { server, key = _config.StreamKey ?? "" }
+                streamServiceSettings = new { server = obsServer, key = obsKey }
             });
             await ObsRequestAsync("StartStream");
-            await Task.Delay(900);
+            await Task.Delay(950);
             var st = await ObsRequestAsync("GetStreamStatus");
             bool active = st.TryGetProperty("outputActive", out var oa) && oa.GetBoolean();
             bool reconnecting = st.TryGetProperty("outputReconnecting", out var or) && or.GetBoolean();
             if (!active && !reconnecting)
-                return (false, "O motor OBS não conseguiu conectar ao servidor RTMP. Verifique sua Chave de Transmissão e conexão.");
+            {
+                if (isMulti) StopMultistreamRelay();
+                return (false, "O motor OBS não conseguiu conectar ao servidor RTMP. Verifique sua(s) Chave(s) de Transmissão e conexão.");
+            }
 
             _liveUsingObs = true;
             _streamStartedAt = DateTimeOffset.UtcNow;
             var enc = ResolveEncoderChoice(_config.Encoder).ToUpperInvariant();
+            var platNames = string.Join(" + ", targets.Select(t => t.DisplayName));
+            var modeTag = isMulti ? "OBS Zero-Copy Multistream" : "OBS Zero-Copy GPU";
             _stats.IsLive = true;
             _stats.Mode = "console";
-            _stats.Platform = _config.Platform;
-            _stats.EncoderUsed = $"{enc} · OBS Zero-Copy";
+            _stats.Platform = isMulti ? "multistream" : targets[0].Platform;
+            _stats.EncoderUsed = $"{enc} · {modeTag}";
             _stats.LastError = null;
-            _stats.StatusText = $"AO VIVO em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)";
+            _stats.StatusText = $"AO VIVO em {platNames} ({w}x{h}@{fps}fps · {enc} · {modeTag})";
             OnStatsChanged?.Invoke(_stats);
-            return (true, $"Transmissão iniciada em {PlatformDisplayName(_config.Platform)} ({w}x{h}@{fps}fps · {enc} · OBS Zero-Copy GPU)!");
+            return (true, $"Transmissão iniciada em {platNames} ({w}x{h}@{fps}fps · {enc} · {modeTag})!");
         }
         catch (Exception ex)
         {
+            if (isMulti) StopMultistreamRelay();
             return (false, $"Erro ao iniciar live no motor OBS: {ex.Message}");
         }
     }
@@ -2365,6 +2521,7 @@ public sealed class LiveBroadcastService : IDisposable
         }
         catch { }
 
+        StopMultistreamRelay();
         _liveUsingObs = false;
         _stats.IsLive = false;
         _stats.ElapsedSeconds = 0;
@@ -2956,6 +3113,7 @@ public sealed class LiveBroadcastService : IDisposable
     public void Dispose()
     {
         try { CancelHandBrake(); } catch { }
+        try { StopMultistreamRelay(); } catch { }
         try { StopConsoleStreamAsync().GetAwaiter().GetResult(); } catch { }
         try { StopLocalRecordingAsync().GetAwaiter().GetResult(); } catch { }
         try { ShutdownManagedObsIfIdleAsync(force: true).GetAwaiter().GetResult(); } catch { }

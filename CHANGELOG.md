@@ -5,6 +5,21 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.3] — 2026-12-17
+
+### Multistream Simultâneo, MFG Invisível, Seletor x2/x3/x4 na Barra Superior & Layout Ultrawide
+- **📡 Multistream Simultâneo Pré-Configurável (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Nova seção **Multistream Simultâneo (YouTube + Twitch + Kick + Facebook + Instagram + RTMP)** na aba **Transmitir → Live**: marque as plataformas desejadas (com indicador ao vivo `● Chave pronta` reutilizando suas chaves já salvas) e deixe tudo pré-configurado.
+  - Ao iniciar a live, o LumeStation codifica **apenas 1 vez na GPU** (0% de peso extra no jogo) e distribui simultaneamente para todas as plataformas marcadas via relay local zero-copy (`-c copy -f tee` com `onfail=ignore`, funcionando tanto no **Motor OBS Zero-Copy GPU** quanto no motor FFmpeg).
+- **👻 Ativação Silenciosa/Invisível do MFG Super Motion (`Services/FrameGenService.cs`):**
+  - Ativar o Gerador de Quadros pelo atalho **`Ctrl+Shift+F`**, pelo botão **`⚡ FPS Gen`** no topo ou pela **Barra Rápida Gamer** agora abre o **MFG Super Motion** em segundo plano ocultando automaticamente a janela dele (`SW_HIDE`) — sem abrir tela na frente do jogo! Clicar em **`▶ Abrir App`** na aba Sistema restaura a janela normalmente.
+- **⚡ Seletor `x2 / x3 / x4` Direto na Barra Rápida Gamer & Topo (`Overlay/QuickAccessOverlayForm.cs`, `Program.cs`, `wwwroot/app.js`):**
+  - Alterne o multiplicador **`x2 → x3 → x4`** do MFG Super Motion em tempo real direto no bloco **Frame Gen (`MFG x2 ▾`)** da Barra Superior via **Botão Direito do Mouse**, **Clique na metade inferior (`MFG x2 ▾`)** ou **Controle (`▲`/`▼` ou `Y` enquanto focado)** — além de **Clique Direito** no botão **`⚡ FPS Gen`** da barra superior na Tela Inicial!
+- **🖥 Layout Largo (Full-Width) na Aba Sistema (`wwwroot/styles.css`, `wwwroot/index.html`):**
+  - Corrigido o grid da aba **Sistema** em monitores Ultrawide (`21:9` / `3440×1440`) para que os blocos **Ficha Técnica do Hardware** e **Aparência, Skins, FPS & Modo Jogo** aproveitem 100% da largura com sub-grid interno em 2 colunas, seguindo o mesmo padrão visual largo e limpo dos painéis **Gerador de Quadros**, **Limpeza de RAM** e **Modo Console OS**.
+
+---
+
 ## [v3.1.2] — 2026-12-16
 
 ### Correção de Restauração do Modo Jogo

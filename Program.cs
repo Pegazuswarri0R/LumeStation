@@ -2567,6 +2567,14 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                case "framegen:cycle-mul":
+                {
+                    int delta = payload.TryGetProperty("delta", out var dEl) && dEl.TryGetInt32(out var dv) ? dv : 1;
+                    var (ok, msg, st) = await _frameGen.CycleMultiplierAsync(delta);
+                    result = new { ok, message = msg, frameGen = st };
+                    break;
+                }
+
                 case "framegen:stop":
                 {
                     _frameGen.StopApp();
@@ -3378,6 +3386,20 @@ internal sealed class MainForm : Form
                         cleanRes.Message,
                         "🧹",
                         Color.FromArgb(20, 184, 166));
+                    break;
+                }
+
+                case "framegen_cycle_mul":
+                case "framegen_cycle_mul_down":
+                {
+                    int delta = actionId.Equals("framegen_cycle_mul_down", StringComparison.OrdinalIgnoreCase) ? -1 : 1;
+                    var (ok, msg, st) = await _frameGen.CycleMultiplierAsync(delta);
+                    SendEvent("framegen:status", st);
+                    _toastOverlay.Enqueue(
+                        $"⚡ Frame Gen: {st.MultiplierLabel}",
+                        msg,
+                        "⚡",
+                        Color.FromArgb(168, 85, 247));
                     break;
                 }
 
