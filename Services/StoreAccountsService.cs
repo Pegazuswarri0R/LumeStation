@@ -399,6 +399,322 @@ public sealed class StoreAccountsService
         return (true, $"Epic Games sincronizada ({list.Count} jogos na conta).", list.Count);
     }
 
+    // ─────────────────────────── XBOX PC / GAME PASS + MICROSOFT DISPLAYCATALOG SYNC ───────────────────────────
+
+    private const string XboxPcGamePassSigl = "fdd9e2a7-0fee-49f6-ad69-4354098401ff";
+    private const string XboxEaPlayPcSigl = "b8900d09-a491-44cc-916e-32b5acae621b";
+
+    public sealed class XboxCatalogMeta
+    {
+        public string ProductId { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string? CoverUrl { get; set; }
+        public string? HeroUrl { get; set; }
+    }
+
+    /// <summary>
+    /// Syncs the user's Xbox PC / Game Pass library by combining:
+    /// (1) games & ProductIds passively/actively captured from the authenticated xbox.com/play session (owned + Game Pass),
+    /// (2) previously synced Xbox games (preserved on quick ↻ refresh),
+    /// (3) official Microsoft PC Game Pass + EA Play PC SIGL catalogs hydrated via displaycatalog.mp.microsoft.com with disk cache.
+    /// Every item receives a direct 1-click Xbox App / Microsoft Store install URI (msxbox://game/?productId=...).
+    /// </summary>
+    public async Task<(bool Ok, string Message, int Count)> SyncXboxCatalogAsync(
+        string? displayNameOverride = null,
+        List<OwnedGameRecord>? extraSessionGames = null,
+        bool includePcGamePass = true,
+        Action<int, int>? onProgress = null)
+    {
+        var byProductId = new Dictionary<string, OwnedGameRecord>(StringComparer.OrdinalIgnoreCase);
+        var byNormTitle = new Dictionary<string, OwnedGameRecord>(StringComparer.OrdinalIgnoreCase);
+        var idsToHydrate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static string NormXboxTitle(string s) =>
+            Regex.Replace((s ?? "").ToLowerInvariant(), @"[^a-z0-9]+", "");
+
+        void MergeGame(OwnedGameRecord g)
+        {
+            if (string.IsNullOrWhiteSpace(g.Name) && string.IsNullOrWhiteSpace(g.AppId)) return;
+            var pid = !string.IsNullOrWhiteSpace(g.AppId) && Regex.IsMatch(g.AppId.Trim(), @"^[A-Z0-9]{12}$", RegexOptions.IgnoreCase)
+                ? g.AppId.Trim().ToUpperInvariant()
+                : null;
+
+            if (pid != null)
+            {
+                g.AppId = pid;
+                g.Id = $"xbox-store:{pid.ToLowerInvariant()}";
+                if (string.IsNullOrWhiteSpace(g.InstallUri) || g.InstallUri.Equals("xbox://", StringComparison.OrdinalIgnoreCase))
+                    g.InstallUri = $"msxbox://game/?productId={pid}";
+                if (string.IsNullOrWhiteSpace(g.Name) || string.IsNullOrWhiteSpace(g.CoverUrl))
+                    idsToHydrate.Add(pid);
+
+                if (byProductId.TryGetValue(pid, out var ex))
+                {
+                    if (string.IsNullOrWhiteSpace(ex.Name) && !string.IsNullOrWhiteSpace(g.Name)) ex.Name = g.Name;
+                    if (string.IsNullOrWhiteSpace(ex.CoverUrl) && !string.IsNullOrWhiteSpace(g.CoverUrl)) ex.CoverUrl = g.CoverUrl;
+                    if (string.IsNullOrWhiteSpace(ex.HeroUrl) && !string.IsNullOrWhiteSpace(g.HeroUrl)) ex.HeroUrl = g.HeroUrl;
+                    return;
+                }
+                byProductId[pid] = g;
+                if (!string.IsNullOrWhiteSpace(g.Name))
+                    byNormTitle[NormXboxTitle(g.Name)] = g;
+                return;
+            }
+
+            var norm = NormXboxTitle(g.Name);
+            if (string.IsNullOrWhiteSpace(norm)) return;
+            if (byNormTitle.TryGetValue(norm, out var existingByName))
+            {
+                if (string.IsNullOrWhiteSpace(existingByName.CoverUrl) && !string.IsNullOrWhiteSpace(g.CoverUrl))
+                    existingByName.CoverUrl = g.CoverUrl;
+                if (string.IsNullOrWhiteSpace(existingByName.HeroUrl) && !string.IsNullOrWhiteSpace(g.HeroUrl))
+                    existingByName.HeroUrl = g.HeroUrl;
+                return;
+            }
+            byNormTitle[norm] = g;
+        }
+
+        // 1. Preserve previously synced Xbox owned games so clicking ↻ never loses purchased titles
+        if (_data.OwnedByStore.TryGetValue("xbox", out var prevXbox))
+        {
+            foreach (var g in prevXbox)
+                MergeGame(g);
+        }
+
+        // 2. Merge games / ProductIds captured from the authenticated xbox.com/play session
+        if (extraSessionGames != null)
+        {
+            foreach (var g in extraSessionGames)
+                MergeGame(g);
+        }
+
+        // 3. Fetch official Microsoft PC Game Pass + EA Play PC SIGL ProductIds
+        if (includePcGamePass)
+        {
+            var siglIds = await FetchXboxSiglProductIdsAsync([XboxPcGamePassSigl, XboxEaPlayPcSigl]);
+            foreach (var pid in siglIds)
+                idsToHydrate.Add(pid);
+        }
+
+        // 4. Hydrate all ProductIds via DisplayCatalog (with persistent disk cache)
+        if (idsToHydrate.Count > 0)
+        {
+            var hydrated = await ResolveXboxProductIdsAsync(idsToHydrate.ToList(), onProgress);
+            foreach (var meta in hydrated.Values)
+            {
+                if (string.IsNullOrWhiteSpace(meta.Title)) continue;
+                var rec = new OwnedGameRecord
+                {
+                    Id = $"xbox-store:{meta.ProductId.ToLowerInvariant()}",
+                    Name = meta.Title.Trim(),
+                    Platform = "xbox",
+                    PlatformLabel = "Xbox PC",
+                    AppId = meta.ProductId,
+                    InstallUri = $"msxbox://game/?productId={meta.ProductId}",
+                    CoverUrl = meta.CoverUrl ?? meta.HeroUrl,
+                    HeroUrl = meta.HeroUrl ?? meta.CoverUrl
+                };
+
+                // Replace or upgrade any title-only entry captured from DOM with this full ProductId record
+                var norm = NormXboxTitle(rec.Name);
+                byProductId[meta.ProductId] = rec;
+                if (!string.IsNullOrWhiteSpace(norm))
+                    byNormTitle[norm] = rec;
+            }
+        }
+
+        // Deduplicate final list preferring records with a real Microsoft Store ProductId
+        var finalByNorm = new Dictionary<string, OwnedGameRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in byProductId.Values)
+        {
+            if (string.IsNullOrWhiteSpace(g.Name)) continue;
+            var norm = NormXboxTitle(g.Name);
+            if (!string.IsNullOrWhiteSpace(norm))
+                finalByNorm[norm] = g;
+        }
+        foreach (var g in byNormTitle.Values)
+        {
+            if (string.IsNullOrWhiteSpace(g.Name)) continue;
+            var norm = NormXboxTitle(g.Name);
+            if (!string.IsNullOrWhiteSpace(norm) && !finalByNorm.ContainsKey(norm))
+                finalByNorm[norm] = g;
+        }
+
+        var finalList = finalByNorm.Values
+            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var existingName = _data.Accounts.TryGetValue("xbox", out var prevAcc) ? prevAcc.DisplayName : null;
+        var chosenName = !string.IsNullOrWhiteSpace(displayNameOverride) &&
+                         !displayNameOverride.Equals("Conta Xbox PC", StringComparison.OrdinalIgnoreCase)
+            ? displayNameOverride.Trim()
+            : (!string.IsNullOrWhiteSpace(existingName) ? existingName : "Conta Xbox PC");
+
+        SaveAccountSync("xbox", chosenName, null, finalList);
+        return (finalList.Count > 0, $"Xbox PC / Game Pass sincronizado como {chosenName} ({finalList.Count} jogos prontos para instalar)!", finalList.Count);
+    }
+
+    private static async Task<List<string>> FetchXboxSiglProductIdsAsync(string[] siglIds)
+    {
+        var all = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sigl in siglIds)
+        {
+            try
+            {
+                var url = $"https://catalog.gamepass.com/sigls/v2?id={sigl}&language=pt-br&market=BR";
+                var json = await Http.GetStringAsync(url);
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    if (el.TryGetProperty("id", out var idEl))
+                    {
+                        var id = idEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(id) && Regex.IsMatch(id, @"^[A-Z0-9]{12}$", RegexOptions.IgnoreCase))
+                            all.Add(id.ToUpperInvariant());
+                    }
+                }
+            }
+            catch { }
+        }
+        return all.ToList();
+    }
+
+    public async Task<Dictionary<string, XboxCatalogMeta>> ResolveXboxProductIdsAsync(
+        List<string> productIds,
+        Action<int, int>? onProgress = null)
+    {
+        var cachePath = Path.Combine(_store.DataDir, "xbox-catalog-cache.json");
+        var cache = new Dictionary<string, XboxCatalogMeta>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(cachePath))
+                cache = JsonSerializer.Deserialize<Dictionary<string, XboxCatalogMeta>>(File.ReadAllText(cachePath), JsonOpts) ?? cache;
+        }
+        catch { }
+
+        var toFetch = productIds
+            .Where(id => !string.IsNullOrWhiteSpace(id) && !cache.ContainsKey(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (toFetch.Count > 0)
+        {
+            // Batch 20 ProductIds per DisplayCatalog call (5 concurrent requests -> ~550 games in ~2.5s!)
+            var batches = new List<List<string>>();
+            for (int i = 0; i < toFetch.Count; i += 20)
+                batches.Add(toFetch.Skip(i).Take(20).ToList());
+
+            using var sem = new SemaphoreSlim(5);
+            int done = 0;
+            bool dirty = false;
+            var cacheLock = new object();
+
+            var tasks = batches.Select(async batch =>
+            {
+                await sem.WaitAsync();
+                try
+                {
+                    var fetched = await FetchDisplayCatalogBatchAsync(batch);
+                    if (fetched.Count > 0)
+                    {
+                        lock (cacheLock)
+                        {
+                            foreach (var kv in fetched)
+                            {
+                                cache[kv.Key] = kv.Value;
+                                dirty = true;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    var cur = Interlocked.Add(ref done, batch.Count);
+                    onProgress?.Invoke(Math.Min(cur, toFetch.Count), toFetch.Count);
+                    sem.Release();
+                }
+            });
+
+            await Task.WhenAll(tasks);
+
+            if (dirty)
+            {
+                try { File.WriteAllText(cachePath, JsonSerializer.Serialize(cache, JsonOpts)); } catch { }
+            }
+        }
+
+        var result = new Dictionary<string, XboxCatalogMeta>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in productIds)
+        {
+            if (cache.TryGetValue(id, out var meta) && !string.IsNullOrWhiteSpace(meta.Title))
+                result[id] = meta;
+        }
+        return result;
+    }
+
+    private static string? NormalizeMicrosoftImg(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return null;
+        var u = uri.Trim();
+        if (u.StartsWith("//")) u = "https:" + u;
+        return u;
+    }
+
+    private static async Task<Dictionary<string, XboxCatalogMeta>> FetchDisplayCatalogBatchAsync(List<string> batch)
+    {
+        var map = new Dictionary<string, XboxCatalogMeta>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var bigIds = string.Join(",", batch);
+            var url = $"https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={Uri.EscapeDataString(bigIds)}&market=BR&languages=pt-br,en-us&MS-CV=DGU1mcuYo0WMMp+F.1";
+            var json = await Http.GetStringAsync(url);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("Products", out var prods) || prods.ValueKind != JsonValueKind.Array)
+                return map;
+
+            foreach (var prod in prods.EnumerateArray())
+            {
+                var pid = prod.TryGetProperty("ProductId", out var pidEl) ? pidEl.GetString()?.Trim().ToUpperInvariant() : null;
+                if (string.IsNullOrWhiteSpace(pid)) continue;
+                if (!prod.TryGetProperty("LocalizedProperties", out var lps) || lps.ValueKind != JsonValueKind.Array || lps.GetArrayLength() == 0)
+                    continue;
+
+                var lp = lps[0];
+                var title = lp.TryGetProperty("ProductTitle", out var tEl) ? tEl.GetString()?.Trim() : null;
+                if (string.IsNullOrWhiteSpace(title)) continue;
+
+                string? poster = null, boxArt = null, tile = null, superHero = null, titledHero = null, brandedKey = null;
+                if (lp.TryGetProperty("Images", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var img in imgs.EnumerateArray())
+                    {
+                        var purpose = img.TryGetProperty("ImagePurpose", out var pEl) ? pEl.GetString() ?? "" : "";
+                        var uri = img.TryGetProperty("Uri", out var uEl) ? NormalizeMicrosoftImg(uEl.GetString()) : null;
+                        if (string.IsNullOrWhiteSpace(uri)) continue;
+
+                        if (purpose.Equals("Poster", StringComparison.OrdinalIgnoreCase)) poster ??= uri;
+                        else if (purpose.Equals("BoxArt", StringComparison.OrdinalIgnoreCase)) boxArt ??= uri;
+                        else if (purpose.Equals("Tile", StringComparison.OrdinalIgnoreCase)) tile ??= uri;
+                        else if (purpose.Equals("SuperHeroArt", StringComparison.OrdinalIgnoreCase)) superHero ??= uri;
+                        else if (purpose.Equals("TitledHeroArt", StringComparison.OrdinalIgnoreCase)) titledHero ??= uri;
+                        else if (purpose.Equals("BrandedKeyArt", StringComparison.OrdinalIgnoreCase)) brandedKey ??= uri;
+                    }
+                }
+
+                map[pid] = new XboxCatalogMeta
+                {
+                    ProductId = pid,
+                    Title = title,
+                    CoverUrl = poster ?? boxArt ?? tile ?? brandedKey,
+                    HeroUrl = superHero ?? titledHero ?? brandedKey ?? boxArt ?? poster
+                };
+            }
+        }
+        catch { }
+        return map;
+    }
+
     private void DetectLocalSteamAccountIfUnset()
     {
         if (_data.Accounts.TryGetValue("steam", out var acc) && acc.Connected) return;

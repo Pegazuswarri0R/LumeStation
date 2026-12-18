@@ -28,6 +28,9 @@ internal sealed class StoreLoginForm : Form
     private readonly object _captureLock = new();
     private readonly List<(string Title, string Ns, string OfferId, string Img)> _capturedEpicOrders = new();
     private readonly Dictionary<string, (string Id, string Title, string Img)> _capturedGogProducts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string ProductId, string Title, string Cover, string Hero)> _capturedXboxGames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _capturedXboxProductIds = new(StringComparer.OrdinalIgnoreCase);
+    private string? _capturedXboxGamertag;
     private bool _closing;
     private bool _webReady;
 
@@ -220,8 +223,8 @@ internal sealed class StoreLoginForm : Form
                 catch { }
             };
 
-            // Passive capture of Epic & GOG JSON responses loaded naturally by the authenticated portal
-            if (_store is "epic" or "gog")
+            // Passive capture of Epic, GOG & Xbox JSON responses loaded naturally by the authenticated portal
+            if (_store is "epic" or "gog" or "xbox")
                 core.WebResourceResponseReceived += OnWebResourceResponseReceived;
 
             // Real OAuth popup window sharing the exact same WebView2 environment (preserves window.opener for GOG/Google/Apple/Steam SSO)
@@ -341,6 +344,9 @@ internal sealed class StoreLoginForm : Form
             {
                 _capturedEpicOrders.Clear();
                 _capturedGogProducts.Clear();
+                _capturedXboxGames.Clear();
+                _capturedXboxProductIds.Clear();
+                _capturedXboxGamertag = null;
             }
             _web.CoreWebView2.Navigate(_startUrl);
         }
@@ -409,6 +415,55 @@ internal sealed class StoreLoginForm : Form
                     }
                 }
             }
+            else if (_store == "xbox" &&
+                (uri.Contains("displaycatalog.mp.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("catalog.gamepass.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("collections.mp.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("xboxlive.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("xboxservices.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("xbox.com", StringComparison.OrdinalIgnoreCase)))
+            {
+                var contentType = "";
+                try { contentType = args.Response.Headers.GetHeader("Content-Type") ?? ""; } catch { }
+                if (!contentType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("products", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("sigls", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("collections", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("titles", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("profile", StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                using var stream = await args.Response.GetContentAsync();
+                if (stream == null) return;
+                using var doc = await JsonDocument.ParseAsync(stream);
+                var foundGames = new List<(string ProductId, string Title, string Cover, string Hero)>();
+                var foundIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string? foundGt = null;
+                ExtractXboxResponsesRecursive(doc.RootElement, foundGames, foundIds, ref foundGt, 0);
+
+                if (foundGames.Count > 0 || foundIds.Count > 0 || !string.IsNullOrWhiteSpace(foundGt))
+                {
+                    int total;
+                    lock (_captureLock)
+                    {
+                        if (!string.IsNullOrWhiteSpace(foundGt)) _capturedXboxGamertag = foundGt;
+                        foreach (var g in foundGames)
+                        {
+                            var k = !string.IsNullOrWhiteSpace(g.ProductId) ? g.ProductId : g.Title;
+                            if (!string.IsNullOrWhiteSpace(k))
+                                _capturedXboxGames[k] = g;
+                            if (!string.IsNullOrWhiteSpace(g.ProductId))
+                                _capturedXboxProductIds.Add(g.ProductId);
+                        }
+                        foreach (var pid in foundIds)
+                            _capturedXboxProductIds.Add(pid);
+                        total = Math.Max(_capturedXboxGames.Count, _capturedXboxProductIds.Count);
+                    }
+                    LogSyncDiag($"[XBOX passive] {uri} -> +{foundGames.Count} games, +{foundIds.Count} ids (total {total})");
+                    if (total > 0 && !_closing && !IsDisposed)
+                        BeginInvoke(() => _statusLabel.Text = $"Xbox: {total} jogo(s) detectado(s) na sua conta! Clique em \"✓ Sincronizar Biblioteca\".");
+                }
+            }
         }
         catch { }
     }
@@ -459,6 +514,122 @@ internal sealed class StoreLoginForm : Form
         {
             if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 ExtractEpicOrdersRecursive(prop.Value, target, depth + 1);
+        }
+    }
+
+    private static string NormalizeXboxImg(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return "";
+        var u = uri.Trim();
+        return u.StartsWith("//") ? "https:" + u : u;
+    }
+
+    private static void ExtractXboxResponsesRecursive(
+        JsonElement el,
+        List<(string ProductId, string Title, string Cover, string Hero)> games,
+        HashSet<string> productIds,
+        ref string? gamertag,
+        int depth)
+    {
+        if (depth > 8) return;
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in el.EnumerateArray())
+                ExtractXboxResponsesRecursive(item, games, productIds, ref gamertag, depth + 1);
+            return;
+        }
+        if (el.ValueKind != JsonValueKind.Object) return;
+
+        // Capture Gamertag from Xbox profile/settings objects
+        if (string.IsNullOrWhiteSpace(gamertag))
+        {
+            if (el.TryGetProperty("gamertag", out var gtEl) && gtEl.ValueKind == JsonValueKind.String)
+            {
+                var gt = gtEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(gt) && gt.Length <= 32) gamertag = gt;
+            }
+            else if (el.TryGetProperty("uniqueModernGamertag", out var ugtEl) && ugtEl.ValueKind == JsonValueKind.String)
+            {
+                var gt = ugtEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(gt) && gt.Length <= 32) gamertag = gt;
+            }
+        }
+
+        // 1. DisplayCatalog Product shape: { ProductId, LocalizedProperties: [{ ProductTitle, Images: [...] }] }
+        if (el.TryGetProperty("ProductId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String)
+        {
+            var pid = pidEl.GetString()?.Trim().ToUpperInvariant() ?? "";
+            if (Regex.IsMatch(pid, @"^[A-Z0-9]{12}$"))
+            {
+                productIds.Add(pid);
+                if (el.TryGetProperty("LocalizedProperties", out var lps) && lps.ValueKind == JsonValueKind.Array && lps.GetArrayLength() > 0)
+                {
+                    var lp = lps[0];
+                    var title = lp.TryGetProperty("ProductTitle", out var tEl) ? tEl.GetString()?.Trim() ?? "" : "";
+                    string poster = "", box = "", hero = "";
+                    if (lp.TryGetProperty("Images", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var img in imgs.EnumerateArray())
+                        {
+                            var purp = img.TryGetProperty("ImagePurpose", out var pe) ? pe.GetString() ?? "" : "";
+                            var u = img.TryGetProperty("Uri", out var ue) ? NormalizeXboxImg(ue.GetString()) : "";
+                            if (string.IsNullOrWhiteSpace(u)) continue;
+                            if (purp.Equals("Poster", StringComparison.OrdinalIgnoreCase) && poster == "") poster = u;
+                            else if (purp.Equals("BoxArt", StringComparison.OrdinalIgnoreCase) && box == "") box = u;
+                            else if ((purp.Equals("SuperHeroArt", StringComparison.OrdinalIgnoreCase) || purp.Equals("TitledHeroArt", StringComparison.OrdinalIgnoreCase)) && hero == "") hero = u;
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(title))
+                        games.Add((pid, title, poster != "" ? poster : box, hero != "" ? hero : (box != "" ? box : poster)));
+                    return;
+                }
+            }
+        }
+
+        // 2. GamePass / xCloud / Collections Product shape: { StoreId / productId / bigId, ProductTitle / title / name }
+        string? altPid = null;
+        foreach (var key in new[] { "productId", "StoreId", "storeId", "bigId", "BigId", "id" })
+        {
+            if (el.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String)
+            {
+                var cand = v.GetString()?.Trim().ToUpperInvariant() ?? "";
+                if (Regex.IsMatch(cand, @"^(9|B|C)[A-Z0-9]{11}$"))
+                {
+                    altPid = cand;
+                    productIds.Add(cand);
+                    break;
+                }
+            }
+        }
+
+        if (altPid != null)
+        {
+            string? title = null;
+            foreach (var tk in new[] { "ProductTitle", "productTitle", "title", "Title", "name", "Name" })
+            {
+                if (el.TryGetProperty(tk, out var te) && te.ValueKind == JsonValueKind.String)
+                {
+                    var s = te.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(s) && s.Length >= 2 && s.Length <= 110) { title = s; break; }
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                string cover = "", hero = "";
+                if (el.TryGetProperty("Image_Poster", out var ip) && ip.ValueKind == JsonValueKind.Object && ip.TryGetProperty("URL", out var ipu))
+                    cover = NormalizeXboxImg(ipu.GetString());
+                if (el.TryGetProperty("Image_Tile", out var it) && it.ValueKind == JsonValueKind.Object && it.TryGetProperty("URL", out var itu) && cover == "")
+                    cover = NormalizeXboxImg(itu.GetString());
+                if (el.TryGetProperty("Image_Hero", out var ih) && ih.ValueKind == JsonValueKind.Object && ih.TryGetProperty("URL", out var ihu))
+                    hero = NormalizeXboxImg(ihu.GetString());
+                games.Add((altPid, title, cover, hero));
+            }
+        }
+
+        foreach (var prop in el.EnumerateObject())
+        {
+            if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                ExtractXboxResponsesRecursive(prop.Value, games, productIds, ref gamertag, depth + 1);
         }
     }
 
@@ -1384,72 +1555,177 @@ internal sealed class StoreLoginForm : Form
         Close();
     }
 
-    // ─────────────────────────── XBOX PC / MICROSOFT PURCHASED LIBRARY SYNC ───────────────────────────
+    // ─────────────────────────── XBOX PC / GAME PASS FULL LIBRARY SYNC (4 LAYERS) ───────────────────────────
     private async Task SyncXboxSessionAsync()
     {
-        var owned = new List<OwnedGameRecord>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string gamertag = "Conta Xbox PC";
+        var sessionGames = new List<OwnedGameRecord>();
+        var seenKey = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string gamertag = _capturedXboxGamertag ?? "Conta Xbox PC";
 
-        // Step 1: Capture gamertag and titles on current Xbox page
+        void AddXboxCandidate(string? productId, string? title, string? cover, string? hero)
+        {
+            var pid = !string.IsNullOrWhiteSpace(productId) && Regex.IsMatch(productId.Trim(), @"^[A-Z0-9]{12}$", RegexOptions.IgnoreCase)
+                ? productId.Trim().ToUpperInvariant()
+                : null;
+            var cleanTitle = (title ?? "").Trim();
+            // Strip common Xbox Play aria-label suffixes (", Game Pass", "· Game Pass", "Jogo do Xbox")
+            cleanTitle = Regex.Replace(cleanTitle, @"(,\s*|\s+[-·•|]\s*)(xbox\s+)?(game\s*pass|ea\s*play|ubisoft\+|cloud\s+gaming|jogo\s+do\s+xbox).*$", "", RegexOptions.IgnoreCase).Trim();
+
+            if (pid == null && (string.IsNullOrWhiteSpace(cleanTitle) || cleanTitle.Length < 2 || cleanTitle.Length > 95))
+                return;
+            if (!string.IsNullOrWhiteSpace(cleanTitle) &&
+                Regex.IsMatch(cleanTitle, @"^(tudo|de propriedade|xbox game pass|ea play|ubisoft\+|games with gold|jogos ocultos|jogados recentemente|meus jogos|alfabética|biblioteca|início|loja|pesquisar|entrar|sair|configurações|perfil)$", RegexOptions.IgnoreCase))
+                return;
+
+            var dedupeKey = pid ?? cleanTitle;
+            if (!seenKey.Add(dedupeKey)) return;
+
+            var slug = Regex.Replace(cleanTitle.Length > 0 ? cleanTitle : (pid ?? "xbox"), @"[^a-zA-Z0-9_-]", "-").ToLowerInvariant();
+            if (slug.Length > 48) slug = slug[..48];
+
+            sessionGames.Add(new OwnedGameRecord
+            {
+                Id = pid != null ? $"xbox-store:{pid.ToLowerInvariant()}" : $"xbox-owned:{slug}",
+                Name = cleanTitle,
+                Platform = "xbox",
+                PlatformLabel = "Xbox PC",
+                AppId = pid,
+                InstallUri = pid != null ? $"msxbox://game/?productId={pid}" : "xbox://",
+                CoverUrl = string.IsNullOrWhiteSpace(cover) ? null : NormalizeXboxImg(cover),
+                HeroUrl = string.IsNullOrWhiteSpace(hero) ? (string.IsNullOrWhiteSpace(cover) ? null : NormalizeXboxImg(cover)) : NormalizeXboxImg(hero)
+            });
+        }
+
+        // Layer 1: Scrape Gamertag + visible / virtualized game cards & ProductIds on current xbox.com/play page
+        _statusLabel.Text = "Lendo sua biblioteca Xbox PC / Game Pass (captura ao vivo)...";
         using (var doc1 = await RunAsyncScriptAsync(@"
-          const el = document.querySelector('[class*=""Gamertag""], #mectrl_currentAccount_primary, [data-testid=""profile-gamertag""], [class*=""gamertag""]');
-          const gamertag = el ? el.textContent.trim() : '';
-          const games = [];
-          document.querySelectorAll('a[href*=""/games/""], a[href*=""/play/games/""], [data-testid*=""GameCard""]').forEach(a => {
-            const title = (a.getAttribute('aria-label') || a.querySelector('img')?.alt || a.textContent || '').trim();
-            const img = a.querySelector('img')?.src || '';
-            const href = a.href || '';
-            if (title.length >= 2 && title.length <= 75) games.push({ title, img, href });
-          });
-          return { gamertag, games: games.slice(0, 150) };
-        "))
+          const cleanLabel = (s) => String(s || '')
+            .replace(/(,\s*|\s+[-·•|]\s*)(xbox\s+)?(game\s*pass|ea\s*play|ubisoft\+|cloud\s+gaming|jogo\s+do\s+xbox).*$/i, '')
+            .trim();
+
+          let gamertag = '';
+          const gtSelectors = [
+            '[class*=""Gamertag""]', '[class*=""gamertag""]', '[data-testid=""profile-gamertag""]',
+            '#mectrl_currentAccount_primary', 'button[aria-label*=""perfil""]', 'button[aria-label*=""Profile""]'
+          ];
+          for (const sel of gtSelectors) {
+            const el = document.querySelector(sel);
+            const txt = (el?.textContent || '').trim();
+            if (txt && txt.length >= 2 && txt.length <= 32 && !/entrar|sign in|xbox/i.test(txt)) {
+              gamertag = txt; break;
+            }
+          }
+          // Try reading gamertag from localStorage / sessionStorage Xbox auth blobs
+          if (!gamertag) {
+            try {
+              for (const st of [localStorage, sessionStorage]) {
+                for (let i = 0; i < st.length; i++) {
+                  const v = st.getItem(st.key(i)) || '';
+                  if (v.includes('gamertag') || v.includes('Gamertag')) {
+                    const m = v.match(/""(?:uniqueModernGamertag|gamertag|Gamertag)""\s*:\s*""([^""]{2,32})""/);
+                    if (m && m[1]) { gamertag = m[1]; break; }
+                  }
+                }
+                if (gamertag) break;
+              }
+            } catch {}
+          }
+
+          const gamesMap = new Map();
+          const collectVisible = () => {
+            const nodes = document.querySelectorAll(
+              'a[href*=""/games/""], a[href*=""/play/games/""], [data-testid*=""GameCard""], [class*=""GameItem""], [class*=""GameCard""], [role=""gridcell""] a, [role=""gridcell""] button, main button[aria-label], main a[aria-label]'
+            );
+            nodes.forEach(el => {
+              const href = el.getAttribute('href') || el.href || '';
+              const pidM = href.match(/\/([9BC][A-Z0-9]{11})(?:[\/?#]|$)/i);
+              const pid = pidM ? pidM[1].toUpperCase() : '';
+              const imgEl = el.querySelector('img');
+              const img = imgEl?.src || imgEl?.getAttribute('data-src') || '';
+              let title = cleanLabel(el.getAttribute('aria-label') || imgEl?.alt || el.getAttribute('title') || '');
+              if (!title) {
+                const txt = cleanLabel(el.textContent || '');
+                if (txt.length >= 2 && txt.length <= 75) title = txt;
+              }
+              if (!pid && (!img || !title)) return;
+              if (title.length < 2 || title.length > 90) {
+                if (!pid) return;
+              }
+              const key = pid || title.toLowerCase();
+              if (!gamesMap.has(key)) {
+                gamesMap.set(key, { pid, title, img });
+              }
+            });
+          };
+
+          collectVisible();
+
+          // Smoothly scroll virtualized library container a few steps to capture more cards & trigger network hydration
+          try {
+            const scroller = Array.from(document.querySelectorAll('main, [class*=""Scroll""], [class*=""Library""], [role=""grid""], div'))
+              .find(el => el.scrollHeight > el.clientHeight + 300 && el.clientHeight > 250) || document.scrollingElement;
+            if (scroller) {
+              const origTop = scroller.scrollTop;
+              for (let step = 1; step <= 8; step++) {
+                scroller.scrollTop = Math.min(scroller.scrollHeight, step * Math.max(500, scroller.clientHeight * 0.9));
+                await new Promise(r => setTimeout(r, 180));
+                collectVisible();
+              }
+              scroller.scrollTop = origTop;
+            }
+          } catch {}
+
+          return { gamertag, games: Array.from(gamesMap.values()) };
+        ", 20000))
         {
             if (doc1 != null && doc1.RootElement.TryGetProperty("data", out var d1) && d1.ValueKind == JsonValueKind.Object)
             {
                 var gt = d1.TryGetProperty("gamertag", out var g) ? g.GetString() : null;
-                if (!string.IsNullOrWhiteSpace(gt)) gamertag = gt;
-                AddScrapedGames(d1, "xbox", "Xbox PC", "xbox://", seen, owned);
-            }
-        }
-
-        // Step 2: Navigate to Microsoft Account Digital Order History (purchased Xbox / PC games!)
-        _statusLabel.Text = "Buscando jogos comprados na sua conta Microsoft / Xbox...";
-        await NavigateAndWaitAsync("https://account.microsoft.com/billing/orders?period=AllTime&type=Digital", 10000);
-        if (!_closing && !IsDisposed)
-        {
-            await Task.Delay(1800); // allow SPA order cards to render
-            using var doc2 = await RunAsyncScriptAsync(@"
-              const items = [];
-              // Microsoft Account orders page renders product links / titles and thumbnails
-              document.querySelectorAll('a[href*=""microsoft.com""][href*=""store""], a[href*=""xbox.com""], [class*=""order""] img, [data-bi-name] h3, [class*=""item-title""]').forEach(el => {
-                const card = el.closest('[class*=""order""], li, article, section') || el.parentElement;
-                const title = (el.tagName === 'IMG' ? el.alt : (el.textContent || el.getAttribute('aria-label') || '')).trim();
-                const img = card?.querySelector('img')?.src || '';
-                const link = card?.querySelector('a[href*=""xbox.com""], a[href*=""microsoft.com/""]')?.href || '';
-                if (title.length >= 3 && title.length <= 80 && !/assinatura|xbox game pass|microsoft 365|office|onedrive|detalhes|ajuda|suporte|ver todos|pedido/i.test(title)) {
-                  items.push({ title, img, href: link });
+                if (!string.IsNullOrWhiteSpace(gt)) gamertag = gt.Trim();
+                if (d1.TryGetProperty("games", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var pid = el.TryGetProperty("pid", out var pe) ? pe.GetString() : null;
+                        var title = el.TryGetProperty("title", out var te) ? te.GetString() : null;
+                        var img = el.TryGetProperty("img", out var ie) ? ie.GetString() : null;
+                        AddXboxCandidate(pid, title, img, img);
+                    }
                 }
-              });
-              // Also inspect embedded JSON state if present
-              const nameEl = document.querySelector('#mectrl_currentAccount_primary, [class*=""user-name""]');
-              const user = nameEl ? nameEl.textContent.trim() : '';
-              return { user, games: items.slice(0, 200) };
-            ");
-
-            if (doc2 != null && doc2.RootElement.TryGetProperty("data", out var d2) && d2.ValueKind == JsonValueKind.Object)
-            {
-                var u = d2.TryGetProperty("user", out var ue) ? ue.GetString() : null;
-                if (!string.IsNullOrWhiteSpace(u) && gamertag == "Conta Xbox PC") gamertag = u;
-                AddScrapedGames(d2, "xbox", "Xbox PC", "xbox://", seen, owned);
             }
         }
 
-        _accounts.SaveAccountSync("xbox", gamertag, null, owned);
-        Synced = true;
-        SyncMessage = $"Xbox PC conectado como {gamertag} ({owned.Count} jogos encontrados na conta)!";
-        _statusLabel.Text = SyncMessage;
-        Close();
+        // Layer 2: Merge everything passively captured from Xbox WebView network responses (DisplayCatalog / Collections / Game Pass)
+        lock (_captureLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_capturedXboxGamertag) && gamertag == "Conta Xbox PC")
+                gamertag = _capturedXboxGamertag!;
+
+            foreach (var g in _capturedXboxGames.Values)
+                AddXboxCandidate(g.ProductId, g.Title, g.Cover, g.Hero);
+
+            foreach (var pid in _capturedXboxProductIds)
+                AddXboxCandidate(pid, null, null, null);
+        }
+
+        LogSyncDiag($"[XBOX] sessionCandidates={sessionGames.Count} gamertag={gamertag}");
+
+        // Layer 3 & 4: Hydrate ALL captured ProductIds + Official Microsoft PC Game Pass & EA Play PC catalogs with HD covers!
+        _statusLabel.Text = "Catalogando biblioteca completa Xbox PC / Game Pass (capas HD + instalação direta)...";
+        var (ok, msg, count) = await _accounts.SyncXboxCatalogAsync(
+            gamertag,
+            sessionGames,
+            includePcGamePass: true,
+            onProgress: (cur, tot) =>
+            {
+                if (!_closing && !IsDisposed)
+                    BeginInvoke(() => _statusLabel.Text = $"Catalogando Xbox PC / Game Pass ({cur}/{tot} jogos)...");
+            });
+
+        Synced = ok;
+        SyncMessage = msg;
+        _statusLabel.Text = msg;
+        if (ok) Close();
     }
 
     // ─────────────────────────── EA APP LOGIN & SYNC ───────────────────────────

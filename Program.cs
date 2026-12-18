@@ -1811,6 +1811,11 @@ internal sealed class MainForm : Form
                         var r = _accounts.SyncEpicLocalCatalog();
                         ok = r.Ok; msg = r.Message;
                     }
+                    else if (store.Equals("xbox", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var r = await _accounts.SyncXboxCatalogAsync();
+                        ok = r.Ok; msg = r.Message;
+                    }
                     var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
                     result = new { ok, message = msg, accounts = _accounts.GetAccountsSnapshot(), games };
                     break;

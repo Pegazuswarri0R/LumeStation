@@ -122,9 +122,20 @@ public sealed class LibraryScanner
         // Merge owned (not yet installed) games from connected store accounts
         if (accounts != null)
         {
+            static string NormPlatTitle(string plat, string name) =>
+                $"{(plat ?? "").Trim().ToLowerInvariant()}|{Regex.Replace((name ?? "").ToLowerInvariant(), @"[^a-z0-9]+", "")}";
+
+            var byPlatTitle = new Dictionary<string, GameItem>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in items)
+            {
+                var k = NormPlatTitle(it.Platform, it.Name);
+                if (!byPlatTitle.ContainsKey(k)) byPlatTitle[k] = it;
+            }
+
             foreach (var owned in accounts.GetAllOwnedGames())
             {
-                if (byId.TryGetValue(owned.Id, out var existing))
+                var ptKey = NormPlatTitle(owned.Platform, owned.Name);
+                if (byId.TryGetValue(owned.Id, out var existing) || byPlatTitle.TryGetValue(ptKey, out existing))
                 {
                     if (existing.PlaytimeMinutes == 0 && owned.PlaytimeMinutes > 0)
                         existing.PlaytimeMinutes = owned.PlaytimeMinutes;
@@ -134,6 +145,8 @@ public sealed class LibraryScanner
                         existing.HeroUrl = owned.HeroUrl;
                     if (string.IsNullOrWhiteSpace(existing.InstallUri) && !string.IsNullOrWhiteSpace(owned.InstallUri))
                         existing.InstallUri = owned.InstallUri;
+                    if (string.IsNullOrWhiteSpace(existing.AppId) && !string.IsNullOrWhiteSpace(owned.AppId))
+                        existing.AppId = owned.AppId;
                     continue;
                 }
 
@@ -152,6 +165,7 @@ public sealed class LibraryScanner
                     AccentHue = PickHue(owned.Name)
                 };
                 byId[cloudItem.Id] = cloudItem;
+                byPlatTitle[ptKey] = cloudItem;
                 items.Add(cloudItem);
             }
         }
@@ -789,6 +803,7 @@ public sealed class LibraryScanner
                 "steam" when !string.IsNullOrWhiteSpace(game.AppId) => $"steam://install/{game.AppId}",
                 "epic" when !string.IsNullOrWhiteSpace(game.AppId) => $"com.epicgames.launcher://apps/{game.AppId}?action=install",
                 "gog" when !string.IsNullOrWhiteSpace(game.AppId) => $"goggalaxy://openGameView/{game.AppId}",
+                "xbox" when !string.IsNullOrWhiteSpace(game.AppId) => $"msxbox://game/?productId={game.AppId}",
                 "xbox" => "xbox://",
                 "prime" => "amazon-games://",
                 "ea" => "origin2://",
@@ -806,6 +821,16 @@ public sealed class LibraryScanner
         }
         catch (Exception ex)
         {
+            // Fallback for Xbox if msxbox:// protocol isn't registered: open directly in Microsoft Store PDP
+            if (game.Platform == "xbox" && !string.IsNullOrWhiteSpace(game.AppId))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo { FileName = $"ms-windows-store://pdp/?productid={game.AppId}", UseShellExecute = true });
+                    return (true, $"Abrindo {game.Name} na Microsoft Store para instalar...");
+                }
+                catch { }
+            }
             // Fallback for GOG if GOG Galaxy client is not installed: open GOG account downloads page
             if (game.Platform == "gog")
             {

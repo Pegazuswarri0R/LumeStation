@@ -5,6 +5,21 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.4] — 2026-12-18
+
+### Sincronização Completa da Biblioteca Xbox PC / Game Pass (+600 Jogos com Capas HD & Instalação Direta)
+- **🟢 Catálogo Oficial Xbox PC / Game Pass + EA Play PC (`Services/StoreAccountsService.cs`):**
+  - Integração direta com as APIs oficiais da Microsoft (`catalog.gamepass.com` + `displaycatalog.mp.microsoft.com`) com cache local persistente (`Data\xbox-catalog-cache.json`), carregando **+600 jogos** do **PC Game Pass** e **EA Play PC** em ~3s (**0,3s** nas atualizações seguintes) com **capas HD oficiais** (`Poster` / `SuperHeroArt`).
+- **📡 Captura Passiva + Auto-Scroll na Janela de Login Xbox (`StoreLoginForm.cs`):**
+  - Ativada a interceptação passiva de respostas JSON (`displaycatalog`, `catalog.gamepass`, `collections`, `xboxlive`, `xboxservices`) e leitura automática com rolagem da grade virtualizada **Meus jogos** em `xbox.com/play`, capturando também os seus jogos comprados (*De propriedade*) e sua Gamertag real.
+- **⬇ Instalação Direta no App Xbox + Deduplicação Inteligente (`Services/LibraryScanner.cs`):**
+  - Clicar em **Instalar** em qualquer jogo do Xbox agora abre diretamente a página exata do jogo no **App Xbox do Windows** (`msxbox://game/?productId=...`), com fallback automático para a **Microsoft Store** (`ms-windows-store://pdp/?productid=...`).
+  - Deduplicação por plataforma + título normalizado evita duplicar jogos do Xbox que já estão instalados no PC.
+- **↻ Botão de Sincronização Rápida no Card Xbox (`Program.cs`, `wwwroot/app.js`):**
+  - Adicionado botão **`↻`** no card **Xbox PC / Game Pass** em **Lojas → Minhas Contas & Biblioteca** para atualizar o catálogo em 1 clique.
+
+---
+
 ## [v3.1.3] — 2026-12-17
 
 ### Multistream Simultâneo, MFG Invisível, Seletor x2/x3/x4 na Barra Superior & Layout Ultrawide

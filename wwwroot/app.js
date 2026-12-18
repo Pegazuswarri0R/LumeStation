@@ -1078,7 +1078,7 @@
   function renderStores() {
     const defs = [
       { id: 'steam', name: 'Steam', supportsLogin: true, supportsQuickSync: true, desc: 'Leitura local (VDF/ACF) + login para sincronizar toda a biblioteca da conta e instalar via steam://install.' },
-      { id: 'xbox', name: 'Xbox PC / Game Pass', supportsLogin: true, supportsQuickSync: false, desc: 'Detecção via .GamingRoot / MicrosoftGame.config + login da conta Microsoft/Xbox PC.' },
+      { id: 'xbox', name: 'Xbox PC / Game Pass', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção local + catálogo Xbox PC / Game Pass & jogos comprados com capas HD e instalação direta.' },
       { id: 'epic', name: 'Epic Games', supportsLogin: true, supportsQuickSync: true, desc: 'Manifestos locais + catálogo da conta (catcache) para visualizar e instalar jogos Epic.' },
       { id: 'gog', name: 'GOG Galaxy', supportsLogin: true, supportsQuickSync: false, desc: 'Jogos instalados no Registro + login GOG para puxar todos os jogos da sua conta e instalar.' },
       { id: 'prime', name: 'Prime Gaming / Luna', supportsLogin: true, supportsQuickSync: false, desc: 'Biblioteca Amazon Games local + login Prime Gaming e acesso rápido ao Amazon Luna.' },
