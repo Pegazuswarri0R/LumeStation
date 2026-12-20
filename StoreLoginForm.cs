@@ -33,6 +33,8 @@ internal sealed class StoreLoginForm : Form
     private string? _capturedXboxGamertag;
     private bool _closing;
     private bool _webReady;
+    private bool _syncInProgress;
+    private bool _autoSyncTriggered;
 
     public bool Synced { get; private set; }
     public string SyncMessage { get; private set; } = "";
@@ -294,14 +296,33 @@ internal sealed class StoreLoginForm : Form
                 // First-party GOG OAuth login succeeded -> immediately jump to www.gog.com/en/account with valid session!
                 if (_store == "gog" && nowUrl.Contains("on_login_success", StringComparison.OrdinalIgnoreCase))
                 {
-                    _statusLabel.Text = "Login GOG confirmado! Abrindo sua biblioteca de jogos...";
+                    _statusLabel.Text = "Login GOG confirmado! Abrindo sua biblioteca para captura automática...";
                     core.Navigate("https://www.gog.com/en/account");
                     return;
                 }
 
+                // Auto-capture JSON automatically the moment the user finishes logging into Epic, GOG or Steam!
+                bool readyForAutoCapture =
+                    (_store == "gog" && nowUrl.Contains("www.gog.com", StringComparison.OrdinalIgnoreCase) && nowUrl.Contains("/account", StringComparison.OrdinalIgnoreCase)) ||
+                    (_store == "epic" && nowUrl.Contains("epicgames.com/account/transactions", StringComparison.OrdinalIgnoreCase) && !nowUrl.Contains("/id/login", StringComparison.OrdinalIgnoreCase)) ||
+                    (_store == "steam" && nowUrl.Contains("steamcommunity.com/", StringComparison.OrdinalIgnoreCase) && nowUrl.Contains("/games", StringComparison.OrdinalIgnoreCase) && !nowUrl.Contains("/login", StringComparison.OrdinalIgnoreCase));
+
+                if (e.IsSuccess && readyForAutoCapture && !_autoSyncTriggered && !_syncInProgress)
+                {
+                    _autoSyncTriggered = true;
+                    _statusLabel.Text = $"Login {_store.ToUpperInvariant()} detectado! Capturando biblioteca automaticamente em instantes...";
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(_store == "epic" ? 2400 : 1500);
+                        if (!_closing && !IsDisposed && !_syncInProgress)
+                            BeginInvoke(async () => await SyncCurrentSessionAsync());
+                    });
+                    return;
+                }
+
                 _statusLabel.Text = e.IsSuccess
-                    ? $"Faça login ({_store.ToUpperInvariant()}) e clique em \"✓ Sincronizar Biblioteca\" (ou \"📋 Importar JSON\" via navegador)."
-                    : $"Página carregada ({e.WebErrorStatus}). Se travar no login, clique em \"🧹 Limpar Sessão\" ou \"📋 Importar JSON\".";
+                    ? $"Faça login ({_store.ToUpperInvariant()}) — a biblioteca será sincronizada automaticamente (ou clique em \"✓ Sincronizar Biblioteca\")."
+                    : $"Página carregada ({e.WebErrorStatus}). Se travar no login, clique em \"🧹 Limpar Sessão\".";
             };
 
             _webReady = true;
@@ -900,7 +921,8 @@ internal sealed class StoreLoginForm : Form
 
     private async Task SyncCurrentSessionAsync()
     {
-        if (!_webReady || _web.CoreWebView2 == null || _closing || IsDisposed) return;
+        if (!_webReady || _web.CoreWebView2 == null || _closing || IsDisposed || _syncInProgress) return;
+        _syncInProgress = true;
         _syncBtn.Enabled = false;
         _progress.Visible = true;
         _statusLabel.Text = "Sincronizando conta e biblioteca completa (instalados e não instalados)...";
@@ -936,6 +958,7 @@ internal sealed class StoreLoginForm : Form
         }
         finally
         {
+            _syncInProgress = false;
             if (!_closing && !IsDisposed)
             {
                 _progress.Visible = false;
@@ -1391,11 +1414,22 @@ internal sealed class StoreLoginForm : Form
 
         using var doc = await RunAsyncScriptAsync(@"
           const origin = location.origin; // https://accounts.epicgames.com (same-origin, zero CORS block!)
+          const getCookie = (k) => {
+            const m = document.cookie.match(new RegExp('(?:^|;\\s*)' + k + '=([^;]+)'));
+            return m ? decodeURIComponent(m[1]) : '';
+          };
+          const xsrf = getCookie('XSRF-TOKEN') || getCookie('xsrf-token') || '';
+          const reqHdrs = {
+            'accept': 'application/json',
+            'x-requested-with': 'XMLHttpRequest',
+            ...(xsrf ? { 'x-xsrf-token': xsrf } : {})
+          };
+
           let name = '';
           try {
             const acc = await fetch(`${origin}/account/v2/api/ajaxGetAccount`, {
               credentials: 'include',
-              headers: { 'accept': 'application/json', 'x-requested-with': 'XMLHttpRequest' }
+              headers: reqHdrs
             });
             if (acc.ok) {
               const aj = await acc.json();
@@ -1442,7 +1476,7 @@ internal sealed class StoreLoginForm : Form
               const r = await fetch(url, {
                 method: 'GET',
                 credentials: 'include',
-                headers: { 'accept': 'application/json', 'x-requested-with': 'XMLHttpRequest' }
+                headers: reqHdrs
               });
               lastStatus = `HTTP ${r.status}`;
               if (!r.ok) break;
@@ -1455,21 +1489,29 @@ internal sealed class StoreLoginForm : Form
             return `${lastStatus} (${pages}p, ${orders.length} jogos)`;
           };
 
-          // 1. Primary: same-origin accounts.epicgames.com ajaxGetOrderHistory with count=10 + nextPageToken
+          // 1. Primary: same-origin accounts.epicgames.com ajaxGetOrderHistory with XSRF token + count=25
           let statusInfo = '';
           try {
-            statusInfo = await paginateEndpoint(`${origin}/account/v2/payment/ajaxGetOrderHistory?count=10&sortDir=DESC&sortBy=DATE&locale=en-US`);
+            statusInfo = await paginateEndpoint(`${origin}/account/v2/payment/ajaxGetOrderHistory?count=25&sortDir=DESC&sortBy=DATE&locale=en-US`);
           } catch (e) { statusInfo = String(e); }
 
-          // 2. Retry with pt-BR locale / without count if primary returned 0
+          // 2. Retry with count=10 + pt-BR locale if primary returned 0
           if (!orders.length) {
             try {
-              statusInfo += ' | pt-BR: ' + await paginateEndpoint(`${origin}/account/v2/payment/ajaxGetOrderHistory?sortDir=DESC&sortBy=DATE&locale=pt-BR`);
+              statusInfo += ' | pt-BR: ' + await paginateEndpoint(`${origin}/account/v2/payment/ajaxGetOrderHistory?count=10&sortDir=DESC&sortBy=DATE&locale=pt-BR`);
             } catch (e) { statusInfo += ' | ' + String(e); }
           }
 
-          // 3. Fallback: scrape visible transactions table directly from rendered Epic React page
+          // 3. Fallback: auto-click 'Mostrar mais / Show More' on rendered Epic transactions table & scrape every row
           if (!orders.length) {
+            for (let k = 0; k < 12; k++) {
+              const moreBtn = Array.from(document.querySelectorAll('button')).find(b =>
+                /mostrar mais|show more|carregar mais|load more/i.test(b.textContent || '') && !b.disabled
+              );
+              if (!moreBtn) break;
+              moreBtn.click();
+              await new Promise(r => setTimeout(r, 700));
+            }
             document.querySelectorAll('table tbody tr, [role=""row""], [class*=""transaction""], [data-testid*=""order""]').forEach(row => {
               const cells = row.querySelectorAll('td, [role=""cell""], [class*=""description""], [class*=""title""], a, span');
               for (const c of cells) {

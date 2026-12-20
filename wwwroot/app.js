@@ -345,6 +345,7 @@
     document.body.classList.toggle('bp-mode', !!state.prefs.bigPicture);
     document.body.dataset.cover = state.prefs.coverStyle || 'poster';
     syncBigPictureChrome();
+    if (typeof applyAdaptiveDisplayLayout === 'function') applyAdaptiveDisplayLayout();
 
     $$('#skin-picker button').forEach((b) => b.classList.toggle('active', b.dataset.skinOpt === (state.prefs.skin || 'lume')));
     $$('#theme-picker button').forEach((b) => b.classList.toggle('active', b.dataset.themeOpt === state.prefs.theme));
@@ -1059,7 +1060,31 @@
     });
 
     if (!filtered.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">Nenhum jogo encontrado com o filtro atual.</div>`;
+      const storeLabels = {
+        steam: 'Steam', xbox: 'Xbox PC / Game Pass', epic: 'Epic Games',
+        gog: 'GOG Galaxy', prime: 'Prime Gaming / Luna', ea: 'EA App'
+      };
+      const stLabel = storeLabels[state.libFilter];
+      if (stLabel && !q) {
+        const canQuick = ['steam', 'xbox', 'epic', 'gog'].includes(state.libFilter);
+        grid.innerHTML = `
+          <div class="empty-state" style="grid-column: 1 / -1; display:flex; flex-direction:column; align-items:center; gap:12px; padding:28px 18px;">
+            <div style="font-size:1.05rem; font-weight:700;">Nenhum jogo da loja <strong>${stLabel}</strong> carregado ainda</div>
+            <div style="color:var(--muted); font-size:0.86rem; max-width:560px; text-align:center;">
+              Clique abaixo para fazer login e capturar sua biblioteca <strong>automaticamente</strong> (instalados e para instalar) ou detectar caches locais do launcher no PC.
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:4px;">
+              <button id="btn-lib-empty-login" class="btn-primary">🔑 Conectar e Sincronizar ${stLabel}</button>
+              ${canQuick ? `<button id="btn-lib-empty-quick" class="btn-ghost">↻ Detectar Cache Local</button>` : ''}
+              <button id="btn-lib-empty-stores" class="btn-ghost">🏬 Ir para Lojas &amp; Contas</button>
+            </div>
+          </div>`;
+        $('#btn-lib-empty-login')?.addEventListener('click', () => loginStore(state.libFilter));
+        $('#btn-lib-empty-quick')?.addEventListener('click', () => syncStore(state.libFilter));
+        $('#btn-lib-empty-stores')?.addEventListener('click', () => { switchTab('lojas'); applyStoresSubTab('accounts'); });
+      } else {
+        grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">Nenhum jogo encontrado com o filtro atual.</div>`;
+      }
       return;
     }
 
@@ -1079,8 +1104,8 @@
     const defs = [
       { id: 'steam', name: 'Steam', supportsLogin: true, supportsQuickSync: true, desc: 'Leitura local (VDF/ACF) + login para sincronizar toda a biblioteca da conta e instalar via steam://install.' },
       { id: 'xbox', name: 'Xbox PC / Game Pass', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção local + catálogo Xbox PC / Game Pass & jogos comprados com capas HD e instalação direta.' },
-      { id: 'epic', name: 'Epic Games', supportsLogin: true, supportsQuickSync: true, desc: 'Manifestos locais + catálogo da conta (catcache) para visualizar e instalar jogos Epic.' },
-      { id: 'gog', name: 'GOG Galaxy', supportsLogin: true, supportsQuickSync: false, desc: 'Jogos instalados no Registro + login GOG para puxar todos os jogos da sua conta e instalar.' },
+      { id: 'epic', name: 'Epic Games', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção automática (Manifests, LauncherInstalled, catcache & Heroic) + captura automática via login.' },
+      { id: 'gog', name: 'GOG Galaxy', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção automática (Registro, goggame-*.info, Galaxy DB & Heroic) + captura automática via login.' },
       { id: 'prime', name: 'Prime Gaming / Luna', supportsLogin: true, supportsQuickSync: false, desc: 'Biblioteca Amazon Games local + login Prime Gaming e acesso rápido ao Amazon Luna.' },
       { id: 'recomp', name: 'Recomps (RecompLauncher)', supportsLogin: false, supportsQuickSync: false, desc: 'Base viva de +2.400 recompilações e ports nativos de PC vindos de recomplauncher.com.' },
       { id: 'ea', name: 'EA App', supportsLogin: true, supportsQuickSync: false, desc: 'Detecção de instalações locais + login na conta EA para sincronizar e instalar seus jogos.' },
@@ -3577,17 +3602,22 @@
   }
 
   const SPATIAL_SELECTOR = [
-    '.game-card', '.deal-card', '.stream-card button', '.recomp-card button.btn-primary',
-    '.store-card button.btn-primary', '.orbit-shop-btn', '.orbit-sys-card button',
+    '.orbit-store-pill', '.search-input', '.game-card', '.deal-card',
+    '.stream-card button', '.recomp-card button', '.store-card button',
+    '.console-card button', '.orbit-shop-btn', '.orbit-sys-card button',
     '.trophy-game-row', '.quick-tile', '.central-power button', '.toggle-btn',
-    '.la-track-row', '.mm-card', '.mm-hero-card button', '.mm-tab', '.pill',
-    '.btn-primary', '.btn-ghost', '.seg-group button', '.tx-card button'
+    '.la-track-row', '.mm-card', '.mm-hero-card button', '.mm-tab',
+    '.iptv-cat-btn', '.iptv-card', '.mm-service-card button', '.mm-audio-card button',
+    '.tx-tab', '.pill', '.btn-primary', '.btn-ghost', '.seg-group button', '.tx-card button'
   ].join(', ');
+
+  const HEADER_SPATIAL_SELECTOR = '.pnav-item, .gamemode-hdr-btn, .bp-hdr-btn, .util-icon-btn, .profile-chip';
 
   function getVisibleFocusables(containerSel) {
     const root = document.querySelector(containerSel);
     if (!root) return [];
-    return Array.from(root.querySelectorAll(SPATIAL_SELECTOR)).filter((el) => {
+    const selector = containerSel === '.console-header' ? HEADER_SPATIAL_SELECTOR : SPATIAL_SELECTOR;
+    return Array.from(root.querySelectorAll(selector)).filter((el) => {
       if (el.disabled || el.classList.contains('hidden')) return false;
       if (el.closest('.hidden')) return false;
       const r = el.getBoundingClientRect();
@@ -3596,10 +3626,55 @@
   }
 
   /**
-   * True 2D Geometric Spatial Navigation Engine (D-pad / Left Stick / Arrow keys)
-   * Moves focus cleanly Up / Down / Left / Right to the visually closest aligned element.
+   * True Row-Aware 2D Geometric Spatial Navigation Engine (D-pad / Left Stick / Arrow keys)
+   * Moves focus cleanly Up / Down / Left / Right across every toolbar, chip bar, search box,
+   * card grid, and climbs seamlessly up to the top console header bar when pressing Up from the top row.
    */
   function spatialNavigate(containerSel, dir) {
+    const headerFocused = document.querySelector('.console-header .pad-focus');
+    const inHeader = !!headerFocused && containerSel !== '.console-drawer' && !containerSel.includes('modal') && !containerSel.includes('central');
+
+    // If focus is currently in the top console header bar
+    if (inHeader) {
+      if (dir === 'down') {
+        const viewItems = getVisibleFocusables(containerSel);
+        if (viewItems.length) {
+          const hr = headerFocused.getBoundingClientRect();
+          const hx = hr.left + hr.width / 2;
+          // Pick closest element on the topmost visual row of the view
+          const minTop = Math.min(...viewItems.map((el) => el.getBoundingClientRect().top));
+          const topRow = viewItems.filter((el) => el.getBoundingClientRect().top <= minTop + 48);
+          let best = topRow[0];
+          let bestDx = Infinity;
+          for (const el of topRow) {
+            const r = el.getBoundingClientRect();
+            const dx = Math.abs((r.left + r.width / 2) - hx);
+            if (dx < bestDx) { bestDx = dx; best = el; }
+          }
+          if (best) {
+            clearPadFocus();
+            state.padFocusIdx = viewItems.indexOf(best);
+            best.classList.add('pad-focus');
+            best.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+            SFX.move();
+            return true;
+          }
+        }
+      }
+      if (dir === 'left' || dir === 'right') {
+        const hdrItems = getVisibleFocusables('.console-header');
+        const idx = hdrItems.indexOf(headerFocused);
+        if (idx >= 0 && hdrItems.length) {
+          const next = hdrItems[(idx + (dir === 'right' ? 1 : -1) + hdrItems.length) % hdrItems.length];
+          clearPadFocus();
+          next.classList.add('pad-focus');
+          SFX.move();
+          return true;
+        }
+      }
+      return true;
+    }
+
     const items = getVisibleFocusables(containerSel);
     if (!items.length) return false;
 
@@ -3617,30 +3692,76 @@
     const cx = cr.left + cr.width / 2;
     const cy = cr.top + cr.height / 2;
 
-    let best = null;
-    let bestScore = Infinity;
+    const pickBest = (candidates, primaryWeight, secondaryWeight) => {
+      let best = null;
+      let bestScore = Infinity;
+      for (const el of candidates) {
+        if (el === current) continue;
+        const r = el.getBoundingClientRect();
+        const ex = r.left + r.width / 2;
+        const ey = r.top + r.height / 2;
+        const dx = ex - cx;
+        const dy = ey - cy;
 
-    for (const el of items) {
-      if (el === current) continue;
-      const r = el.getBoundingClientRect();
-      const ex = r.left + r.width / 2;
-      const ey = r.top + r.height / 2;
-      const dx = ex - cx;
-      const dy = ey - cy;
+        let primary = 0;
+        let secondary = 0;
+        if (dir === 'right') { if (dx <= 4) continue; primary = dx; secondary = Math.abs(dy); }
+        else if (dir === 'left') { if (dx >= -4) continue; primary = -dx; secondary = Math.abs(dy); }
+        else if (dir === 'down') { if (dy <= 4) continue; primary = dy; secondary = Math.abs(dx); }
+        else if (dir === 'up') { if (dy >= -4) continue; primary = -dy; secondary = Math.abs(dx); }
+        else continue;
 
-      let primary = 0;
-      let secondary = 0;
-      if (dir === 'right') { if (dx <= 6) continue; primary = dx; secondary = Math.abs(dy); }
-      else if (dir === 'left') { if (dx >= -6) continue; primary = -dx; secondary = Math.abs(dy); }
-      else if (dir === 'down') { if (dy <= 6) continue; primary = dy; secondary = Math.abs(dx); }
-      else if (dir === 'up') { if (dy >= -6) continue; primary = -dy; secondary = Math.abs(dx); }
-      else continue;
-
-      const score = primary + secondary * 2.5;
-      if (score < bestScore) {
-        bestScore = score;
-        best = el;
+        const score = primary * primaryWeight + secondary * secondaryWeight;
+        if (score < bestScore) {
+          bestScore = score;
+          best = el;
+        }
       }
+      return best;
+    };
+
+    let best = null;
+    if (dir === 'up') {
+      // Strictly above the current element's top edge -> climb row by row cleanly (e.g. Cards -> Orange Pills -> Search -> Green Quick Actions -> Green Store Chips)
+      const strictlyAbove = items.filter((el) => el !== current && el.getBoundingClientRect().bottom <= cr.top + 8);
+      if (strictlyAbove.length) {
+        best = pickBest(strictlyAbove, 2.6, 0.45);
+      } else {
+        best = pickBest(items, 2.2, 0.8);
+      }
+      // If already on the very top row of a main view, climb cleanly into the Console Header bar!
+      if (!best && containerSel.startsWith('#view-')) {
+        const hdrItems = getVisibleFocusables('.console-header');
+        if (hdrItems.length) {
+          let bestHdr = hdrItems[0];
+          let bestDx = Infinity;
+          for (const el of hdrItems) {
+            const r = el.getBoundingClientRect();
+            const dx = Math.abs((r.left + r.width / 2) - cx);
+            if (dx < bestDx) { bestDx = dx; bestHdr = el; }
+          }
+          clearPadFocus();
+          bestHdr.classList.add('pad-focus');
+          SFX.move();
+          return true;
+        }
+      }
+    } else if (dir === 'down') {
+      const strictlyBelow = items.filter((el) => el !== current && el.getBoundingClientRect().top >= cr.bottom - 8);
+      if (strictlyBelow.length) {
+        best = pickBest(strictlyBelow, 2.6, 0.45);
+      } else {
+        best = pickBest(items, 2.2, 0.8);
+      }
+    } else {
+      // Horizontal: strongly prefer items on the same visual row first!
+      const sameRow = items.filter((el) => {
+        if (el === current) return false;
+        const r = el.getBoundingClientRect();
+        const ey = r.top + r.height / 2;
+        return Math.abs(ey - cy) <= Math.max(cr.height, r.height) * 0.78;
+      });
+      best = pickBest(sameRow, 1.0, 2.5) || pickBest(items, 1.0, 2.5);
     }
 
     // Wrap cleanly when reaching end of a 1D row/list
@@ -3672,7 +3793,12 @@
     const cur = $('.pad-focus');
     if (!cur) return false;
     SFX.confirm();
-    cur.click();
+    if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') {
+      cur.focus();
+      if (typeof cur.select === 'function') cur.select();
+    } else {
+      cur.click();
+    }
     return true;
   }
 
@@ -7726,6 +7852,7 @@
   $('#btn-close-running').addEventListener('click', () => stopRunningGameFromUi(false));
   $('#btn-minimize').addEventListener('click', () => { toggleCentral(false); invoke('window:minimize'); });
   $('#btn-quit').addEventListener('click', () => invoke('window:quit'));
+  $('#btn-quit-hdr')?.addEventListener('click', () => { SFX.back(); invoke('window:quit'); });
 
   // ═══════════════════ CONSOLE OS & CONFIGURABLE GLOBAL HOTKEYS (v3.1.0 Phase 1) ═══════════════════
   const cosState = {
@@ -8394,5 +8521,67 @@
     }
   }
 
+  // ═══════════════════ AUTO-ADAPTIVE RESOLUTION & COVER ZOOM ENGINE (16:9 / 16:10 / 21:9 / 4:3) ═══════════════════
+  function applyAdaptiveDisplayLayout() {
+    const w = Math.max(320, window.innerWidth || screen.width || 1920);
+    const h = Math.max(320, window.innerHeight || screen.height || 1080);
+    const aspect = w / h;
+
+    let vpTier = 'standard-hd';
+    if (aspect >= 2.02 && w >= 2200) vpTier = 'ultrawide';
+    else if (w < 1260) vpTier = 'narrow';
+    else if (w < 1720) vpTier = 'compact-hd';
+
+    let aspectTag = 'standard';
+    if (aspect >= 2.02) aspectTag = 'ultrawide';
+    else if (aspect < 1.48) aspectTag = 'square-4x3';
+
+    document.body.dataset.viewport = vpTier;
+    document.body.dataset.aspect = aspectTag;
+
+    // Auto-calculate proportional cover card zoom so covers NEVER look huge on 16:9 / 4:3 / laptops
+    // nor tiny on 4K / 21:9 ultrawide monitors (while honoring Poster / Square / Wide + Big Picture mode!)
+    const coverStyle = state.prefs?.coverStyle || 'poster';
+    const isBigPic = !!state.prefs?.bigPicture;
+    const isHandheld = document.body.classList.contains('handheld-mode');
+
+    const rootStyle = document.documentElement.style;
+    const targetCols = vpTier === 'ultrawide' ? 9.2
+      : vpTier === 'standard-hd' ? (isBigPic ? 6.2 : 7.4)
+      : vpTier === 'compact-hd' ? (isBigPic ? 5.2 : 6.2)
+      : (isBigPic ? 4.2 : 4.8);
+
+    const usableW = Math.max(300, w * 0.916 - (targetCols * 16));
+    const idealCardW = usableW / targetCols;
+
+    let cardW, cardH;
+    if (coverStyle === 'square') {
+      const hCap = h * (isBigPic ? 0.25 : 0.22);
+      const size = Math.round(Math.max(124, Math.min(260, idealCardW, hCap)));
+      cardW = size;
+      cardH = size;
+    } else if (coverStyle === 'wide') {
+      const hCap = h * (isBigPic ? 0.21 : 0.185);
+      cardW = Math.round(Math.max(196, Math.min(360, idealCardW * 1.48, hCap * (16 / 9))));
+      cardH = Math.round(cardW * 9 / 16);
+    } else {
+      // Poster 2:3 (default)
+      const hCap = h * (isBigPic ? 0.30 : (isHandheld ? 0.28 : 0.265));
+      const wFromH = hCap * (2 / 3);
+      cardW = Math.round(Math.max(120, Math.min(238, idealCardW, wFromH)));
+      cardH = Math.round(cardW * 1.5);
+    }
+
+    rootStyle.setProperty('--card-w', `${cardW}px`);
+    rootStyle.setProperty('--card-h', `${cardH}px`);
+  }
+
+  let adaptiveResizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(adaptiveResizeTimer);
+    adaptiveResizeTimer = setTimeout(applyAdaptiveDisplayLayout, 90);
+  });
+
+  applyAdaptiveDisplayLayout();
   init();
 })();

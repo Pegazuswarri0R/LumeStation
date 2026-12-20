@@ -5,6 +5,26 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v3.1.5] — 2026-12-20
+
+### Layout Auto-Adaptativo por Resolução, Controle 100% na Biblioteca, Captura Automática Epic/GOG, YouTube PIP Cinema & Beta Testers
+- **🖥 Detecção Automática de Resolução & Zoom Proporcional das Capas (`wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Novo motor responsivo que detecta automaticamente resolução, proporção e escala DPI da tela (`Ultrawide 21:9`, `16:9 1080p/1440p`, `Compact HD 1366×768 / 1536×864 / 1600×900 / 1280×800` e `Narrow / 4:3`).
+  - Ajusta automaticamente o **zoom das capas (`--card-w` / `--card-h`)** e a **barra superior fluida** para que menus, botões e capas nunca quebrem nem fiquem desproporcionais em monitores não-widescreen ou notebooks!
+- **🕹 Navegação 100% por Controle na Biblioteca & Cabeçalho (`wwwroot/app.js`):**
+  - Motor espacial 2D atualizado com suporte por fileiras: usando **Analógico Esquerdo ou D-Pad (`▲`)**, o foco agora sobe suavemente dos cards → filtros → busca → ações rápidas (`+ Emulador / + Recomp / + .exe / ✨ Capas`) → **faixa superior de lojas (`.orbit-store-pill`)** → **barra de abas principal**, sem precisar usar o analógico direito como mouse!
+- **📦 Detecção Local Automática + Captura Automática de JSON para Epic, GOG & Heroic (`Services/LibraryScanner.cs`, `Services/StoreAccountsService.cs`, `StoreLoginForm.cs`, `Program.cs`):**
+  - **Auto-detecção no boot:** lê automaticamente `catcache.bin`, `LauncherInstalled.dat`, `galaxy-2.0.db`, arquivos `goggame-*.info` em todos os discos e caches do **Heroic Games Launcher / Legendary**, além do botão rápido **`↻`** também para o **GOG**.
+  - **Captura automática no login web:** ao fazer login na **Epic**, **GOG** ou **Steam**, o LumeStation agora captura o JSON da biblioteca **automaticamente** (com envio de `x-xsrf-token` na Epic e auto-paginação), sem precisar copiar/colar JSON manualmente.
+  - **Conexão direta na Biblioteca:** clicar em qualquer loja zerada na Biblioteca exibe na hora os botões **`🔑 Conectar e Sincronizar`** e **`↻ Detectar Cache Local`**.
+- **🎬 Cinema Automático no YouTube PIP (`PipPlayerForm.cs`):**
+  - Ao abrir qualquer vídeo ou live do YouTube (`/watch` ou `/live/`) no PIP, o cabeçalho (`Premium BR`, busca, botão `+ Criar`), comentários e barra de rolagem são ocultados automaticamente — exibindo apenas o vídeo puro preenchendo 100% da janela PIP (restaurando a busca ao voltar com `←`).
+- **⏻ Botão Sair Direto na Tela Inicial & 🏆 Hall da Fama dos Beta Testers (`wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Novo botão **`⏻`** de acesso rápido para sair do LumeStation direto no topo da tela inicial.
+  - Novo painel de **Agradecimentos Especiais aos Beta Testers** em **Sistema / Configurações**: **JuniorThrash**, **Edu_Barros**, **~[R]afa[XSS]**, **Manobiro** e **MasterDee**!
+
+---
+
 ## [v3.1.4] — 2026-12-18
 
 ### Sincronização Completa da Biblioteca Xbox PC / Game Pass (+600 Jogos com Capas HD & Instalação Direta)

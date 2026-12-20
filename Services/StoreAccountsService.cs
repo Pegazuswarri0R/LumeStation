@@ -65,7 +65,10 @@ public sealed class StoreAccountsService
         _data = new StoreAccountsData();
         Load();
         if (_profiles.ActiveProfile.Id == "default")
+        {
             DetectLocalSteamAccountIfUnset();
+            DetectLocalEpicAndGogCachesIfUnset();
+        }
     }
 
     private static HttpClient CreateHttp()
@@ -380,6 +383,44 @@ public sealed class StoreAccountsService
             catch { }
         }
 
+        // Also check Heroic Games Launcher / Legendary local Epic library cache
+        string[] heroicEpicCaches =
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "store_cache", "legendary_library.json")
+        };
+        foreach (var hc in heroicEpicCaches)
+        {
+            if (!File.Exists(hc)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(hc));
+                if (doc.RootElement.TryGetProperty("library", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var title = el.TryGetProperty("title", out var t) ? t.GetString()?.Trim() : null;
+                        var appName = el.TryGetProperty("app_name", out var an) ? an.GetString()?.Trim() : null;
+                        var cover = el.TryGetProperty("art_square", out var asq) ? asq.GetString() : (el.TryGetProperty("art_cover", out var ac) ? ac.GetString() : null);
+                        var hero = el.TryGetProperty("art_cover", out var ah) ? ah.GetString() : cover;
+                        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(appName)) continue;
+                        if (!seenTitles.Add(title)) continue;
+                        list.Add(new OwnedGameRecord
+                        {
+                            Id = $"epic:{appName}",
+                            Name = title,
+                            Platform = "epic",
+                            PlatformLabel = "Epic Games",
+                            AppId = appName,
+                            InstallUri = $"com.epicgames.launcher://apps/{appName}?action=install",
+                            CoverUrl = cover,
+                            HeroUrl = hero
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
         if (extraSessionGames != null)
         {
             foreach (var g in extraSessionGames)
@@ -396,7 +437,131 @@ public sealed class StoreAccountsService
 
         var existingName = _data.Accounts.TryGetValue("epic", out var prev) ? prev.DisplayName : null;
         SaveAccountSync("epic", displayName ?? existingName ?? "Conta Epic Games", null, list);
-        return (true, $"Epic Games sincronizada ({list.Count} jogos na conta).", list.Count);
+        return (list.Count > 0, list.Count > 0
+            ? $"Epic Games sincronizada ({list.Count} jogos na conta)."
+            : "Nenhum cache local da Epic encontrado. Clique em 'Conta / Sincronizar' para conectar sua conta Epic.", list.Count);
+    }
+
+    /// <summary>
+    /// Reads locally cached GOG Galaxy library from Heroic (gog_library.json) or GOG Galaxy 2.0 SQLite DB
+    /// (safe read-shared binary JSON piece scan — works even while GOG Galaxy is open, zero native DLL needed!).
+    /// </summary>
+    public (bool Ok, string Message, int Count) SyncGogLocalCatalog(string? displayName = null, List<OwnedGameRecord>? extraSessionGames = null)
+    {
+        var list = new List<OwnedGameRecord>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddGog(string id, string title, string? cover, string? hero)
+        {
+            var clean = (title ?? "").Trim();
+            if (clean.Length < 2 || clean.Length > 110) return;
+            if (!seenIds.Add(id) || !seenTitles.Add(clean)) return;
+            list.Add(new OwnedGameRecord
+            {
+                Id = $"gog:{id}",
+                Name = clean,
+                Platform = "gog",
+                PlatformLabel = "GOG Galaxy",
+                AppId = id,
+                InstallUri = $"goggalaxy://openGameView/{id}",
+                CoverUrl = string.IsNullOrWhiteSpace(cover) ? null : cover,
+                HeroUrl = string.IsNullOrWhiteSpace(hero) ? (string.IsNullOrWhiteSpace(cover) ? null : cover) : hero
+            });
+        }
+
+        // 1. Heroic GOG store_cache/gog_library.json
+        var heroicGogCache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "store_cache", "gog_library.json");
+        if (File.Exists(heroicGogCache))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(heroicGogCache));
+                if (doc.RootElement.TryGetProperty("games", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var id = el.TryGetProperty("app_name", out var a) ? a.GetString() : null;
+                        var title = el.TryGetProperty("title", out var t) ? t.GetString() : null;
+                        var cover = el.TryGetProperty("art_square", out var asq) ? asq.GetString() : (el.TryGetProperty("art_cover", out var ac) ? ac.GetString() : null);
+                        var hero = el.TryGetProperty("art_cover", out var ah) ? ah.GetString() : cover;
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(title))
+                            AddGog(id, title, cover, hero);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // 2. GOG Galaxy 2.0 local DB (C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db)
+        // Extracts owned gog_<id> JSON title pieces cleanly via FileShare.ReadWrite without locking Galaxy!
+        var galaxyDb = @"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db";
+        if (File.Exists(galaxyDb))
+        {
+            try
+            {
+                using var fs = new FileStream(galaxyDb, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var len = (int)Math.Min(fs.Length, 48 * 1024 * 1024);
+                var bytes = new byte[len];
+                int read = fs.Read(bytes, 0, len);
+                var text = System.Text.Encoding.UTF8.GetString(bytes, 0, read);
+
+                // Match GOG Galaxy 2.0 GamePieces rows containing gog_<numericId> near {"title":"..."}
+                foreach (Match m in Regex.Matches(text, @"gog_(\d{8,12})[^\r\n\{\}]{0,120}\{""title"":""([^""\\]{2,95})"""))
+                {
+                    var gid = m.Groups[1].Value;
+                    var title = m.Groups[2].Value;
+                    if (Regex.IsMatch(title, @"^(soundtrack|wallpaper|avatar|manual|artbook|bonus content|dlc)\b", RegexOptions.IgnoreCase))
+                        continue;
+                    AddGog(gid, title, null, null);
+                }
+            }
+            catch { }
+        }
+
+        if (extraSessionGames != null)
+        {
+            foreach (var g in extraSessionGames)
+                AddGog(g.AppId ?? g.Id.Replace("gog:", ""), g.Name, g.CoverUrl, g.HeroUrl);
+        }
+        else if (list.Count == 0 && _data.OwnedByStore.TryGetValue("gog", out var prevOwned) && prevOwned.Count > 0)
+        {
+            list.AddRange(prevOwned);
+        }
+
+        if (list.Count == 0)
+            return (false, "Nenhum cache local do GOG Galaxy encontrado. Clique em 'Conta / Sincronizar' para conectar sua conta GOG.", 0);
+
+        var existingName = _data.Accounts.TryGetValue("gog", out var prev) ? prev.DisplayName : null;
+        SaveAccountSync("gog", displayName ?? existingName ?? "Conta GOG", null, list);
+        return (true, $"GOG Galaxy sincronizada ({list.Count} jogos na conta).", list.Count);
+    }
+
+    private void DetectLocalEpicAndGogCachesIfUnset()
+    {
+        try
+        {
+            bool hasEpicOwned = _data.OwnedByStore.TryGetValue("epic", out var el) && el.Count > 0;
+            if (!hasEpicOwned &&
+                (File.Exists(@"C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin") ||
+                 File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "store_cache", "legendary_library.json"))))
+            {
+                SyncEpicLocalCatalog();
+            }
+        }
+        catch { }
+
+        try
+        {
+            bool hasGogOwned = _data.OwnedByStore.TryGetValue("gog", out var gl) && gl.Count > 0;
+            if (!hasGogOwned &&
+                (File.Exists(@"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db") ||
+                 File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "store_cache", "gog_library.json"))))
+            {
+                SyncGogLocalCatalog();
+            }
+        }
+        catch { }
     }
 
     // ─────────────────────────── XBOX PC / GAME PASS + MICROSOFT DISPLAYCATALOG SYNC ───────────────────────────

@@ -8449,3 +8449,200 @@ body[data-bigpicture="true"] .app-credit-badge {
   box-shadow: 0 0 10px #c084fc;
   animation: gmPulse 1.5s infinite;
 }
+
+/* Header Quick Power/Exit Button */
+.util-icon-btn.danger-hdr {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.28);
+  background: rgba(239, 68, 68, 0.10);
+}
+.util-icon-btn.danger-hdr:hover,
+.util-icon-btn.danger-hdr.pad-focus {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: #f87171;
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.45);
+}
+
+/* ═══════════════════ BETA TESTERS HALL OF FAME PANEL ═══════════════════ */
+.testers-panel {
+  grid-column: 1 / -1;
+  background: linear-gradient(150deg, rgba(16, 24, 46, 0.92), rgba(14, 16, 30, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.testers-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.testers-kicker {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #38bdf8;
+  margin-bottom: 4px;
+}
+.testers-head h3 {
+  margin: 0 0 6px;
+  font-size: 1.18rem;
+}
+.testers-sub {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.testers-creator-pill {
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: #e0f2fe;
+  white-space: nowrap;
+}
+.testers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+.tester-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+.tester-chip:hover {
+  transform: translateY(-2px);
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.09);
+}
+.tester-chip .tester-ico {
+  font-size: 1.25rem;
+}
+.tester-chip strong {
+  font-size: 0.94rem;
+  color: #f8fafc;
+  flex: 1;
+}
+.tester-chip small {
+  font-size: 0.72rem;
+  color: #38bdf8;
+  opacity: 0.9;
+}
+
+/* ═══════════════════ AUTO-ADAPTIVE DISPLAY & NON-WIDESCREEN LAYOUT (v3.1.5) ═══════════════════ */
+/* Fluid header typography & anti-overflow so 16:9 (1920x1080, 1600x900, 1366x768, 1280x800, 4:3) never clips */
+.console-header {
+  padding: clamp(10px, 1.4vh, 18px) clamp(14px, 3vw, 4.2vw) 6px;
+}
+.header-primary {
+  flex-wrap: nowrap;
+  gap: clamp(8px, 1.2vw, 20px);
+  min-width: 0;
+}
+.primary-nav {
+  gap: clamp(10px, 1.35vw, 26px);
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.primary-nav::-webkit-scrollbar { display: none; }
+.pnav-item {
+  font-size: clamp(0.94rem, 1.12vw, 1.46rem);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.header-utilities {
+  gap: clamp(5px, 0.58vw, 13px);
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+/* Standard 16:9 (1920x1080 / 1720-2100px): slightly tighter header buttons so everything fits cleanly in 1 row */
+body[data-viewport="standard-hd"] .gamemode-hdr-btn,
+body[data-viewport="standard-hd"] .bp-hdr-btn {
+  padding: 5px 9px;
+  font-size: 0.76rem;
+}
+body[data-viewport="standard-hd"] .pad-indicator {
+  padding: 4px 8px;
+  font-size: 0.75rem;
+}
+body[data-viewport="standard-hd"] .util-icon-btn {
+  width: 32px;
+  height: 32px;
+  font-size: 0.88rem;
+}
+body[data-viewport="standard-hd"] .profile-chip {
+  padding: 3px 9px 3px 4px;
+}
+
+/* Compact HD (1260px - 1719px: 1366x768, 1536x864 [1080p@125%], 1600x900, 1280x800) & Narrow (<1260px / 4:3) */
+body[data-viewport="compact-hd"] .header-primary,
+body[data-viewport="narrow"] .header-primary {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 10px;
+}
+body[data-viewport="compact-hd"] .primary-nav,
+body[data-viewport="narrow"] .primary-nav {
+  order: 1;
+  flex: 1 1 auto;
+  gap: clamp(10px, 1.5vw, 20px);
+}
+body[data-viewport="compact-hd"] .header-utilities,
+body[data-viewport="narrow"] .header-utilities {
+  order: 2;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+body[data-viewport="compact-hd"] .gamemode-hdr-btn,
+body[data-viewport="compact-hd"] .bp-hdr-btn,
+body[data-viewport="narrow"] .gamemode-hdr-btn,
+body[data-viewport="narrow"] .bp-hdr-btn {
+  padding: 4px 8px;
+  font-size: 0.73rem;
+}
+body[data-viewport="compact-hd"] .util-icon-btn,
+body[data-viewport="narrow"] .util-icon-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 0.84rem;
+}
+body[data-viewport="compact-hd"] .datetime-block .date-label,
+body[data-viewport="narrow"] .datetime-block .date-label,
+body[data-viewport="narrow"] .profile-chip-name,
+body[data-viewport="narrow"] #pad-label {
+  display: none;
+}
+
+/* Non-widescreen & Narrow content grids: ensure ZERO horizontal overflow or crushed cards */
+body[data-viewport="compact-hd"] .library-grid,
+body[data-viewport="narrow"] .library-grid {
+  gap: 14px;
+}
+body[data-viewport="narrow"] .stores-grid {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+body[data-viewport="narrow"] .orbit-store-bar,
+body[data-viewport="compact-hd"] .orbit-store-bar {
+  padding: 10px 12px;
+  gap: 8px;
+}
+body[data-viewport="narrow"] .sys-settings-grid {
+  grid-template-columns: 1fr;
+}
+body[data-aspect="square-4x3"] .hero-title {
+  font-size: clamp(1.5rem, 3.2vw, 2.4rem);
+}

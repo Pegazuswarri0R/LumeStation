@@ -474,46 +474,136 @@ public sealed class LibraryScanner
     private List<GameItem> ScanEpic()
     {
         var list = new List<GameItem>();
-        var manifestsDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
-        if (!Directory.Exists(manifestsDir)) return list;
+        var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var file in Directory.GetFiles(manifestsDir, "*.item"))
+        // 1. Official Epic Manifests (*.item)
+        var manifestsDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        if (Directory.Exists(manifestsDir))
+        {
+            foreach (var file in Directory.GetFiles(manifestsDir, "*.item"))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    var root = doc.RootElement;
+                    var name = root.TryGetProperty("DisplayName", out var dn) ? dn.GetString() : null;
+                    var appName = root.TryGetProperty("AppName", out var an) ? an.GetString() : null;
+                    var catalogNs = root.TryGetProperty("CatalogNamespace", out var ns) ? ns.GetString() : null;
+                    var catalogItem = root.TryGetProperty("CatalogItemId", out var ci) ? ci.GetString() : null;
+                    var installDir = root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+                    var launchExe = root.TryGetProperty("LaunchExecutable", out var le) ? le.GetString() : null;
+                    long size = root.TryGetProperty("InstallSize", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
+
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(appName)) continue;
+                    if (!seenApps.Add(appName)) continue;
+
+                    var fullExe = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(launchExe)
+                        ? Path.Combine(installDir, launchExe)
+                        : null;
+
+                    var uri = !string.IsNullOrWhiteSpace(catalogNs) && !string.IsNullOrWhiteSpace(catalogItem)
+                        ? $"com.epicgames.launcher://apps/{catalogNs}%3A{catalogItem}%3A{appName}?action=launch&silent=true"
+                        : $"com.epicgames.launcher://apps/{appName}?action=launch&silent=true";
+
+                    list.Add(new GameItem
+                    {
+                        Id = $"epic:{appName}",
+                        Name = name,
+                        Platform = "epic",
+                        PlatformLabel = "Epic Games",
+                        AppId = appName,
+                        LaunchUri = uri,
+                        ExePath = fullExe,
+                        InstallDir = installDir,
+                        SizeBytes = size,
+                        AccentHue = PickHue(name)
+                    });
+                }
+                catch { }
+            }
+        }
+
+        // 2. Official Epic LauncherInstalled.dat (catches games installed even if .item manifests were relocated)
+        var launcherDat = @"C:\ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat";
+        if (File.Exists(launcherDat))
         {
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(file));
-                var root = doc.RootElement;
-                var name = root.TryGetProperty("DisplayName", out var dn) ? dn.GetString() : null;
-                var appName = root.TryGetProperty("AppName", out var an) ? an.GetString() : null;
-                var catalogNs = root.TryGetProperty("CatalogNamespace", out var ns) ? ns.GetString() : null;
-                var catalogItem = root.TryGetProperty("CatalogItemId", out var ci) ? ci.GetString() : null;
-                var installDir = root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
-                var launchExe = root.TryGetProperty("LaunchExecutable", out var le) ? le.GetString() : null;
-                long size = root.TryGetProperty("InstallSize", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
-
-                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(appName)) continue;
-
-                var fullExe = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(launchExe)
-                    ? Path.Combine(installDir, launchExe)
-                    : null;
-
-                var uri = !string.IsNullOrWhiteSpace(catalogNs) && !string.IsNullOrWhiteSpace(catalogItem)
-                    ? $"com.epicgames.launcher://apps/{catalogNs}%3A{catalogItem}%3A{appName}?action=launch&silent=true"
-                    : $"com.epicgames.launcher://apps/{appName}?action=launch&silent=true";
-
-                list.Add(new GameItem
+                using var doc = JsonDocument.Parse(File.ReadAllText(launcherDat));
+                if (doc.RootElement.TryGetProperty("InstallationList", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 {
-                    Id = $"epic:{appName}",
-                    Name = name,
-                    Platform = "epic",
-                    PlatformLabel = "Epic Games",
-                    AppId = appName,
-                    LaunchUri = uri,
-                    ExePath = fullExe,
-                    InstallDir = installDir,
-                    SizeBytes = size,
-                    AccentHue = PickHue(name)
-                });
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var appName = el.TryGetProperty("AppName", out var an) ? an.GetString() : null;
+                        var installDir = el.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+                        var ns = el.TryGetProperty("NamespaceId", out var nse) ? nse.GetString() : null;
+                        var itemId = el.TryGetProperty("ItemId", out var ie) ? ie.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(appName) || string.IsNullOrWhiteSpace(installDir)) continue;
+                        if (appName.StartsWith("UE_", StringComparison.OrdinalIgnoreCase)) continue; // skip Unreal Engine editors
+                        if (!Directory.Exists(installDir) || !seenApps.Add(appName)) continue;
+
+                        var folderName = Path.GetFileName(installDir.TrimEnd('\\', '/'));
+                        if (string.IsNullOrWhiteSpace(folderName)) folderName = appName;
+                        var exe = FindMainExeInDir(installDir);
+                        var uri = !string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(itemId)
+                            ? $"com.epicgames.launcher://apps/{ns}%3A{itemId}%3A{appName}?action=launch&silent=true"
+                            : $"com.epicgames.launcher://apps/{appName}?action=launch&silent=true";
+
+                        list.Add(new GameItem
+                        {
+                            Id = $"epic:{appName}",
+                            Name = folderName,
+                            Platform = "epic",
+                            PlatformLabel = "Epic Games",
+                            AppId = appName,
+                            LaunchUri = uri,
+                            ExePath = exe,
+                            InstallDir = installDir,
+                            AccentHue = PickHue(folderName)
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // 3. Heroic Games Launcher / Legendary installed Epic games
+        string[] heroicInstalledPaths =
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "legendaryConfig", "legendary", "installed.json"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "legendary", "installed.json")
+        };
+        foreach (var hp in heroicInstalledPaths)
+        {
+            if (!File.Exists(hp)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(hp));
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    var el = prop.Value;
+                    var appName = prop.Name;
+                    var title = el.TryGetProperty("title", out var t) ? t.GetString() : null;
+                    var installPath = el.TryGetProperty("install_path", out var ip) ? ip.GetString() : null;
+                    var relExe = el.TryGetProperty("executable", out var ex) ? ex.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(installPath) || !Directory.Exists(installPath)) continue;
+                    if (!seenApps.Add(appName)) continue;
+
+                    var fullExe = !string.IsNullOrWhiteSpace(relExe) ? Path.Combine(installPath, relExe) : FindMainExeInDir(installPath);
+                    list.Add(new GameItem
+                    {
+                        Id = $"epic:{appName}",
+                        Name = title.Trim(),
+                        Platform = "epic",
+                        PlatformLabel = "Epic Games",
+                        AppId = appName,
+                        LaunchUri = $"com.epicgames.launcher://apps/{appName}?action=launch&silent=true",
+                        ExePath = fullExe,
+                        InstallDir = installPath,
+                        AccentHue = PickHue(title)
+                    });
+                }
             }
             catch { }
         }
@@ -569,6 +659,118 @@ public sealed class LibraryScanner
         ReadGogRoot(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\GOG.com\Games");
         ReadGogRoot(Registry.LocalMachine, @"SOFTWARE\GOG.com\Games");
         ReadGogRoot(Registry.CurrentUser, @"SOFTWARE\GOG.com\Games");
+
+        // 2. Heroic GOG installed.json
+        var heroicGog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "heroic", "gog_store", "installed.json");
+        if (File.Exists(heroicGog))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(heroicGog));
+                if (doc.RootElement.TryGetProperty("installed", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        var appId = el.TryGetProperty("appName", out var a) ? a.GetString() : null;
+                        var installPath = el.TryGetProperty("install_path", out var ip) ? ip.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(installPath) || !Directory.Exists(installPath)) continue;
+                        if (!seenIds.Add(appId)) continue;
+                        var title = Path.GetFileName(installPath.TrimEnd('\\', '/'));
+                        var infoFile = Path.Combine(installPath, $"goggame-{appId}.info");
+                        if (File.Exists(infoFile))
+                        {
+                            try
+                            {
+                                using var idoc = JsonDocument.Parse(File.ReadAllText(infoFile));
+                                if (idoc.RootElement.TryGetProperty("name", out var nm) && !string.IsNullOrWhiteSpace(nm.GetString()))
+                                    title = nm.GetString()!.Trim();
+                            }
+                            catch { }
+                        }
+                        var exe = FindMainExeInDir(installPath);
+                        if (string.IsNullOrWhiteSpace(exe)) continue;
+                        list.Add(new GameItem
+                        {
+                            Id = $"gog:{appId}",
+                            Name = title,
+                            Platform = "gog",
+                            PlatformLabel = "GOG Galaxy",
+                            AppId = appId,
+                            ExePath = exe,
+                            InstallDir = installPath,
+                            AccentHue = "#a855f7"
+                        });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // 3. Scan common GOG Games folders across all fixed drives for goggame-*.info (survives Windows reinstalls!)
+        try
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                string[] roots =
+                {
+                    Path.Combine(drv.RootDirectory.FullName, "GOG Games"),
+                    Path.Combine(drv.RootDirectory.FullName, "Games", "GOG"),
+                    Path.Combine(drv.RootDirectory.FullName, "Program Files (x86)", "GOG Galaxy", "Games"),
+                    Path.Combine(drv.RootDirectory.FullName, "Program Files", "GOG Galaxy", "Games")
+                };
+                foreach (var gogRoot in roots)
+                {
+                    if (!Directory.Exists(gogRoot)) continue;
+                    foreach (var gameDir in Directory.GetDirectories(gogRoot))
+                    {
+                        try
+                        {
+                            var info = Directory.GetFiles(gameDir, "goggame-*.info").FirstOrDefault();
+                            if (info == null) continue;
+                            using var idoc = JsonDocument.Parse(File.ReadAllText(info));
+                            var root = idoc.RootElement;
+                            var gid = root.TryGetProperty("gameId", out var ge) ? ge.ToString() : null;
+                            var name = root.TryGetProperty("name", out var ne) ? ne.GetString()?.Trim() : null;
+                            if (string.IsNullOrWhiteSpace(gid) || string.IsNullOrWhiteSpace(name) || !seenIds.Add(gid)) continue;
+
+                            string? exe = null;
+                            if (root.TryGetProperty("playTasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var t in tasks.EnumerateArray())
+                                {
+                                    if (t.TryGetProperty("path", out var tp))
+                                    {
+                                        var cand = Path.Combine(gameDir, tp.GetString() ?? "");
+                                        if (File.Exists(cand) && cand.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            exe = cand;
+                                            if (t.TryGetProperty("isPrimary", out var ip) && ip.ValueKind == JsonValueKind.True) break;
+                                        }
+                                    }
+                                }
+                            }
+                            exe ??= FindMainExeInDir(gameDir);
+                            if (string.IsNullOrWhiteSpace(exe)) continue;
+
+                            list.Add(new GameItem
+                            {
+                                Id = $"gog:{gid}",
+                                Name = name,
+                                Platform = "gog",
+                                PlatformLabel = "GOG Galaxy",
+                                AppId = gid,
+                                ExePath = exe,
+                                InstallDir = gameDir,
+                                AccentHue = "#a855f7"
+                            });
+                        }
+                        catch { }
+                    }
+                }
+            }
+        }
+        catch { }
 
         return list;
     }

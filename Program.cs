@@ -1816,6 +1816,11 @@ internal sealed class MainForm : Form
                         var r = await _accounts.SyncXboxCatalogAsync();
                         ok = r.Ok; msg = r.Message;
                     }
+                    else if (store.Equals("gog", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var r = _accounts.SyncGogLocalCatalog();
+                        ok = r.Ok; msg = r.Message;
+                    }
                     var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
                     result = new { ok, message = msg, accounts = _accounts.GetAccountsSnapshot(), games };
                     break;

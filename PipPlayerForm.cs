@@ -483,12 +483,19 @@ internal sealed class PipPlayerForm : Form
                 if (Directory.Exists(_wwwrootDir))
                     core.SetVirtualHostNameToFolderMapping("lume.app", _wwwrootDir, CoreWebView2HostResourceAccessKind.Allow);
 
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(YouTubePipAutoCinemaScript);
+
                 IptvStreamProxy.EnsureStarted();
-                core.SourceChanged += async (_, _) => await DetectPipServiceLoginAsync(core);
+                core.SourceChanged += async (_, _) =>
+                {
+                    await DetectPipServiceLoginAsync(core);
+                    try { await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();"); } catch { }
+                };
                 core.NavigationCompleted += async (_, _) =>
                 {
                     ApplyPipVolume();
                     await DetectPipServiceLoginAsync(core);
+                    try { await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();"); } catch { }
                 };
                 _ = Task.Run(async () =>
                 {
@@ -555,6 +562,129 @@ internal sealed class PipPlayerForm : Form
             _web.CoreWebView2.Navigate(_pendingUrl);
         }
     }
+
+    private const string YouTubePipAutoCinemaScript = @"
+(() => {
+  try {
+    if (!/(^|\.)youtube\.com$/i.test(location.hostname) || /^music\.youtube\.com$/i.test(location.hostname)) return;
+    if (window.__lumeYtPipInstalled) { window.__lumeSyncYtPip && window.__lumeSyncYtPip(); return; }
+    window.__lumeYtPipInstalled = true;
+
+    const ensureStyle = () => {
+      if (document.getElementById('lume-yt-pip-css')) return;
+      const st = document.createElement('style');
+      st.id = 'lume-yt-pip-css';
+      st.textContent = `
+        /* Sleek thin scrollbar while browsing YouTube Home/Search in PIP */
+        ::-webkit-scrollbar { width: 6px !important; height: 6px !important; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22) !important; border-radius: 99px !important; }
+        ::-webkit-scrollbar-track { background: transparent !important; }
+
+        /* Pure Video-Only Auto-Cinema Mode when playing /watch or /live inside LumeStation PIP */
+        html.lume-yt-pip-watch,
+        html.lume-yt-pip-watch body,
+        html.lume-yt-pip-watch ytd-app {
+          overflow: hidden !important;
+          background: #000 !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          --ytd-toolbar-height: 0px !important;
+          --ytd-masthead-height: 0px !important;
+        }
+        html.lume-yt-pip-watch #masthead-container,
+        html.lume-yt-pip-watch ytd-masthead,
+        html.lume-yt-pip-watch #guide,
+        html.lume-yt-pip-watch tp-yt-app-drawer,
+        html.lume-yt-pip-watch ytd-mini-guide-renderer,
+        html.lume-yt-pip-watch #secondary,
+        html.lume-yt-pip-watch #below,
+        html.lume-yt-pip-watch #comments,
+        html.lume-yt-pip-watch #related,
+        html.lume-yt-pip-watch ytd-merch-shelf-renderer,
+        html.lume-yt-pip-watch .ytp-ce-element,
+        html.lume-yt-pip-watch ytd-watch-metadata {
+          display: none !important;
+          visibility: hidden !important;
+        }
+        html.lume-yt-pip-watch #page-manager,
+        html.lume-yt-pip-watch ytd-watch-flexy,
+        html.lume-yt-pip-watch #columns,
+        html.lume-yt-pip-watch #primary,
+        html.lume-yt-pip-watch #primary-inner,
+        html.lume-yt-pip-watch #player,
+        html.lume-yt-pip-watch #player-container-outer,
+        html.lume-yt-pip-watch #player-container-inner,
+        html.lume-yt-pip-watch #player-container,
+        html.lume-yt-pip-watch ytd-player,
+        html.lume-yt-pip-watch #ytd-player {
+          margin: 0 !important;
+          padding: 0 !important;
+          transform: none !important;
+          contain: none !important;
+          overflow: visible !important;
+        }
+        html.lume-yt-pip-watch #movie_player {
+          position: fixed !important;
+          inset: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: 100vw !important;
+          max-height: 100vh !important;
+          z-index: 2147483000 !important;
+          background: #000 !important;
+        }
+        html.lume-yt-pip-watch #movie_player .html5-video-container {
+          position: fixed !important;
+          inset: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+        }
+        html.lume-yt-pip-watch #movie_player video.html5-main-video {
+          position: fixed !important;
+          inset: 0 !important;
+          left: 0 !important;
+          top: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          object-fit: contain !important;
+          background: #000 !important;
+        }
+        html.lume-yt-pip-watch #movie_player .ytp-chrome-bottom {
+          left: 12px !important;
+          width: calc(100vw - 24px) !important;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(st);
+    };
+
+    let lastWatchState = null;
+    const syncState = () => {
+      try {
+        ensureStyle();
+        const p = (location.pathname || '').toLowerCase();
+        const isWatch = p === '/watch' || p.startsWith('/watch/') || p.startsWith('/live/');
+        document.documentElement.classList.toggle('lume-yt-pip-watch', isWatch);
+        if (isWatch !== lastWatchState) {
+          lastWatchState = isWatch;
+          if (isWatch) {
+            window.scrollTo(0, 0);
+            setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch {} }, 120);
+            setTimeout(() => { try { window.dispatchEvent(new Event('resize')); } catch {} }, 550);
+          }
+        }
+      } catch {}
+    };
+
+    window.__lumeSyncYtPip = syncState;
+    window.addEventListener('yt-navigate-finish', syncState, true);
+    window.addEventListener('popstate', syncState, true);
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', syncState, { once: true });
+    }
+    syncState();
+    setInterval(syncState, 700);
+  } catch {}
+})();";
 
     /// <summary>
     /// Controls volume ONLY inside this PIP WebView2 window (YouTube, Netflix, Disney+, IPTV...),
