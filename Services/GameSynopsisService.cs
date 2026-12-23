@@ -12,7 +12,10 @@ public sealed class GameSynopsisDto
     public string Source { get; set; } = ""; // "Steam Store BR" | "Resumo IA" | "Wikipedia PT" | "Catálogo Recomp"
     public string Genres { get; set; } = "";
     public string Developer { get; set; } = "";
+    public string Publisher { get; set; } = "";
     public string ReleaseDate { get; set; } = "";
+    public int MetacriticScore { get; set; }
+    public List<string> Screenshots { get; set; } = new();
     public long CachedAt { get; set; }
 }
 
@@ -89,7 +92,9 @@ public sealed class GameSynopsisService
     {
         lock (_lock)
         {
-            if (_cache.TryGetValue(game.Id, out var hit) && !string.IsNullOrWhiteSpace(hit.Summary))
+            if (_cache.TryGetValue(game.Id, out var hit) &&
+                !string.IsNullOrWhiteSpace(hit.Summary) &&
+                (hit.Screenshots is { Count: > 0 } || hit.Source != "Steam Store BR"))
                 return hit;
         }
 
@@ -195,9 +200,38 @@ public sealed class GameSynopsisService
                 }
             }
 
+            string pub = "";
+            if (data.TryGetProperty("publishers", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var p in pArr.EnumerateArray())
+                {
+                    if (p.GetString() is { Length: > 0 } ps) { pub = ps; break; }
+                }
+            }
+
             string rel = "";
             if (data.TryGetProperty("release_date", out var rd) && rd.TryGetProperty("date", out var dt))
                 rel = dt.GetString() ?? "";
+
+            int metaScore = 0;
+            if (data.TryGetProperty("metacritic", out var mc) && mc.TryGetProperty("score", out var scEl) && scEl.TryGetInt32(out var sc))
+                metaScore = sc;
+
+            var screenshots = new List<string>();
+            if (data.TryGetProperty("screenshots", out var shArr) && shArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sh in shArr.EnumerateArray())
+                {
+                    var full = sh.TryGetProperty("path_full", out var pf) ? pf.GetString() : null;
+                    var thumb = sh.TryGetProperty("path_thumbnail", out var pt) ? pt.GetString() : null;
+                    var chosen = !string.IsNullOrWhiteSpace(full) ? full : thumb;
+                    if (!string.IsNullOrWhiteSpace(chosen))
+                    {
+                        screenshots.Add(chosen);
+                        if (screenshots.Count >= 6) break;
+                    }
+                }
+            }
 
             return new GameSynopsisDto
             {
@@ -206,7 +240,10 @@ public sealed class GameSynopsisService
                 Source = "Steam Store BR",
                 Genres = genres,
                 Developer = dev,
+                Publisher = pub,
                 ReleaseDate = rel,
+                MetacriticScore = metaScore,
+                Screenshots = screenshots,
                 CachedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
         }

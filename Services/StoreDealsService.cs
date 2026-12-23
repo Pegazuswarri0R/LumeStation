@@ -35,6 +35,18 @@ public sealed class StoreDealOffer
     public string BuyUrl { get; set; } = "";
 }
 
+public sealed class EpicFreeGameItem
+{
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string ThumbUrl { get; set; } = "";
+    public string ClaimUrl { get; set; } = "https://store.epicgames.com/pt-BR/free-games";
+    public string OriginalPrice { get; set; } = "";
+    public string PeriodLabel { get; set; } = "";
+    public bool IsCurrent { get; set; }
+    public bool IsUpcoming { get; set; }
+}
+
 /// <summary>
 /// Live PC game deals &amp; multi-store price comparator in Brazilian Reais (R$):
 ///  - Official regional BRL prices from Steam Brazil (cc=br) for Steam titles &amp; featured specials
@@ -74,6 +86,7 @@ public sealed class StoreDealsService
     private readonly ConcurrentDictionary<string, (long CachedAt, List<StoreDealItem> Items)> _dealsCache = new();
     private (long CachedAt, List<StoreDealItem> Items) _brFeaturedCache;
     private (long CachedAt, List<StoreDealItem> Items) _instantGamingCache;
+    private (long CachedAt, List<EpicFreeGameItem> Items) _epicFreeCache;
     private double _usdToBrl = 5.70;
     private long _fxCachedAt;
 
@@ -707,6 +720,142 @@ public sealed class StoreDealsService
 
     private static string FormatBrlValue(double brl) =>
         brl <= 0.001 ? "Grátis" : $"R$ {brl.ToString("N2", PtBr)}";
+
+    public async Task<(bool Ok, List<EpicFreeGameItem> Items, string? Error)> GetEpicFreeGamesAsync(bool forceRefresh = false)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (!forceRefresh && _epicFreeCache.Items is { Count: > 0 } && (now - _epicFreeCache.CachedAt) < 30 * 60_000L)
+            return (true, _epicFreeCache.Items, null);
+
+        try
+        {
+            const string url = "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions?locale=pt-BR&country=BR&allowCountries=BR";
+            var json = await Http.GetStringAsync(url);
+            using var doc = JsonDocument.Parse(json);
+            var list = new List<EpicFreeGameItem>();
+
+            if (doc.RootElement.TryGetProperty("data", out var data) &&
+                data.TryGetProperty("Catalog", out var cat) &&
+                cat.TryGetProperty("searchStore", out var ss) &&
+                ss.TryGetProperty("elements", out var els) &&
+                els.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in els.EnumerateArray())
+                {
+                    var title = GetStr(el, "title").Trim();
+                    if (string.IsNullOrWhiteSpace(title)) continue;
+
+                    bool isCurrent = false;
+                    bool isUpcoming = false;
+                    string periodLabel = "";
+
+                    if (el.TryGetProperty("promotions", out var promos) && promos.ValueKind == JsonValueKind.Object)
+                    {
+                        if (promos.TryGetProperty("promotionalOffers", out var curArr) &&
+                            curArr.ValueKind == JsonValueKind.Array && curArr.GetArrayLength() > 0 &&
+                            curArr[0].TryGetProperty("promotionalOffers", out var innerCur) &&
+                            innerCur.ValueKind == JsonValueKind.Array && innerCur.GetArrayLength() > 0)
+                        {
+                            var offer = innerCur[0];
+                            int discPct = offer.TryGetProperty("discountSetting", out var ds) && ds.TryGetProperty("discountPercentage", out var dp) && dp.TryGetInt32(out var v) ? v : 0;
+                            if (discPct == 0)
+                            {
+                                isCurrent = true;
+                                var endStr = GetStr(offer, "endDate");
+                                if (DateTimeOffset.TryParse(endStr, out var endDt))
+                                    periodLabel = $"Grátis até {endDt.ToLocalTime():dd/MM HH:mm}";
+                                else
+                                    periodLabel = "Grátis agora";
+                            }
+                        }
+
+                        if (!isCurrent &&
+                            promos.TryGetProperty("upcomingPromotionalOffers", out var upArr) &&
+                            upArr.ValueKind == JsonValueKind.Array && upArr.GetArrayLength() > 0 &&
+                            upArr[0].TryGetProperty("promotionalOffers", out var innerUp) &&
+                            innerUp.ValueKind == JsonValueKind.Array && innerUp.GetArrayLength() > 0)
+                        {
+                            var offer = innerUp[0];
+                            isUpcoming = true;
+                            var startStr = GetStr(offer, "startDate");
+                            if (DateTimeOffset.TryParse(startStr, out var stDt))
+                                periodLabel = $"Grátis em {stDt.ToLocalTime():dd/MM HH:mm}";
+                            else
+                                periodLabel = "Em breve";
+                        }
+                    }
+
+                    if (!isCurrent && !isUpcoming) continue;
+
+                    string thumb = "";
+                    if (el.TryGetProperty("keyImages", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
+                    {
+                        string? wide = null, tall = null, any = null;
+                        foreach (var im in imgs.EnumerateArray())
+                        {
+                            var tp = GetStr(im, "type");
+                            var u = GetStr(im, "url");
+                            if (string.IsNullOrWhiteSpace(u)) continue;
+                            any ??= u;
+                            if (wide == null && (tp.Contains("Wide", StringComparison.OrdinalIgnoreCase) || tp.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)))
+                                wide = u;
+                            if (tall == null && tp.Contains("Tall", StringComparison.OrdinalIgnoreCase))
+                                tall = u;
+                        }
+                        thumb = wide ?? tall ?? any ?? "";
+                    }
+
+                    string slug = "";
+                    if (el.TryGetProperty("catalogNs", out var cns) && cns.ValueKind == JsonValueKind.Object &&
+                        cns.TryGetProperty("mappings", out var maps) && maps.ValueKind == JsonValueKind.Array && maps.GetArrayLength() > 0)
+                    {
+                        slug = GetStr(maps[0], "pageSlug");
+                    }
+                    if (string.IsNullOrWhiteSpace(slug)) slug = GetStr(el, "productSlug");
+                    if (string.IsNullOrWhiteSpace(slug)) slug = GetStr(el, "urlSlug");
+                    slug = slug.Trim().Trim('/');
+                    if (slug.Contains('/')) slug = slug.Split('/')[0];
+
+                    var claimUrl = !string.IsNullOrWhiteSpace(slug) && !slug.Contains('[') && !slug.StartsWith("mystery", StringComparison.OrdinalIgnoreCase)
+                        ? $"https://store.epicgames.com/pt-BR/p/{Uri.EscapeDataString(slug)}"
+                        : "https://store.epicgames.com/pt-BR/free-games";
+
+                    string origPrice = "";
+                    if (el.TryGetProperty("price", out var pr) && pr.ValueKind == JsonValueKind.Object &&
+                        pr.TryGetProperty("totalPrice", out var tp2) && tp2.ValueKind == JsonValueKind.Object &&
+                        tp2.TryGetProperty("fmtPrice", out var fp) && fp.ValueKind == JsonValueKind.Object)
+                    {
+                        var op = GetStr(fp, "originalPrice");
+                        if (!string.IsNullOrWhiteSpace(op) && op != "0" && !op.Equals("Free", StringComparison.OrdinalIgnoreCase))
+                            origPrice = op;
+                    }
+
+                    list.Add(new EpicFreeGameItem
+                    {
+                        Title = title,
+                        Description = GetStr(el, "description").Trim(),
+                        ThumbUrl = thumb,
+                        ClaimUrl = claimUrl,
+                        OriginalPrice = origPrice,
+                        PeriodLabel = periodLabel,
+                        IsCurrent = isCurrent,
+                        IsUpcoming = isUpcoming
+                    });
+                }
+            }
+
+            // Current free games first, then upcoming
+            list = list.OrderByDescending(x => x.IsCurrent).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToList();
+            if (list.Count > 0) _epicFreeCache = (now, list);
+            return (true, list, null);
+        }
+        catch (Exception ex)
+        {
+            if (_epicFreeCache.Items is { Count: > 0 })
+                return (true, _epicFreeCache.Items, null);
+            return (false, new List<EpicFreeGameItem>(), ex.Message);
+        }
+    }
 
     private static string GetStr(JsonElement el, string prop)
     {

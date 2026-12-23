@@ -27,9 +27,13 @@ public sealed class ArtOverrideEntry
 public sealed class LumePrefs
 {
     public string Theme { get; set; } = "aurora";
-    public string Skin { get; set; } = "ps5"; // ps5 | orbit | lume | bigpicture | shelf3d | xbox | switch | sidebar
+    public string Skin { get; set; } = "ps5"; // ps5 | xmb | orbit | lume | bigpicture | shelf3d | xbox | switch | sidebar
     public bool OrbitDefaultApplied { get; set; } = false;
     public bool Ps5DefaultApplied { get; set; } = false;
+    public bool OnboardingCompleted { get; set; } = false;
+    public bool XmbAmbientAudio { get; set; } = true;
+    public string Language { get; set; } = "pt-BR"; // pt-BR | en-US | es-ES
+    public bool AutoSaveBackup { get; set; } = true;
     public bool BigPicture { get; set; } = false;
     public string CoverStyle { get; set; } = "poster";
     public bool Sounds { get; set; } = true;

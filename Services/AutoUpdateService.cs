@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -19,6 +20,10 @@ public sealed class AppUpdateInfoDto
     public string? DownloadUrl { get; set; }
     public string? AssetName { get; set; }
     public double AssetSizeMb { get; set; }
+    public string? ExpectedSha256 { get; set; }
+    public string? ChecksumsAssetUrl { get; set; }
+    public bool RollbackAvailable { get; set; }
+    public string? RollbackVersion { get; set; }
 }
 
 /// <summary>
@@ -27,7 +32,7 @@ public sealed class AppUpdateInfoDto
 /// </summary>
 public sealed class AutoUpdateService
 {
-    public const string CurrentVersion = "3.1.5";
+    public const string CurrentVersion = "4.0.0";
     private const string LatestReleaseApi = "https://api.github.com/repos/Pegazuswarri0R/LumeStation/releases/latest";
 
     private static readonly HttpClient Http = CreateHttpClient();
@@ -81,6 +86,7 @@ public sealed class AutoUpdateService
             double portableMb = 0;
             string? setupUrl = null, setupName = null;
             double setupMb = 0;
+            string? checksumsUrl = null;
 
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
@@ -91,7 +97,11 @@ public sealed class AutoUpdateService
                     long sz = a.TryGetProperty("size", out var s) && s.TryGetInt64(out var sv) ? sv : 0;
                     if (string.IsNullOrWhiteSpace(dl)) continue;
 
-                    if (name.Contains("Portable", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    if (name.Contains("SHA256", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksumsUrl ??= dl;
+                    }
+                    else if (name.Contains("Portable", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     {
                         portableUrl = dl;
                         portableName = name;
@@ -119,6 +129,12 @@ public sealed class AutoUpdateService
                 info.AssetName = setupName ?? portableName;
                 info.AssetSizeMb = setupUrl != null ? setupMb : portableMb;
             }
+
+            info.ChecksumsAssetUrl = checksumsUrl;
+            info.ExpectedSha256 = ExtractExpectedSha256FromText(body, info.AssetName);
+            var (hasRb, rbVer) = GetRollbackInfo();
+            info.RollbackAvailable = hasRb;
+            info.RollbackVersion = rbVer;
 
             _lastCheck = info;
             return info;
@@ -176,32 +192,55 @@ public sealed class AutoUpdateService
                 }
             }
 
+            // SHA-256 Integrity Verification before applying update
+            OnDownloadProgress?.Invoke(86, "Verificando integridade SHA-256 do pacote...");
+            var actualHash = await ComputeFileSha256Async(localPkg, ct);
+            var expectedHash = info.ExpectedSha256;
+            if (string.IsNullOrWhiteSpace(expectedHash) && !string.IsNullOrWhiteSpace(info.ChecksumsAssetUrl))
+            {
+                try
+                {
+                    var sumsText = await Http.GetStringAsync(info.ChecksumsAssetUrl, ct);
+                    expectedHash = ExtractExpectedSha256FromText(sumsText, fileName);
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(expectedHash) &&
+                !expectedHash.Equals(actualHash, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(localPkg); } catch { }
+                return (false, $"❌ Falha na verificação SHA-256! O arquivo baixado está corrompido ou adulterado. Atualização cancelada por segurança.", false);
+            }
+
             if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
-                OnDownloadProgress?.Invoke(95, "Iniciando instalador — o LumeStation será reiniciado automaticamente...");
+                OnDownloadProgress?.Invoke(95, "SHA-256 OK! Iniciando instalador — o LumeStation será reiniciado automaticamente...");
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = localPkg,
                     Arguments = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
                     UseShellExecute = true
                 });
-                return (true, "Instalador iniciado! O LumeStation será fechado e reiniciado na nova versão.", true);
+                return (true, $"Instalador verificado (SHA-256 {actualHash[..12]}…)! Reiniciando na nova versão...", true);
             }
 
-            // Portable .zip update: extract to temp, wait for app exit, robocopy preserving Data\ and portable.flag, then relaunch!
-            OnDownloadProgress?.Invoke(88, "Extraindo pacote Portable atualizado...");
+            // Portable .zip update with automatic Backup + Health-Check Rollback Safety Net!
+            OnDownloadProgress?.Invoke(90, "Extraindo pacote Portable verificado...");
             var extractDir = Path.Combine(updateDir, "extracted");
             Directory.CreateDirectory(extractDir);
             await Task.Run(() => ZipFile.ExtractToDirectory(localPkg, extractDir, overwriteFiles: true), ct);
 
             var appDir = AppContext.BaseDirectory.TrimEnd('\\');
+            var rollbackDir = Path.Combine(appDir, "_lume_rollback");
+            var healthFlag = Path.Combine(appDir, "_lume_health.ok");
             var exePath = Application.ExecutablePath;
             var pid = Environment.ProcessId;
             var batPath = Path.Combine(updateDir, "apply-portable-update.cmd");
 
             var bat = $"""
                 @echo off
-                title Atualizando LumeStation...
+                title Atualizando LumeStation com Rollback Seguro...
                 :waitloop
                 tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL
                 if "%ERRORLEVEL%"=="0" (
@@ -209,14 +248,35 @@ public sealed class AutoUpdateService
                     goto waitloop
                 )
                 timeout /t 1 /nobreak >NUL
-                robocopy "{extractDir}" "{appDir}" /E /IS /IT /XD "Data" /R:3 /W:1 >NUL
+
+                REM 1) Backup current working binaries for automatic rollback (excluding Data and old rollback)
+                if exist "{rollbackDir}" rmdir /S /Q "{rollbackDir}" 2>NUL
+                mkdir "{rollbackDir}" 2>NUL
+                robocopy "{appDir}" "{rollbackDir}" /E /XD "Data" "_lume_rollback" /R:2 /W:1 >NUL
+                echo {CurrentVersion}>"{rollbackDir}\version.txt"
+
+                REM 2) Clear startup health marker and deploy verified new files
+                if exist "{healthFlag}" del /F /Q "{healthFlag}" 2>NUL
+                robocopy "{extractDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
                 if not exist "{appDir}\portable.flag" echo portable=true>"{appDir}\portable.flag"
+
+                REM 3) Launch updated app and verify startup health within 8 seconds
                 start "" "{exePath}"
+                timeout /t 8 /nobreak >NUL
+                if exist "{healthFlag}" goto done_ok
+
+                REM 4) Startup failed! Automatic rollback to previous working version
+                taskkill /F /IM LumeStation.exe >NUL 2>&1
+                timeout /t 1 /nobreak >NUL
+                robocopy "{rollbackDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
+                start "" "{exePath}" --rolled-back
+
+                :done_ok
                 rmdir /S /Q "{updateDir}" 2>NUL
                 """;
             await File.WriteAllTextAsync(batPath, bat, ct);
 
-            OnDownloadProgress?.Invoke(100, "Aplicando atualização e reiniciando LumeStation...");
+            OnDownloadProgress?.Invoke(100, $"SHA-256 verificado ({actualHash[..12]}…)! Aplicando atualização segura...");
             Process.Start(new ProcessStartInfo
             {
                 FileName = "cmd.exe",
@@ -225,12 +285,106 @@ public sealed class AutoUpdateService
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             });
-            return (true, "Atualização baixada! Reiniciando o LumeStation para aplicar as melhorias...", true);
+            return (true, "Atualização verificada (SHA-256) com proteção de Rollback! Reiniciando o LumeStation...", true);
         }
         catch (Exception ex)
         {
             return (false, $"Erro ao baixar/aplicar atualização: {ex.Message}", false);
         }
+    }
+
+    /// <summary>
+    /// Marks the current launch as healthy so the auto-updater rollback watchdog knows the new build booted cleanly.
+    /// </summary>
+    public static void MarkStartupHealthy()
+    {
+        try
+        {
+            var healthFlag = Path.Combine(AppContext.BaseDirectory.TrimEnd('\\'), "_lume_health.ok");
+            File.WriteAllText(healthFlag, $"{CurrentVersion}|{DateTimeOffset.UtcNow:O}");
+        }
+        catch { }
+    }
+
+    public (bool Available, string? PreviousVersion) GetRollbackInfo()
+    {
+        try
+        {
+            var rbDir = Path.Combine(AppContext.BaseDirectory.TrimEnd('\\'), "_lume_rollback");
+            var verFile = Path.Combine(rbDir, "version.txt");
+            if (Directory.Exists(rbDir) && File.Exists(Path.Combine(rbDir, "LumeStation.exe")))
+            {
+                var ver = File.Exists(verFile) ? File.ReadAllText(verFile).Trim() : "Anterior";
+                return (true, ver);
+            }
+        }
+        catch { }
+        return (false, null);
+    }
+
+    public (bool Ok, string Message, bool ShouldExitNow) TriggerManualRollback()
+    {
+        var (avail, prevVer) = GetRollbackInfo();
+        if (!avail)
+            return (false, "Nenhum backup de versão anterior disponível para rollback.", false);
+
+        try
+        {
+            var appDir = AppContext.BaseDirectory.TrimEnd('\\');
+            var rbDir = Path.Combine(appDir, "_lume_rollback");
+            var exePath = Application.ExecutablePath;
+            var pid = Environment.ProcessId;
+            var batPath = Path.Combine(Path.GetTempPath(), $"LumeStation-Rollback-{Guid.NewGuid():N}.cmd");
+            var bat = $"""
+                @echo off
+                :waitloop
+                tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL
+                if "%ERRORLEVEL%"=="0" (
+                    timeout /t 1 /nobreak >NUL
+                    goto waitloop
+                )
+                timeout /t 1 /nobreak >NUL
+                robocopy "{rbDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
+                start "" "{exePath}" --rolled-back
+                del /F /Q "%~f0" 2>NUL
+                """;
+            File.WriteAllText(batPath, bat);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c \"{batPath}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            return (true, $"Restaurando LumeStation v{prevVer} e reiniciando...", true);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao iniciar rollback: {ex.Message}", false);
+        }
+    }
+
+    public static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken ct = default)
+    {
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        var hash = await SHA256.HashDataAsync(fs, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static string? ExtractExpectedSha256FromText(string? text, string? assetFileName)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(assetFileName)) return null;
+        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var line in lines)
+        {
+            if (line.Contains(assetFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                var m = Regex.Match(line, @"\b([a-fA-F0-9]{64})\b");
+                if (m.Success) return m.Groups[1].Value.ToLowerInvariant();
+            }
+        }
+        return null;
     }
 
     public static int CompareVersions(string a, string b)

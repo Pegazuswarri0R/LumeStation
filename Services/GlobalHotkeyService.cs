@@ -151,6 +151,15 @@ public sealed class GlobalHotkeyService : IDisposable
         },
         new()
         {
+            ActionId = "screenshot_capture",
+            Label = "Capturar Tela (Screenshot → Galeria)",
+            Description = "Salva uma foto instantânea da tela/jogo na Galeria organizada por jogo (também: Guide + RB)",
+            Icon = "📸",
+            Category = "gamer",
+            Ctrl = true, Shift = true, Vk = (int)Keys.S, KeyName = "S", Enabled = true
+        },
+        new()
+        {
             ActionId = "fps_toggle",
             Label = "Overlay de FPS & Hardware",
             Description = "Liga ou desliga o HUD transparente de FPS / Benchmarks por cima do jogo",

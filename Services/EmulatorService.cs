@@ -15,6 +15,9 @@ public sealed class EmulatorConfigEntry
     public string LaunchArgs { get; set; } = "\"{rom}\"";
     public string[] Extensions { get; set; } = [];
     public string AccentHue { get; set; } = "#38bdf8";
+    public string? InstalledVersion { get; set; }
+    public bool CanAutoInstall { get; set; } = true;
+    public string? OfficialUrl { get; set; }
     public int RomCount { get; set; }
     public bool Installed => !string.IsNullOrWhiteSpace(ExePath) && File.Exists(ExePath);
 }
@@ -48,11 +51,13 @@ public sealed class EmulatorService
         return _emus;
     }
 
-    public bool SetEmulatorExe(string id, string exePath)
+    public bool SetEmulatorExe(string id, string exePath, string? installedVersion = null)
     {
         var e = _emus.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
         if (e == null || !File.Exists(exePath)) return false;
         e.ExePath = exePath;
+        if (!string.IsNullOrWhiteSpace(installedVersion))
+            e.InstalledVersion = installedVersion;
         Save();
         return true;
     }
@@ -115,18 +120,20 @@ public sealed class EmulatorService
         return list;
     }
 
-    public (bool Ok, string Message) LaunchRom(string emuId, string romPath, string gameName)
+    public (bool Ok, string Message) LaunchRom(string emuId, string romPath, string gameName, string? extraArgs = null)
     {
         var emu = _emus.FirstOrDefault(x => x.Id.Equals(emuId, StringComparison.OrdinalIgnoreCase));
         if (emu == null) return (false, "Emulador não encontrado.");
         if (!emu.Installed || string.IsNullOrWhiteSpace(emu.ExePath))
-            return (false, $"Configure primeiro o executável do {emu.Name} na aba Consoles.");
+            return (false, $"Configure ou instale primeiro o {emu.Name} na aba Consoles.");
         if (!File.Exists(romPath))
             return (false, "Arquivo de ROM/ISO não encontrado no disco.");
 
         try
         {
             var args = emu.LaunchArgs.Replace("{rom}", romPath);
+            if (!string.IsNullOrWhiteSpace(extraArgs))
+                args = $"{extraArgs.Trim()} {args}";
             Process.Start(new ProcessStartInfo
             {
                 FileName = emu.ExePath,
@@ -185,6 +192,7 @@ public sealed class EmulatorService
                         {
                             d.ExePath = hit.ExePath;
                             d.RomsDir = hit.RomsDir;
+                            d.InstalledVersion = hit.InstalledVersion;
                         }
                     }
                 }
@@ -192,11 +200,12 @@ public sealed class EmulatorService
         }
         catch { }
 
-        // Auto-detect missing emulator executables in common locations
+        // Auto-detect missing emulator executables in common locations (including LumeStation Data\emulators)
         foreach (var emu in defaults)
         {
+            emu.OfficialUrl = EmulatorInstallerService.GetOfficialUrl(emu.Id);
             if (!emu.Installed)
-                emu.ExePath = AutoDetectExe(emu.Id);
+                emu.ExePath = AutoDetectExe(emu.Id, _store.DataDir);
         }
 
         _emus = defaults;
@@ -205,21 +214,46 @@ public sealed class EmulatorService
 
     private static List<EmulatorConfigEntry> CreateDefaults() =>
     [
-        new() { Id = "pcsx2", Name = "PCSX2", ConsoleName = "PlayStation 2", ShortTag = "PS2", LaunchArgs = "-batch -fullscreen \"{rom}\"", Extensions = [".iso", ".chd", ".gz", ".cso", ".bin"], AccentHue = "#3b82f6" },
-        new() { Id = "duckstation", Name = "DuckStation", ConsoleName = "PlayStation 1", ShortTag = "PS1", LaunchArgs = "-batch -fullscreen \"{rom}\"", Extensions = [".chd", ".cue", ".bin", ".iso", ".pbp"], AccentHue = "#64748b" },
-        new() { Id = "rpcs3", Name = "RPCS3", ConsoleName = "PlayStation 3", ShortTag = "PS3", LaunchArgs = "--no-gui \"{rom}\"", Extensions = [".bin", ".iso"], AccentHue = "#6366f1" },
-        new() { Id = "ppsspp", Name = "PPSSPP", ConsoleName = "PlayStation Portable", ShortTag = "PSP", LaunchArgs = "--fullscreen \"{rom}\"", Extensions = [".iso", ".cso", ".chd", ".pbp"], AccentHue = "#0ea5e9" },
-        new() { Id = "dolphin", Name = "Dolphin", ConsoleName = "GameCube / Wii", ShortTag = "GC / Wii", LaunchArgs = "-b -e \"{rom}\"", Extensions = [".rvz", ".iso", ".wbfs", ".gcm", ".ciso"], AccentHue = "#06b6d4" },
-        new() { Id = "xenia", Name = "Xenia", ConsoleName = "Xbox 360", ShortTag = "Xbox 360", LaunchArgs = "--fullscreen \"{rom}\"", Extensions = [".iso", ".xex", ".zar"], AccentHue = "#10b981" },
-        new() { Id = "switch", Name = "Ryujinx / Switch", ConsoleName = "Nintendo Switch", ShortTag = "Switch", LaunchArgs = "-f \"{rom}\"", Extensions = [".nsp", ".xci", ".nca"], AccentHue = "#ef4444" },
-        new() { Id = "retroarch", Name = "RetroArch", ConsoleName = "Multi-Console Retro", ShortTag = "Retro", LaunchArgs = "-f \"{rom}\"", Extensions = [".z64", ".n64", ".sfc", ".smc", ".gba", ".nds", ".md", ".nes", ".zip"], AccentHue = "#a855f7" }
+        new() { Id = "pcsx2", Name = "PCSX2", ConsoleName = "PlayStation 2", ShortTag = "PS2", LaunchArgs = "-batch -fullscreen \"{rom}\"", Extensions = [".iso", ".chd", ".gz", ".cso", ".bin"], AccentHue = "#3b82f6", CanAutoInstall = true },
+        new() { Id = "duckstation", Name = "DuckStation", ConsoleName = "PlayStation 1", ShortTag = "PS1", LaunchArgs = "-batch -fullscreen \"{rom}\"", Extensions = [".chd", ".cue", ".bin", ".iso", ".pbp"], AccentHue = "#64748b", CanAutoInstall = true },
+        new() { Id = "rpcs3", Name = "RPCS3", ConsoleName = "PlayStation 3", ShortTag = "PS3", LaunchArgs = "--no-gui \"{rom}\"", Extensions = [".bin", ".iso"], AccentHue = "#6366f1", CanAutoInstall = true },
+        new() { Id = "ppsspp", Name = "PPSSPP", ConsoleName = "PlayStation Portable", ShortTag = "PSP", LaunchArgs = "--fullscreen \"{rom}\"", Extensions = [".iso", ".cso", ".chd", ".pbp"], AccentHue = "#0ea5e9", CanAutoInstall = true },
+        new() { Id = "vita3k", Name = "Vita3K", ConsoleName = "PlayStation Vita", ShortTag = "PS Vita", LaunchArgs = "--fullscreen \"{rom}\"", Extensions = [".vpk", ".zip"], AccentHue = "#2563eb", CanAutoInstall = true },
+        new() { Id = "dolphin", Name = "Dolphin", ConsoleName = "GameCube / Wii", ShortTag = "GC / Wii", LaunchArgs = "-b -e \"{rom}\"", Extensions = [".rvz", ".iso", ".wbfs", ".gcm", ".ciso"], AccentHue = "#06b6d4", CanAutoInstall = true },
+        new() { Id = "cemu", Name = "Cemu", ConsoleName = "Nintendo Wii U", ShortTag = "Wii U", LaunchArgs = "-f -g \"{rom}\"", Extensions = [".wua", ".wud", ".wux", ".rpx"], AccentHue = "#0284c7", CanAutoInstall = true },
+        new() { Id = "azahar", Name = "Azahar", ConsoleName = "Nintendo 3DS", ShortTag = "3DS", LaunchArgs = "-f \"{rom}\"", Extensions = [".cci", ".3ds", ".cxi", ".cia"], AccentHue = "#f97316", CanAutoInstall = true },
+        new() { Id = "melonds", Name = "melonDS", ConsoleName = "Nintendo DS", ShortTag = "NDS", LaunchArgs = "-f \"{rom}\"", Extensions = [".nds", ".dsi", ".zip"], AccentHue = "#14b8a6", CanAutoInstall = true },
+        new() { Id = "xenia", Name = "Xenia Canary", ConsoleName = "Xbox 360", ShortTag = "Xbox 360", LaunchArgs = "--fullscreen \"{rom}\"", Extensions = [".iso", ".xex", ".zar"], AccentHue = "#10b981", CanAutoInstall = true },
+        new() { Id = "xemu", Name = "xemu", ConsoleName = "Xbox Original", ShortTag = "Xbox", LaunchArgs = "-full-screen -dvd_path \"{rom}\"", Extensions = [".xiso", ".iso"], AccentHue = "#22c55e", CanAutoInstall = true },
+        new() { Id = "switch", Name = "Ryujinx / Switch", ConsoleName = "Nintendo Switch", ShortTag = "Switch", LaunchArgs = "-f \"{rom}\"", Extensions = [".nsp", ".xci", ".nca"], AccentHue = "#ef4444", CanAutoInstall = false },
+        new() { Id = "retroarch", Name = "RetroArch", ConsoleName = "Multi-Console Retro", ShortTag = "Retro", LaunchArgs = "-f \"{rom}\"", Extensions = [".z64", ".n64", ".sfc", ".smc", ".gba", ".nds", ".md", ".nes", ".zip"], AccentHue = "#a855f7", CanAutoInstall = true }
     ];
 
-    private static string? AutoDetectExe(string id)
+    private static string? AutoDetectExe(string id, string? dataDir = null)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        // First check LumeStation managed emulators directory (Data\emulators\<id>)
+        if (!string.IsNullOrWhiteSpace(dataDir))
+        {
+            var managedDir = Path.Combine(dataDir, "emulators", id);
+            if (Directory.Exists(managedDir))
+            {
+                try
+                {
+                    var hit = Directory.EnumerateFiles(managedDir, "*.exe", SearchOption.AllDirectories)
+                        .FirstOrDefault(f =>
+                        {
+                            var n = Path.GetFileName(f).ToLowerInvariant();
+                            return !n.Contains("unins") && !n.Contains("updater") && !n.Contains("crash");
+                        });
+                    if (hit != null) return hit;
+                }
+                catch { }
+            }
+        }
 
         string[] candidates = id switch
         {
@@ -227,8 +261,13 @@ public sealed class EmulatorService
             "duckstation" => [Path.Combine(local, "Programs", "DuckStation", "duckstation-qt-x64-ReleaseLTCG.exe"), @"C:\Emulators\DuckStation\duckstation-qt-x64-ReleaseLTCG.exe"],
             "rpcs3" => [@"C:\RPCS3\rpcs3.exe", @"C:\Emulators\RPCS3\rpcs3.exe", Path.Combine(user, "Games", "RPCS3", "rpcs3.exe")],
             "ppsspp" => [Path.Combine(pf, "PPSSPP", "PPSSPPWindows64.exe"), @"C:\PPSSPP\PPSSPPWindows64.exe", @"C:\Emulators\PPSSPP\PPSSPPWindows64.exe"],
+            "vita3k" => [@"C:\Vita3K\Vita3K.exe", @"C:\Emulators\Vita3K\Vita3K.exe", Path.Combine(local, "Vita3K", "Vita3K.exe")],
             "dolphin" => [Path.Combine(pf, "Dolphin-x64", "Dolphin.exe"), @"C:\Dolphin\Dolphin.exe", @"C:\Emulators\Dolphin\Dolphin.exe"],
+            "cemu" => [@"C:\Cemu\Cemu.exe", @"C:\Emulators\Cemu\Cemu.exe", Path.Combine(local, "Cemu", "Cemu.exe")],
+            "azahar" => [@"C:\Emulators\Azahar\azahar.exe", Path.Combine(local, "Azahar", "azahar.exe")],
+            "melonds" => [@"C:\Emulators\melonDS\melonDS.exe", Path.Combine(local, "melonDS", "melonDS.exe")],
             "xenia" => [@"C:\Xenia\xenia_canary.exe", @"C:\Xenia\xenia.exe", @"C:\Emulators\Xenia\xenia_canary.exe"],
+            "xemu" => [@"C:\Emulators\xemu\xemu.exe", Path.Combine(local, "xemu", "xemu.exe")],
             "switch" => [Path.Combine(local, "Ryujinx", "Ryujinx.exe"), @"C:\Emulators\Ryujinx\Ryujinx.exe"],
             "retroarch" => [@"C:\RetroArch-Win64\retroarch.exe", Path.Combine(pf, "RetroArch", "retroarch.exe"), Path.Combine(local, "RetroArch", "retroarch.exe")],
             _ => []

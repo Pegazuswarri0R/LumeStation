@@ -59,6 +59,14 @@ internal sealed class MainForm : Form
     private readonly GlobalHotkeyService _hotkeys;
     private readonly ConsoleOsService _consoleOs;
     private readonly FrameGenService _frameGen;
+    private readonly ScreenshotService _screenshots;
+    private readonly PlaytimeStatsService _playtime;
+    private readonly SteamShortcutService _steamShortcuts = new();
+    private readonly EmulatorInstallerService _emuInstaller;
+    private readonly GameModsService _mods;
+    private readonly CrashDoctorService _crashDoctor = new();
+    private readonly SaveBackupService _saveBackups;
+    private readonly CloudSyncService _cloudSync;
     private readonly AudioOverlayForm _audioOverlay = new();
     private readonly QuickAccessOverlayForm _qamOverlay = new();
     private int _batteryTickCounter;
@@ -154,6 +162,17 @@ internal sealed class MainForm : Form
         _hotkeys = new GlobalHotkeyService(_store);
         _consoleOs = new ConsoleOsService(startConsoleOs);
         _frameGen = new FrameGenService(_store);
+        _screenshots = new ScreenshotService(_store);
+        _playtime = new PlaytimeStatsService(_store);
+        _emuInstaller = new EmulatorInstallerService(_store, _emulators);
+        _mods = new GameModsService(_store);
+        _saveBackups = new SaveBackupService(_store);
+        _cloudSync = new CloudSyncService(_store, _saveBackups);
+        _emuInstaller.OnInstallProgress += (emuId, pct, msg) =>
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(() => SendEvent("emu:install-progress", new { id = emuId, pct, message = msg }));
+        };
         _frameGen.OnInstallProgress += (appId, pct, msg) =>
         {
             if (!IsDisposed && IsHandleCreated)
@@ -458,6 +477,11 @@ internal sealed class MainForm : Form
             _store.CustomArtDir,
             CoreWebView2HostResourceAccessKind.Allow);
 
+        core.SetVirtualHostNameToFolderMapping(
+            "lume-shots.local",
+            _screenshots.ScreenshotsDir,
+            CoreWebView2HostResourceAccessKind.Allow);
+
         IptvStreamProxy.EnsureStarted();
 
         if (!string.IsNullOrWhiteSpace(_scanner.SteamLibraryCacheDir) &&
@@ -538,6 +562,12 @@ internal sealed class MainForm : Form
             });
         };
 
+        _xinput.OnScreenshotComboPressed += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => _ = ExecuteGlobalActionAsync("screenshot_capture", fromQam: false));
+        };
+
         _xinput.OnQuickComboPressed += () =>
         {
             if (IsDisposed || !IsHandleCreated) return;
@@ -611,8 +641,36 @@ internal sealed class MainForm : Form
         _runningTimer.Tick += async (_, _) =>
         {
             var running = _scanner.GetRunningGame();
+            bool justStartedGame = !_wasGameRunning && running.Running;
             bool justClosedGame = _wasGameRunning && !running.Running;
             _wasGameRunning = running.Running;
+
+            if (justStartedGame)
+                _playtime.RecordSessionStart(running.GameId, running.Name, running.Platform, running.Platform);
+            else if (justClosedGame)
+            {
+                var finished = _playtime.RecordSessionEnd();
+                if (_prefs.AutoSaveBackup && !string.IsNullOrWhiteSpace(finished?.GameId))
+                {
+                    var finishedGame = _scanner.LastCatalog.FirstOrDefault(g => g.Id == finished.GameId);
+                    if (finishedGame != null)
+                    {
+                        _ = Task.Run(() =>
+                        {
+                            var (bOk, bMsg, bEntry) = _saveBackups.CreateBackup(finishedGame, _emulators, trigger: "auto", skipIfUnchanged: true);
+                            if (bOk && bEntry != null && !IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke(() =>
+                                {
+                                    SendEvent("saves:backed-up", bEntry);
+                                    if (_prefs.NativeToastsEnabled)
+                                        _toastOverlay.Enqueue("Save Protegido 💾", $"{finishedGame.Name} — {bMsg}", "💾", Color.FromArgb(16, 185, 129));
+                                });
+                            }
+                        });
+                    }
+                }
+            }
 
             var json = JsonSerializer.Serialize(running, JsonOpts);
             if (json != _lastRunningJson)
@@ -719,7 +777,7 @@ internal sealed class MainForm : Form
                         profiles = _profiles.GetAllProfiles(),
                         askProfileOnStartup = _profiles.AskOnStartup,
                         accounts = _accounts.GetAccountsSnapshot(),
-                        emulators = _emulators.GetAll(),
+                        emulators = BuildEmulatorsWithBios(),
                         trophies = _trophies.GetSummary(),
                         storage = BuildStorageStats(games),
                         fps = new
@@ -746,8 +804,12 @@ internal sealed class MainForm : Form
                         frameGen = _frameGen.GetStatus(),
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
-                        version = AutoUpdateService.CurrentVersion
+                        version = AutoUpdateService.CurrentVersion,
+                        cloudSync = _cloudSync.GetStatus(),
+                        saveBackupCount = _saveBackups.TotalBackupCount,
+                        rolledBack = Environment.GetCommandLineArgs().Any(a => a.Equals("--rolled-back", StringComparison.OrdinalIgnoreCase))
                     };
+                    AutoUpdateService.MarkStartupHealthy();
                     if ((_prefs.ConsoleOsMode || _consoleOs.LaunchedWithConsoleOsFlag) && _prefs.AutoGameModeOnBoot && !_gameMode.IsActive)
                     {
                         _ = Task.Run(async () =>
@@ -1207,7 +1269,7 @@ internal sealed class MainForm : Form
                 case "game:launch":
                 {
                     var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
-                    var (ok, msg) = _scanner.LaunchGame(gameId, _emulators);
+                    var (ok, msg) = _scanner.LaunchGame(gameId, _emulators, _mods);
                     _prefs = _store.LoadPrefs();
                     if (ok) _frameGen.PrepareForGameLaunch(gameId);
                     if (ok && _prefs.NativeToastsEnabled)
@@ -1254,10 +1316,34 @@ internal sealed class MainForm : Form
                     break;
                 }
 
-                // ── Emulators & Classic Consoles ──
+                // ── Emulators & Classic Consoles (#7 Official Auto-Installer + BIOS Checker) ──
                 case "emu:list":
                 {
-                    result = new { ok = true, emulators = _emulators.GetAll() };
+                    result = new { ok = true, emulators = BuildEmulatorsWithBios() };
+                    break;
+                }
+
+                case "emu:release-info":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    var info = await _emuInstaller.GetLatestReleaseInfoAsync(emuId);
+                    result = new { ok = true, release = info };
+                    break;
+                }
+
+                case "emu:install":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    var (ok, msg, exePath, ver) = await _emuInstaller.InstallOrUpdateAsync(emuId);
+                    var games = ok ? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators)) : null;
+                    result = new { ok, message = msg, exePath, version = ver, emulators = BuildEmulatorsWithBios(), games };
+                    break;
+                }
+
+                case "emu:open-bios":
+                {
+                    var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
+                    result = new { ok = _emuInstaller.OpenBiosFolder(emuId) };
                     break;
                 }
 
@@ -1273,7 +1359,7 @@ internal sealed class MainForm : Form
                     if (dlg.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
                     bool ok = _emulators.SetEmulatorExe(emuId, dlg.FileName);
                     var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
-                    result = new { ok, emulators = _emulators.GetAll(), games };
+                    result = new { ok, emulators = BuildEmulatorsWithBios(), games };
                     break;
                 }
 
@@ -1288,7 +1374,7 @@ internal sealed class MainForm : Form
                     if (fbd.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
                     bool ok = _emulators.SetRomsDir(emuId, fbd.SelectedPath);
                     var games = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
-                    result = new { ok, emulators = _emulators.GetAll(), games };
+                    result = new { ok, emulators = BuildEmulatorsWithBios(), games };
                     break;
                 }
 
@@ -1297,6 +1383,80 @@ internal sealed class MainForm : Form
                     var emuId = payload.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
                     _emulators.OpenEmulatorApp(emuId);
                     result = new { ok = true };
+                    break;
+                }
+
+                // ── Per-Game Mods, HD Texture Packs & Launch Options (#10) ──
+                case "mods:get":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    result = new { ok = true, state = _mods.GetGameModsState(game) };
+                    break;
+                }
+
+                case "mods:save-config":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var args = payload.TryGetProperty("launchArgs", out var aEl) ? aEl.GetString() : null;
+                    var envText = payload.TryGetProperty("envVarsText", out var eEl) ? eEl.GetString() : null;
+                    _mods.SaveConfig(gid, args, null, envText);
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    result = new { ok = true, message = "Parâmetros de execução salvos!", state = game != null ? _mods.GetGameModsState(game) : null };
+                    break;
+                }
+
+                case "mods:toggle":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var modName = payload.TryGetProperty("modName", out var mEl) ? mEl.GetString() ?? "" : "";
+                    bool enable = payload.TryGetProperty("enable", out var enEl) && enEl.GetBoolean();
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    var (ok, msg, st) = _mods.ToggleMod(game, modName, enable);
+                    result = new { ok, message = msg, state = st };
+                    break;
+                }
+
+                case "mods:import":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    using var dlg = new OpenFileDialog
+                    {
+                        Title = $"Importar Mod / Textura HD para {game.Name}",
+                        Filter = "Mods & Pacotes (*.zip;*.pak;*.nrm;*.otr;*.o2r;*.dll;*.asi;*.7z)|*.zip;*.pak;*.nrm;*.otr;*.o2r;*.dll;*.asi;*.7z|Todos os arquivos (*.*)|*.*",
+                        RestoreDirectory = true
+                    };
+                    if (dlg.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    var (ok, msg, st) = _mods.ImportModFile(game, dlg.FileName);
+                    result = new { ok, message = msg, state = st };
+                    break;
+                }
+
+                case "mods:pick-dir":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    using var fbd = new FolderBrowserDialog
+                    {
+                        Description = $"Escolha a pasta de Mods / Texturas HD de {game.Name}",
+                        UseDescriptionForTitle = true
+                    };
+                    if (fbd.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    _mods.SaveConfig(gid, null, fbd.SelectedPath, null);
+                    result = new { ok = true, message = "Pasta de mods definida!", state = _mods.GetGameModsState(game) };
+                    break;
+                }
+
+                case "mods:open-folder":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    result = new { ok = game != null && _mods.OpenModsFolder(game) };
                     break;
                 }
 
@@ -1588,6 +1748,78 @@ internal sealed class MainForm : Form
                     var steamAppId = payload.TryGetProperty("steamAppId", out var saEl) ? saEl.GetString() : null;
                     var (ok, title, thumb, best, offers, err) = await _deals.GetGameComparisonAsync(gameId, steamAppId);
                     result = new { ok, title, thumbUrl = thumb, bestPrice = best, offers, error = err };
+                    break;
+                }
+
+                case "store:epic-free":
+                {
+                    bool force = payload.ValueKind == JsonValueKind.Object &&
+                                 payload.TryGetProperty("force", out var fEl) && fEl.GetBoolean();
+                    var (ok, items, err) = await _deals.GetEpicFreeGamesAsync(force);
+                    result = new { ok, items, error = err };
+                    break;
+                }
+
+                // ── Fase 2: Screenshots & Gallery (#15), Playtime Stats (#13), Steam Shortcuts (#19) ──
+                case "screenshot:capture":
+                {
+                    var run = _scanner.GetRunningGame();
+                    var (ok, msg, entry) = _screenshots.CaptureScreen(run.GameId, run.Running ? run.Name : "LumeStation", run.Platform);
+                    if (ok && entry != null)
+                        SendEvent("gallery:added", entry);
+                    result = new { ok, message = msg, entry, gallery = _screenshots.GetGallery() };
+                    break;
+                }
+
+                case "screenshot:list":
+                {
+                    var filter = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("game", out var gEl)
+                        ? gEl.GetString()
+                        : null;
+                    result = new { ok = true, items = _screenshots.GetGallery(filter), folder = _screenshots.ScreenshotsDir };
+                    break;
+                }
+
+                case "screenshot:delete":
+                {
+                    var shotId = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    bool ok = _screenshots.DeleteScreenshot(shotId);
+                    result = new { ok, items = _screenshots.GetGallery() };
+                    break;
+                }
+
+                case "screenshot:open-folder":
+                {
+                    var fp = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("filePath", out var fEl)
+                        ? fEl.GetString()
+                        : null;
+                    result = new { ok = _screenshots.OpenFolder(fp) };
+                    break;
+                }
+
+                case "stats:overview":
+                {
+                    var catalog = _scanner.LastCatalog.Count > 0
+                        ? _scanner.LastCatalog
+                        : await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    var ov = _playtime.BuildOverview(catalog, _prefs);
+                    result = new { ok = true, stats = ov };
+                    break;
+                }
+
+                case "steam:export-shortcut":
+                {
+                    var gameId = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gameId);
+                    if (game == null)
+                    {
+                        result = new { ok = false, message = "Jogo não encontrado na biblioteca." };
+                    }
+                    else
+                    {
+                        var (ok, msg, appId) = await _steamShortcuts.ExportGameToSteamAsync(game, _emulators);
+                        result = new { ok, message = msg, shortcutAppId = appId };
+                    }
                     break;
                 }
 
@@ -2397,6 +2629,161 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                case "update:rollback":
+                {
+                    var (ok, msg, shouldExit) = _updater.TriggerManualRollback();
+                    result = new { ok, message = msg, restarting = shouldExit };
+                    if (ok && shouldExit)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(550);
+                            if (!IsDisposed && IsHandleCreated) BeginInvoke(Close);
+                        });
+                    }
+                    break;
+                }
+
+                // ── Crash Doctor Diagnostics (#18) ──
+                case "doctor:run":
+                {
+                    var catalog = _scanner.LastCatalog.Count > 0
+                        ? _scanner.LastCatalog
+                        : await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    var report = await Task.Run(() => _crashDoctor.RunDiagnostics(_emulators, _emuInstaller, catalog, _updater));
+                    result = new { ok = true, report };
+                    break;
+                }
+
+                // ── Versioned Save Backups & 1-Click Restore (#14) ──
+                case "saves:get":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    result = new { ok = true, state = _saveBackups.GetGameSaveState(game, _emulators), totalCount = _saveBackups.TotalBackupCount };
+                    break;
+                }
+
+                case "saves:backup":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    var (ok, msg, entry) = await Task.Run(() => _saveBackups.CreateBackup(game, _emulators, trigger: "manual", skipIfUnchanged: false));
+                    result = new { ok, message = msg, entry, state = _saveBackups.GetGameSaveState(game, _emulators), totalCount = _saveBackups.TotalBackupCount };
+                    break;
+                }
+
+                case "saves:restore":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var bid = payload.TryGetProperty("backupId", out var bEl) ? bEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    var (ok, msg) = await Task.Run(() => _saveBackups.RestoreBackup(bid, game, _emulators));
+                    result = new { ok, message = msg, state = _saveBackups.GetGameSaveState(game, _emulators), totalCount = _saveBackups.TotalBackupCount };
+                    break;
+                }
+
+                case "saves:delete":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var bid = payload.TryGetProperty("backupId", out var bEl) ? bEl.GetString() ?? "" : "";
+                    bool ok = _saveBackups.DeleteBackup(bid);
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    result = new { ok, state = game != null ? _saveBackups.GetGameSaveState(game, _emulators) : null, totalCount = _saveBackups.TotalBackupCount };
+                    break;
+                }
+
+                case "saves:pick-dir":
+                {
+                    var gid = payload.TryGetProperty("id", out var gEl) ? gEl.GetString() ?? "" : "";
+                    var game = _scanner.LastCatalog.FirstOrDefault(x => x.Id == gid);
+                    if (game == null) { result = new { ok = false, message = "Jogo não encontrado." }; break; }
+                    using var fbd = new FolderBrowserDialog
+                    {
+                        Description = $"Escolha a pasta onde ficam os saves de {game.Name}",
+                        UseDescriptionForTitle = true
+                    };
+                    if (fbd.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    _saveBackups.SetCustomSaveDir(gid, fbd.SelectedPath);
+                    result = new { ok = true, message = "Pasta de saves configurada!", state = _saveBackups.GetGameSaveState(game, _emulators) };
+                    break;
+                }
+
+                case "saves:open-root":
+                {
+                    result = new { ok = _saveBackups.OpenBackupsFolder() };
+                    break;
+                }
+
+                // ── Optional Cloud Sync: Google Drive API (OAuth2 PKCE) + Cloud Folder + Guest Mode (#16) ──
+                case "cloud:status":
+                {
+                    result = new { ok = true, status = _cloudSync.GetStatus() };
+                    break;
+                }
+
+                case "cloud:configure":
+                {
+                    var mode = payload.TryGetProperty("mode", out var mEl) ? mEl.GetString() : null;
+                    var folder = payload.TryGetProperty("syncFolderPath", out var fEl) ? fEl.GetString() : null;
+                    bool? incSaves = payload.TryGetProperty("includeSaveBackups", out var sEl) ? sEl.GetBoolean() : null;
+                    bool? autoExit = payload.TryGetProperty("autoSyncOnExit", out var aEl) ? aEl.GetBoolean() : null;
+                    var cid = payload.TryGetProperty("googleClientId", out var cEl) ? cEl.GetString() : null;
+                    var csec = payload.TryGetProperty("googleClientSecret", out var csEl) ? csEl.GetString() : null;
+                    var st = _cloudSync.Configure(mode, folder, incSaves, autoExit, cid, csec);
+                    result = new { ok = true, status = st };
+                    break;
+                }
+
+                case "cloud:pick-folder":
+                {
+                    using var fbd = new FolderBrowserDialog
+                    {
+                        Description = "Escolha sua pasta do Google Drive, OneDrive ou pasta local para sincronização do LumeStation",
+                        UseDescriptionForTitle = true
+                    };
+                    if (fbd.ShowDialog(this) != DialogResult.OK) { result = new { ok = false, cancelled = true }; break; }
+                    var st = _cloudSync.Configure(mode: "drive_folder", syncFolderPath: fbd.SelectedPath);
+                    result = new { ok = true, message = $"Pasta nuvem configurada: {fbd.SelectedPath}", status = st };
+                    break;
+                }
+
+                case "cloud:connect-google":
+                {
+                    var (ok, msg, st) = await _cloudSync.ConnectGoogleDriveOAuthAsync();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "cloud:disconnect":
+                {
+                    var st = _cloudSync.DisconnectToGuest();
+                    result = new { ok = true, message = "Modo Convidado ativado.", status = st };
+                    break;
+                }
+
+                case "cloud:upload":
+                {
+                    var (ok, msg, st) = await _cloudSync.UploadSyncAsync();
+                    result = new { ok, message = msg, status = st };
+                    break;
+                }
+
+                case "cloud:download":
+                {
+                    var (ok, msg, st) = await _cloudSync.DownloadSyncAsync();
+                    if (ok)
+                    {
+                        _prefs = _store.LoadPrefs();
+                        _playtime.ReloadForActiveProfile();
+                    }
+                    result = new { ok, message = msg, status = st, prefs = _prefs };
+                    break;
+                }
+
                 // ── Global Configurable Hotkeys, Console OS & Top Quick Access Bar (QAM) ──
                 case "hotkeys:get":
                 {
@@ -3200,6 +3587,7 @@ internal sealed class MainForm : Form
         _iptv.ReloadForActiveProfile();
         _broadcast.ReloadForActiveProfile();
         _hotkeys.ReloadForActiveProfile();
+        _playtime.ReloadForActiveProfile();
     }
 
     private void BringLumeStationToFront()
@@ -3396,6 +3784,27 @@ internal sealed class MainForm : Form
                         cleanRes.Message,
                         "🧹",
                         Color.FromArgb(20, 184, 166));
+                    break;
+                }
+
+                case "screenshot_capture":
+                {
+                    bool wasQam = _qamOverlay.Visible;
+                    if (wasQam)
+                    {
+                        _qamOverlay.HideBar();
+                        _xinput.SetOverlayNavActive(false);
+                        await Task.Delay(180); // let QAM disappear so screenshot is pure gameplay!
+                    }
+                    var run = _scanner.GetRunningGame();
+                    var (ok, msg, entry) = _screenshots.CaptureScreen(run.GameId, run.Running ? run.Name : "LumeStation", run.Platform);
+                    if (ok && entry != null)
+                        SendEvent("gallery:added", entry);
+                    _toastOverlay.Enqueue(
+                        ok ? "📸 Captura Salva na Galeria!" : "Erro na Captura",
+                        msg,
+                        "📸",
+                        Color.FromArgb(56, 189, 248));
                     break;
                 }
 
@@ -3631,6 +4040,28 @@ internal sealed class MainForm : Form
         }
 
         SendEvent("window:fullscreen", new { fullscreen = _isFullscreen });
+    }
+
+    private List<object> BuildEmulatorsWithBios()
+    {
+        return _emulators.GetAll().Select(e => (object)new
+        {
+            id = e.Id,
+            name = e.Name,
+            consoleName = e.ConsoleName,
+            shortTag = e.ShortTag,
+            exePath = e.ExePath,
+            romsDir = e.RomsDir,
+            launchArgs = e.LaunchArgs,
+            extensions = e.Extensions,
+            accentHue = e.AccentHue,
+            installedVersion = e.InstalledVersion,
+            canAutoInstall = e.CanAutoInstall,
+            officialUrl = e.OfficialUrl,
+            romCount = e.RomCount,
+            installed = e.Installed,
+            bios = _emuInstaller.CheckBiosStatus(e)
+        }).ToList();
     }
 
     private void SendResponse(string id, object? data)

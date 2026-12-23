@@ -9,8 +9,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>LumeStation</AssemblyName>
     <RootNamespace>LumeConsole</RootNamespace>
-    <Version>3.1.5</Version>
-    <InformationalVersion>3.1.5</InformationalVersion>
+    <Version>4.0.0</Version>
+    <InformationalVersion>4.0.0</InformationalVersion>
     <Product>LumeStation</Product>
     <Authors>Pegazuswarri0R</Authors>
     <ApplicationIcon>assets\lume.ico</ApplicationIcon>

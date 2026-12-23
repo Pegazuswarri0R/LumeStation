@@ -1005,8 +1005,8 @@ public sealed class LibraryScanner
                 "steam" when !string.IsNullOrWhiteSpace(game.AppId) => $"steam://install/{game.AppId}",
                 "epic" when !string.IsNullOrWhiteSpace(game.AppId) => $"com.epicgames.launcher://apps/{game.AppId}?action=install",
                 "gog" when !string.IsNullOrWhiteSpace(game.AppId) => $"goggalaxy://openGameView/{game.AppId}",
-                "xbox" when !string.IsNullOrWhiteSpace(game.AppId) => $"msxbox://game/?productId={game.AppId}",
-                "xbox" => "xbox://",
+                "xbox" or "gamepass" when !string.IsNullOrWhiteSpace(game.AppId) => $"msxbox://game/?productId={game.AppId}",
+                "xbox" or "gamepass" => "xbox://",
                 "prime" => "amazon-games://",
                 "ea" => "origin2://",
                 _ => null
@@ -1023,8 +1023,8 @@ public sealed class LibraryScanner
         }
         catch (Exception ex)
         {
-            // Fallback for Xbox if msxbox:// protocol isn't registered: open directly in Microsoft Store PDP
-            if (game.Platform == "xbox" && !string.IsNullOrWhiteSpace(game.AppId))
+            // Fallback for Xbox / Game Pass if msxbox:// protocol isn't registered: open directly in Microsoft Store PDP
+            if ((game.Platform == "xbox" || game.Platform == "gamepass") && !string.IsNullOrWhiteSpace(game.AppId))
             {
                 try
                 {
@@ -1043,16 +1043,19 @@ public sealed class LibraryScanner
         }
     }
 
-    public (bool Ok, string Message) LaunchGame(string id, EmulatorService? emulators = null)
+    public (bool Ok, string Message) LaunchGame(string id, EmulatorService? emulators = null, GameModsService? mods = null)
     {
         var game = _lastCatalog.FirstOrDefault(g => g.Id == id);
         if (game == null) return (false, "Jogo não encontrado na biblioteca.");
         if (!game.Installed) return InstallGame(id);
 
+        var modCfg = mods?.GetConfig(game.Id);
+        var extraArgs = modCfg?.LaunchArgs;
+
         if (game.Platform == "emulator" && emulators != null &&
             !string.IsNullOrWhiteSpace(game.AppId) && !string.IsNullOrWhiteSpace(game.ExePath))
         {
-            var r = emulators.LaunchRom(game.AppId, game.ExePath, game.Name);
+            var r = emulators.LaunchRom(game.AppId, game.ExePath, game.Name, extraArgs);
             if (r.Ok)
             {
                 _lastLaunchedGameId = game.Id;
@@ -1066,13 +1069,21 @@ public sealed class LibraryScanner
         {
             if (!string.IsNullOrWhiteSpace(game.LaunchUri))
             {
-                if (game.LaunchUri.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                var uri = game.LaunchUri;
+                // Steam supports passing custom launch arguments directly via steam://rungameid/<id>//<args>
+                if (game.Platform == "steam" && !string.IsNullOrWhiteSpace(extraArgs) &&
+                    uri.StartsWith("steam://rungameid/", StringComparison.OrdinalIgnoreCase))
                 {
-                    Process.Start(new ProcessStartInfo("explorer.exe", game.LaunchUri) { UseShellExecute = true });
+                    uri = $"{uri}//{Uri.EscapeDataString(extraArgs)}";
+                }
+
+                if (uri.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", uri) { UseShellExecute = true });
                 }
                 else
                 {
-                    Process.Start(new ProcessStartInfo { FileName = game.LaunchUri, UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo { FileName = uri, UseShellExecute = true });
                 }
                 _lastLaunchedGameId = game.Id;
                 _lastLaunchedAt = DateTimeOffset.UtcNow;
@@ -1082,12 +1093,20 @@ public sealed class LibraryScanner
 
             if (!string.IsNullOrWhiteSpace(game.ExePath) && File.Exists(game.ExePath))
             {
-                var proc = Process.Start(new ProcessStartInfo
+                var envVars = mods?.ParseEnvVars(game.Id);
+                var psi = new ProcessStartInfo
                 {
                     FileName = game.ExePath,
+                    Arguments = extraArgs ?? "",
                     WorkingDirectory = game.InstallDir ?? Path.GetDirectoryName(game.ExePath) ?? "",
-                    UseShellExecute = true
-                });
+                    UseShellExecute = envVars == null || envVars.Count == 0
+                };
+                if (envVars != null && envVars.Count > 0)
+                {
+                    foreach (var kv in envVars)
+                        psi.EnvironmentVariables[kv.Key] = kv.Value;
+                }
+                var proc = Process.Start(psi);
                 if (proc != null) _launchedPids[game.Id] = proc.Id;
                 _lastLaunchedGameId = game.Id;
                 _lastLaunchedAt = DateTimeOffset.UtcNow;

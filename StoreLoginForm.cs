@@ -437,20 +437,19 @@ internal sealed class StoreLoginForm : Form
                 }
             }
             else if (_store == "xbox" &&
-                (uri.Contains("displaycatalog.mp.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.Contains("catalog.gamepass.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.Contains("collections.mp.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.Contains("xboxlive.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.Contains("xboxservices.com", StringComparison.OrdinalIgnoreCase) ||
-                 uri.Contains("xbox.com", StringComparison.OrdinalIgnoreCase)))
+                (uri.Contains("collections.mp.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("inventory.xboxlive.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("entitlement", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("owned", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("profile.xboxlive.com", StringComparison.OrdinalIgnoreCase)) &&
+                !uri.Contains("catalog.gamepass.com", StringComparison.OrdinalIgnoreCase) &&
+                !uri.Contains("sigls", StringComparison.OrdinalIgnoreCase))
             {
                 var contentType = "";
                 try { contentType = args.Response.Headers.GetHeader("Content-Type") ?? ""; } catch { }
                 if (!contentType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
-                    !uri.Contains("products", StringComparison.OrdinalIgnoreCase) &&
-                    !uri.Contains("sigls", StringComparison.OrdinalIgnoreCase) &&
                     !uri.Contains("collections", StringComparison.OrdinalIgnoreCase) &&
-                    !uri.Contains("titles", StringComparison.OrdinalIgnoreCase) &&
+                    !uri.Contains("inventory", StringComparison.OrdinalIgnoreCase) &&
                     !uri.Contains("profile", StringComparison.OrdinalIgnoreCase))
                     return;
 
@@ -1627,10 +1626,10 @@ internal sealed class StoreLoginForm : Form
 
             sessionGames.Add(new OwnedGameRecord
             {
-                Id = pid != null ? $"xbox-store:{pid.ToLowerInvariant()}" : $"xbox-owned:{slug}",
+                Id = pid != null ? $"xbox-owned:{pid.ToLowerInvariant()}" : $"xbox-owned:{slug}",
                 Name = cleanTitle,
                 Platform = "xbox",
-                PlatformLabel = "Xbox PC",
+                PlatformLabel = "Xbox",
                 AppId = pid,
                 InstallUri = pid != null ? $"msxbox://game/?productId={pid}" : "xbox://",
                 CoverUrl = string.IsNullOrWhiteSpace(cover) ? null : NormalizeXboxImg(cover),
@@ -1638,12 +1637,22 @@ internal sealed class StoreLoginForm : Form
             });
         }
 
-        // Layer 1: Scrape Gamertag + visible / virtualized game cards & ProductIds on current xbox.com/play page
-        _statusLabel.Text = "Lendo sua biblioteca Xbox PC / Game Pass (captura ao vivo)...";
+        // Layer 1: Scrape Gamertag + ONLY genuinely OWNED games (skipping Game Pass / xCloud / EA Play subscription cards!)
+        _statusLabel.Text = "Lendo seus jogos comprados na conta Xbox (filtrando xCloud / Game Pass)...";
         using (var doc1 = await RunAsyncScriptAsync(@"
           const cleanLabel = (s) => String(s || '')
             .replace(/(,\s*|\s+[-·•|]\s*)(xbox\s+)?(game\s*pass|ea\s*play|ubisoft\+|cloud\s+gaming|jogo\s+do\s+xbox).*$/i, '')
             .trim();
+
+          // If on xbox.com/play/user, try clicking the 'Owned' / 'De propriedade' tab automatically
+          try {
+            const tabs = Array.from(document.querySelectorAll('button, a, [role=""tab""]'));
+            const ownedTab = tabs.find(el => /\b(de propriedade|owned|meus jogos|purchased|comprados)\b/i.test((el.textContent || el.getAttribute('aria-label') || '').trim()));
+            if (ownedTab) {
+              ownedTab.click();
+              await new Promise(r => setTimeout(r, 900));
+            }
+          } catch {}
 
           let gamertag = '';
           const gtSelectors = [
@@ -1657,7 +1666,6 @@ internal sealed class StoreLoginForm : Form
               gamertag = txt; break;
             }
           }
-          // Try reading gamertag from localStorage / sessionStorage Xbox auth blobs
           if (!gamertag) {
             try {
               for (const st of [localStorage, sessionStorage]) {
@@ -1674,11 +1682,17 @@ internal sealed class StoreLoginForm : Form
           }
 
           const gamesMap = new Map();
-          const collectVisible = () => {
+          const onOwnedContext = /\/play\/user|\/my-games|\/owned|billing\/orders/i.test(location.href);
+          const collectOwnedVisible = () => {
+            if (!onOwnedContext) return;
             const nodes = document.querySelectorAll(
-              'a[href*=""/games/""], a[href*=""/play/games/""], [data-testid*=""GameCard""], [class*=""GameItem""], [class*=""GameCard""], [role=""gridcell""] a, [role=""gridcell""] button, main button[aria-label], main a[aria-label]'
+              'a[href*=""/games/""], a[href*=""/play/games/""], [data-testid*=""GameCard""], [class*=""GameItem""], [class*=""GameCard""], [role=""gridcell""] a, [role=""gridcell""] button'
             );
             nodes.forEach(el => {
+              const rawLbl = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
+              // Explicitly skip Game Pass / EA Play / Cloud-only promotional badges
+              if (/\b(game\s*pass|ea\s*play|cloud\s*gaming|inclu[íi]do no|included with)\b/i.test(rawLbl)) return;
+
               const href = el.getAttribute('href') || el.href || '';
               const pidM = href.match(/\/([9BC][A-Z0-9]{11})(?:[\/?#]|$)/i);
               const pid = pidM ? pidM[1].toUpperCase() : '';
@@ -1700,22 +1714,23 @@ internal sealed class StoreLoginForm : Form
             });
           };
 
-          collectVisible();
+          collectOwnedVisible();
 
-          // Smoothly scroll virtualized library container a few steps to capture more cards & trigger network hydration
-          try {
-            const scroller = Array.from(document.querySelectorAll('main, [class*=""Scroll""], [class*=""Library""], [role=""grid""], div'))
-              .find(el => el.scrollHeight > el.clientHeight + 300 && el.clientHeight > 250) || document.scrollingElement;
-            if (scroller) {
-              const origTop = scroller.scrollTop;
-              for (let step = 1; step <= 8; step++) {
-                scroller.scrollTop = Math.min(scroller.scrollHeight, step * Math.max(500, scroller.clientHeight * 0.9));
-                await new Promise(r => setTimeout(r, 180));
-                collectVisible();
+          if (onOwnedContext) {
+            try {
+              const scroller = Array.from(document.querySelectorAll('main, [class*=""Scroll""], [class*=""Library""], [role=""grid""], div'))
+                .find(el => el.scrollHeight > el.clientHeight + 300 && el.clientHeight > 250) || document.scrollingElement;
+              if (scroller) {
+                const origTop = scroller.scrollTop;
+                for (let step = 1; step <= 6; step++) {
+                  scroller.scrollTop = Math.min(scroller.scrollHeight, step * Math.max(500, scroller.clientHeight * 0.9));
+                  await new Promise(r => setTimeout(r, 180));
+                  collectOwnedVisible();
+                }
+                scroller.scrollTop = origTop;
               }
-              scroller.scrollTop = origTop;
-            }
-          } catch {}
+            } catch {}
+          }
 
           return { gamertag, games: Array.from(gamesMap.values()) };
         ", 20000))
@@ -1737,7 +1752,7 @@ internal sealed class StoreLoginForm : Form
             }
         }
 
-        // Layer 2: Merge everything passively captured from Xbox WebView network responses (DisplayCatalog / Collections / Game Pass)
+        // Layer 2: Merge ONLY owned entitlements captured from Microsoft Collections / Inventory endpoints
         lock (_captureLock)
         {
             if (!string.IsNullOrWhiteSpace(_capturedXboxGamertag) && gamertag == "Conta Xbox PC")
@@ -1750,10 +1765,10 @@ internal sealed class StoreLoginForm : Form
                 AddXboxCandidate(pid, null, null, null);
         }
 
-        LogSyncDiag($"[XBOX] sessionCandidates={sessionGames.Count} gamertag={gamertag}");
+        LogSyncDiag($"[XBOX OWNED] sessionCandidates={sessionGames.Count} gamertag={gamertag}");
 
-        // Layer 3 & 4: Hydrate ALL captured ProductIds + Official Microsoft PC Game Pass & EA Play PC catalogs with HD covers!
-        _statusLabel.Text = "Catalogando biblioteca completa Xbox PC / Game Pass (capas HD + instalação direta)...";
+        // Layer 3: Hydrate ALL captured ProductIds + Official Microsoft PC Game Pass & EA Play PC catalogs with HD covers!
+        _statusLabel.Text = "Catalogando biblioteca Xbox Game Pass (capas HD + instalação direta)...";
         var (ok, msg, count) = await _accounts.SyncXboxCatalogAsync(
             gamertag,
             sessionGames,
@@ -1761,7 +1776,7 @@ internal sealed class StoreLoginForm : Form
             onProgress: (cur, tot) =>
             {
                 if (!_closing && !IsDisposed)
-                    BeginInvoke(() => _statusLabel.Text = $"Catalogando Xbox PC / Game Pass ({cur}/{tot} jogos)...");
+                    BeginInvoke(() => _statusLabel.Text = $"Catalogando Xbox Game Pass ({cur}/{tot} jogos)...");
             });
 
         Synced = ok;

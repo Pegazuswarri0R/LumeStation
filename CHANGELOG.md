@@ -5,6 +5,43 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.0.0] — 2026-12-23
+
+### Mega Atualização Console OS 4.0 — Skin XMB, Mascote LUMI, Galeria & Estatísticas, Auto-Instalador de Emuladores, Mods, Saves, Crash Doctor, Cloud Sync & Multi-Idioma
+- **🌊 Nova Skin / Modo XMB (PS3 / PSP) (`wwwroot/app.js`, `wwwroot/styles.css`, `Services/SettingsStore.cs`):**
+  - Fita animada em 3 camadas no Canvas, navegação cruzada horizontal (categorias) × vertical (jogos), efeitos sonoros vítreos exclusivos e áudio ambiente harmônico opcional.
+- **✨ Animações Console Vivo, Cortinas de Transição & Refinamento Visual das Skins:**
+  - Transições direcionais entre abas, entrada em cascata das capas, cortina de lançamento e cortina de boas-vindas de 3s (*"Bem-vindo de volta ao LumeStation"*) ao encerrar partidas.
+  - Ajustes visuais completos nas skins **Big Picture** (elevada acima das barras inferiores), **Shelf 3D** (CoverFlow circular simétrico com último jogo centralizado e painel de detalhes no deck central) e **Xbox Series** (capas quadradas com brilho animado pulsante na borda).
+  - Correção da versão dinâmica na tela de boot BIOS e retorno direto ao Welcome Hub ao trocar skins.
+- **🤖 Assistente de Boas-Vindas (4 Passos) com Mascote Interativo `LUMI`:**
+  - Guia interativo inicial (opção de pular a qualquer momento) com escolha de skin, varredura de bibliotecas/lojas e teste de controle ao vivo reagindo aos botões apertados.
+- **🎁 Widget "Grátis da Semana" (Epic Games Oficial):**
+  - Exibe na tela inicial os jogos gratuitos atuais e próximos da Epic Games Store com capas HD e resgate em 1 clique.
+- **📸 Captura de Tela (Screenshot) + Galeria Integrada (`Services/ScreenshotService.cs`):**
+  - Captura PNG na resolução nativa via **`Ctrl + Shift + S`**, **`Guide + RB`** ou botão **`📸 Captura`** na Barra Rápida (ocultando o overlay automaticamente antes do print), com sub-aba **📸 Galeria** e Lightbox em tela cheia dentro de **Troféus**.
+- **📊 Painel "Meus Números" (`Services/PlaytimeStatsService.cs`):**
+  - Rastreamento automático de sessões por perfil, horas totais, **Top 10 jogos mais jogados**, distribuição por plataforma e histórico recente na aba **Troféus → 📊 Meus Números**.
+- **🖼 Fichas Completas no Botão `X` & 🎮 Exportar Atalhos para a Steam (`Services/GameSynopsisService.cs`, `Services/SteamShortcutService.cs`):**
+  - Fichas enriquecidas com **Metacritic**, **Publisher** e carrossel de até **6 Screenshots HD** clicáveis.
+  - Exportação nativa em 1 clique de jogos PC locais, Recomps e ROMs de emuladores para o `shortcuts.vdf` da Steam (com backup `.lume.bak`, CRC32 AppID oficial e capas em `config\grid\`).
+- **🕹 Auto-Instalador / Auto-Updater Oficial de 13 Emuladores + Verificador de BIOS (`Services/EmulatorInstallerService.cs`, `Services/EmulatorService.cs`):**
+  - Suporte para **PCSX2, DuckStation, RPCS3, PPSSPP, Vita3K, Dolphin, Cemu, Azahar 3DS, melonDS, Xenia Canary, xemu, Ryujinx/Switch e RetroArch** com instalação oficial em 1 clique (mediante confirmação do usuário), suporte `.zip`/`.7z` e verificador automático de BIOS/Firmware.
+- **🧩 Gerenciador de Mods, Texturas HD & Parâmetros de Execução por Jogo (`Services/GameModsService.cs`):**
+  - Launch Options personalizados por jogo, importação de mods/texturas HD e ativação/desativação segura sem exclusão de arquivos direto na ficha do jogo (botão `X`).
+- **🩺 Auto-Updater SHA-256 + Rollback Automático + Crash Doctor (`Services/AutoUpdateService.cs`, `Services/CrashDoctorService.cs`):**
+  - Validação obrigatória de integridade **SHA-256** antes de aplicar atualizações, backup automático `_lume_rollback\` com restauração automática caso o novo build falhe ao iniciar, e painel **🩺 Crash Doctor** em **Sistema** (verifica Visual C++, DirectX, Vulkan, WebView2, BIOS ausentes e executáveis/ROMs quebrados).
+- **💾 Backup Automático Versionado de Saves + Restauração em 1 Clique (`Services/SaveBackupService.cs`):**
+  - Backups automáticos pós-sessão (até 10 versões `.zip` por jogo com deduplicação) e restauração segura com snapshot automático `Pré-Restauração`.
+- **☁ Sincronização na Nuvem Opcional (`Services/CloudSyncService.cs`):**
+  - **Modo Convidado** (padrão local), **Pasta Nuvem** (Google Drive Desktop / OneDrive zero-setup) e **Google Drive API (OAuth2 PKCE escopo `drive.file`)** — sincronizando preferências, estatísticas, mods e backups de saves sem nunca enviar senhas ou cookies.
+- **🌐 Multi-Idioma Instantâneo (`wwwroot/i18n.js`):**
+  - Alternância em tempo real entre **Português (BR)**, **English (US)** e **Español (ES)**.
+- **📚 Filtro Combinado na Biblioteca (`Status × Plataforma`) & Xbox Game Pass Unificado:**
+  - Combine **`☁ Para Instalar`** (ou **`✓ Instalados`** / **`♥ Favoritos`**) com qualquer plataforma (**Steam, Xbox Game Pass, Epic, GOG, Prime, EA**, etc.) com contadores ao vivo e barrinha dedicada de plataformas.
+
+---
+
 ## [v3.1.5] — 2026-12-20
 
 ### Layout Auto-Adaptativo por Resolução, Controle 100% na Biblioteca, Captura Automática Epic/GOG, YouTube PIP Cinema & Beta Testers

@@ -132,6 +132,7 @@ public sealed class XInputBridge : IDisposable
     public event Action<string>? OnAction;
     public event Action? OnGuidePressed;
     public event Action? OnQuickComboPressed;
+    public event Action? OnScreenshotComboPressed;
     public event Action? OnRightStickMouseActive;
     public event Action<bool, int, string>? OnConnectionChanged;
 
@@ -271,6 +272,7 @@ public sealed class XInputBridge : IDisposable
         long guideDownAt = 0;
         bool comboFired = false;
         bool quickComboFired = false;
+        bool screenshotComboFired = false;
         var held = new Dictionary<string, (long Since, long LastRepeat)>();
 
         long lastBatteryPoll = 0;
@@ -303,6 +305,19 @@ public sealed class XInputBridge : IDisposable
                     ConnectedSlot = slot;
                     BatteryStatus = bat;
                     OnConnectionChanged?.Invoke(connected, slot, bat);
+                }
+
+                // Guide + RB -> Instant Screenshot to LumeStation Gallery (cancels short Guide release!)
+                bool shotNow = (buttons & (BTN_GUIDE | BTN_RB)) == (BTN_GUIDE | BTN_RB);
+                if (shotNow && !screenshotComboFired)
+                {
+                    screenshotComboFired = true;
+                    guideDownAt = 0; // prevent Guide release from opening QAM
+                    OnScreenshotComboPressed?.Invoke();
+                }
+                else if (!shotNow)
+                {
+                    screenshotComboFired = false;
                 }
 
                 // Guide button: trigger on short release (< 550ms) so holding doesn't collide with OS actions

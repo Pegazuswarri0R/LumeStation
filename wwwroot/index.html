@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span class="bios-tag">FIRMWARE v3.0 · BIG PICTURE EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.0 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -223,8 +223,18 @@
               <button class="d-chip" data-discover="stores">🔑 Conectar Lojas</button>
               <button class="d-chip" data-discover="profiles">👤 Perfis</button>
               <button class="d-chip" data-discover="trophies">🏆 Troféus</button>
+              <button class="d-chip" data-discover="wizard">🧭 Guia de Setup</button>
             </div>
           </div>
+        </div>
+
+        <!-- Widget 6: Grátis da Semana (Epic Games Oficial ao Vivo) -->
+        <div id="widget-epic-free" class="hub-widget widget-epic-free hidden">
+          <div class="widget-head" style="margin-bottom:10px;">
+            <span style="display:flex; align-items:center; gap:8px;"><strong>🎁 Grátis da Semana</strong> <span class="ef-src-tag">Epic Games Store · Oficial</span></span>
+            <button id="btn-epic-free-refresh" class="btn-ghost compact" style="padding:4px 10px; font-size:0.74rem;" title="Atualizar lista de jogos grátis">↻ Atualizar</button>
+          </div>
+          <div id="epic-free-grid" class="epic-free-grid"></div>
         </div>
       </section>
 
@@ -256,14 +266,21 @@
     <main id="view-trofeus" class="view">
       <div class="recomp-banner">
         <div>
-          <h2>🏆 Troféus &amp; Conquistas</h2>
-          <p id="trophies-subtitle">Acompanhe conquistas da Steam, Xbox PC, Recomps e jogos locais para o perfil ativo.</p>
+          <h2>🏆 Troféus, Meus Números &amp; Galeria</h2>
+          <p id="trophies-subtitle">Acompanhe conquistas, estatísticas de tempo jogado e suas capturas de tela organizadas por jogo.</p>
         </div>
         <div class="recomp-banner-actions">
+          <div class="filter-pills" id="trophy-subtabs" style="margin:0;">
+            <button class="pill active" data-tr-tab="trophies">🏆 Troféus</button>
+            <button class="pill" data-tr-tab="stats">📊 Meus Números</button>
+            <button class="pill" data-tr-tab="gallery">📸 Galeria</button>
+          </div>
           <button id="btn-trophies-sync" class="btn-primary">↻ Sincronizar Troféus</button>
         </div>
       </div>
 
+      <!-- Sub-panel A: Troféus -->
+      <div id="trofeus-panel-trophies">
       <div id="trophies-progress" class="progress-banner hidden">
         <div class="progress-top">
           <strong id="trophies-progress-label">Sincronizando conquistas...</strong>
@@ -285,6 +302,50 @@
         <div id="trophies-detail-panel" class="panel trophies-detail-panel">
           <div class="empty-state">Selecione um jogo à esquerda para ver a lista detalhada de conquistas, ou clique em <strong>↻ Sincronizar Troféus</strong>.</div>
         </div>
+      </div>
+      </div>
+
+      <!-- Sub-panel B: Meus Números (#13 Estatísticas Detalhadas) -->
+      <div id="trofeus-panel-stats" class="hidden">
+        <div class="stats-kpi-grid" id="stats-kpi-grid"></div>
+        <div class="stats-main-grid">
+          <div class="panel stats-card">
+            <div class="stats-card-head">
+              <h3>🔥 Top 10 Jogos Mais Jogados</h3>
+              <span class="meta-chip" id="stats-top-sub">Ranking de horas</span>
+            </div>
+            <div id="stats-top-games" class="stats-top-list"></div>
+          </div>
+          <div class="panel stats-card">
+            <div class="stats-card-head">
+              <h3>🎮 Distribuição por Plataforma / Loja</h3>
+              <span class="meta-chip">Tempo &amp; Biblioteca</span>
+            </div>
+            <div id="stats-platforms" class="stats-plat-list"></div>
+            <div class="stats-card-head" style="margin-top:20px;">
+              <h3>⏱ Histórico de Sessões Recentes</h3>
+            </div>
+            <div id="stats-sessions" class="stats-sessions-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-panel C: Galeria de Capturas (#15 Screenshots) -->
+      <div id="trofeus-panel-gallery" class="hidden">
+        <div class="gal-toolbar">
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <select id="gal-game-filter" class="mm-select" title="Filtrar capturas por jogo">
+              <option value="all">Todos os Jogos</option>
+            </select>
+            <span id="gal-count-chip" class="meta-chip">0 capturas</span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span class="meta-chip">Atalho no jogo: <code>Ctrl+Shift+S</code> ou <code>Guide + RB</code></span>
+            <button id="btn-gal-capture" class="btn-primary compact">📸 Capturar Tela Agora</button>
+            <button id="btn-gal-folder" class="btn-ghost compact">📂 Abrir Pasta</button>
+          </div>
+        </div>
+        <div id="gal-grid" class="gal-grid"></div>
       </div>
     </main>
 
@@ -308,7 +369,7 @@
           <button class="pill" data-filter="not-installed">☁ Para Instalar</button>
           <button class="pill" data-filter="favs">♥ Favoritos</button>
           <button class="pill" data-filter="steam">Steam</button>
-          <button class="pill" data-filter="xbox">Xbox PC</button>
+          <button class="pill" data-filter="xbox">Xbox Game Pass</button>
           <button class="pill" data-filter="epic">Epic</button>
           <button class="pill" data-filter="gog">GOG</button>
           <button class="pill" data-filter="prime">Prime / Luna</button>
@@ -318,6 +379,7 @@
           <button class="pill" data-filter="custom">PC Local</button>
         </div>
       </div>
+      <div id="lib-status-plat-bar" class="lib-recomp-bar hidden"></div>
       <div id="lib-recomp-bar" class="lib-recomp-bar hidden">
         <span>⚡ Catálogo RecompLauncher (+2.400 ports nativos):</span>
         <button id="btn-lib-recomp-new" class="pill">✨ Novos Recomps</button>
@@ -525,11 +587,19 @@
       <div class="recomp-banner">
         <div>
           <h2>🕹 Sistemas, Consoles &amp; Emuladores</h2>
-          <p>Auto-detecção de PCSX2, DuckStation, RPCS3, PPSSPP, Dolphin, Xenia, Switch e RetroArch. Selecione um sistema abaixo para configurar o emulador (.exe) ou importar sua pasta de ROMs/ISOs.</p>
+          <p>Auto-detecção + <strong>instalador oficial em 1 clique</strong> (PCSX2, DuckStation, RPCS3, PPSSPP, Vita3K, Dolphin, Cemu, Azahar, melonDS, Xenia, xemu e RetroArch) com <strong>Verificador automático de BIOS</strong>.</p>
         </div>
         <div class="recomp-banner-actions">
-          <button id="btn-emu-refresh" class="btn-primary">↻ Re-escanear Emuladores</button>
+          <button id="btn-emu-refresh" class="btn-primary">↻ Re-escanear Emuladores &amp; BIOS</button>
         </div>
+      </div>
+
+      <div id="emu-install-progress" class="progress-banner hidden" style="margin-bottom:14px;">
+        <div class="progress-top">
+          <strong id="emu-inst-label">Baixando emulador oficial...</strong>
+          <span id="emu-inst-pct">0%</span>
+        </div>
+        <div class="disk-bar"><div id="emu-inst-fill" class="disk-bar-used" style="width:0%"></div></div>
       </div>
 
       <div id="emulators-grid" class="orbit-systems-grid"></div>
@@ -1278,7 +1348,7 @@
             <div>
               <span class="tx-rec-tag" style="color:#818cf8; border-color:rgba(129,140,248,0.35); background:rgba(129,140,248,0.12);">🎨 APARÊNCIA, SKINS, FPS &amp; MODO JOGO</span>
               <h3>Personalização &amp; Desempenho do Console</h3>
-              <p class="cos-sub">Ajuste o visual das 8 skins, Big Picture, overlay de FPS/Benchmarks, Modo Jogo reversível e capas SteamGridDB.</p>
+              <p class="cos-sub">Ajuste o visual das 9 skins (incluindo XMB PS3), Big Picture, Assistente de Boas-Vindas, overlay de FPS/Benchmarks, Modo Jogo reversível e capas SteamGridDB.</p>
             </div>
           </div>
           <div class="sys-settings-grid">
@@ -1289,6 +1359,7 @@
             </div>
             <div class="seg-group" id="skin-picker">
               <button data-skin-opt="ps5">PS5</button>
+              <button data-skin-opt="xmb">🌊 XMB (PS3)</button>
               <button data-skin-opt="orbit">🪐 Orbit</button>
               <button data-skin-opt="lume">LUME Hub</button>
               <button data-skin-opt="bigpicture">Big Picture</button>
@@ -1297,6 +1368,22 @@
               <button data-skin-opt="switch">Switch</button>
               <button data-skin-opt="sidebar">Sidebar</button>
             </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>🧭 Assistente de Boas-Vindas (Guia de Setup)</strong>
+              <small>Escolhe skin, detecta jogos/emuladores sem mover nada e testa seu controle ao vivo</small>
+            </div>
+            <button id="btn-open-onboarding" class="btn-primary compact">🧭 Abrir Guia</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>🌊 Trilha Ambiente no Modo XMB (PS3)</strong>
+              <small>Sintetizador harmônico suave ao navegar na skin XMB (pode silenciar a qualquer momento)</small>
+            </div>
+            <button id="toggle-xmb-ambient" class="toggle-btn on">Ligado</button>
           </div>
 
           <div class="setting-row">
@@ -1480,6 +1567,29 @@
               <small id="sys-update-desc">Verifica se há nova versão disponível (Portable ou Instalador) e atualiza com reinício automático</small>
             </div>
             <button id="btn-sys-check-update" class="btn-primary compact">🔄 Verificar Atualizações</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong data-i18n="lbl_language">🌐 Idioma da Interface</strong>
+              <small data-i18n="lbl_language_sub">Alterna instantaneamente entre Português (BR), English e Español</small>
+            </div>
+            <div class="seg-group" id="lang-picker">
+              <button data-lang="pt-BR" class="active">🇧🇷 PT-BR</button>
+              <button data-lang="en-US">🇺🇸 EN</button>
+              <button data-lang="es-ES">🇪🇸 ES</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong data-i18n="lbl_autosave">💾 Backup Automático de Saves ao Fechar Jogo</strong>
+              <small id="sys-autosave-sub" data-i18n="lbl_autosave_sub">Salva automaticamente até 10 versões compactadas do save quando você encerra uma partida</small>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button id="btn-sys-open-saves" class="btn-ghost compact">📂 Backups</button>
+              <button id="toggle-auto-save-backup" class="toggle-btn on">Ligado</button>
+            </div>
           </div>
 
           <div class="setting-row">
@@ -1712,6 +1822,76 @@
           </div>
 
           <div id="hotkeys-list" class="hotkey-list"></div>
+        </div>
+
+        <!-- Full-Width Panel: Optional Cloud Sync (Google Drive & Guest Mode — #16) -->
+        <div class="panel cloud-sync-panel" id="cloud-sync-panel" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag">☁ SINCRONIZAÇÃO NA NUVEM OPCIONAL · GOOGLE DRIVE &amp; MODO CONVIDADO</span>
+              <h3>Sincronização na Nuvem (Google Drive &amp; Modo Convidado)</h3>
+              <p class="cos-sub" id="cloud-status-text">Modo Convidado — seus dados ficam 100% locais no PC. Opcionalmente sincronize preferências, biblioteca, estatísticas, mods e backups de saves entre PCs ou portáteis (nunca envia senhas ou cookies de lojas).</p>
+            </div>
+            <div class="cos-head-actions">
+              <span id="cloud-status-badge" class="tx-status-pill">👤 Convidado</span>
+              <button id="btn-cloud-upload" class="btn-primary compact">⬆ Enviar p/ Nuvem</button>
+              <button id="btn-cloud-download" class="btn-ghost compact">⬇ Restaurar da Nuvem</button>
+            </div>
+          </div>
+
+          <div class="cloud-mode-bar">
+            <div class="seg-group" id="cloud-mode-picker">
+              <button data-cmode="guest" class="active">👤 Modo Convidado (Local)</button>
+              <button data-cmode="drive_folder">📂 Pasta Google Drive / OneDrive</button>
+              <button data-cmode="gdrive_oauth">🔑 Google Drive API (OAuth2)</button>
+            </div>
+            <label class="gm-check"><input id="cloud-opt-saves" type="checkbox" checked /> 💾 Incluir Backups de Save no pacote nuvem</label>
+          </div>
+
+          <!-- Sub-box: Cloud Folder Mode (Zero API setup — works with Google Drive Desktop / OneDrive / Syncthing) -->
+          <div id="cloud-folder-box" class="cloud-sub-box hidden">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <strong>📂 Pasta Sincronizada na Nuvem</strong>
+                <small id="cloud-folder-label" style="display:block; color:var(--muted);">Nenhuma pasta selecionada.</small>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-cloud-use-detected" class="btn-primary compact hidden">⚡ Usar Pasta Detectada</button>
+                <button id="btn-cloud-pick-folder" class="btn-ghost compact">📁 Escolher Pasta...</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-box: Direct Google Drive OAuth2 PKCE Mode -->
+          <div id="cloud-oauth-box" class="cloud-sub-box hidden">
+            <div class="cloud-oauth-row">
+              <input id="cloud-google-cid" class="search-input compact" type="text" placeholder="Google OAuth Client ID (Desktop App — drive.file)" />
+              <input id="cloud-google-csec" class="search-input compact" type="password" placeholder="Client Secret (opcional)" />
+              <button id="btn-cloud-save-oauth" class="btn-ghost compact">💾 Salvar</button>
+              <button id="btn-cloud-connect-google" class="btn-primary compact">🔑 Conectar Google Drive</button>
+              <button id="btn-cloud-disconnect" class="btn-ghost compact hidden">🚪 Sair</button>
+            </div>
+            <small style="color:var(--muted);">Escopo restrito <code>drive.file</code>: o LumeStation só acessa a própria pasta <strong>LumeStation</strong> criada no seu Google Drive, sem ler nenhum outro arquivo seu.</small>
+          </div>
+        </div>
+
+        <!-- Full-Width Panel: Crash Doctor & SHA-256 / Rollback Protection (#18) -->
+        <div class="panel doctor-panel" id="crash-doctor-panel" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag">🩺 CRASH DOCTOR &amp; PROTEÇÃO SHA-256 / ROLLBACK</span>
+              <h3>Diagnóstico de Saúde Gamer &amp; Recuperação Segura</h3>
+              <p class="cos-sub" id="doctor-summary-text">Verifica Visual C++, DirectX, Vulkan, WebView2, BIOS dos emuladores instalados e integridade dos executáveis da biblioteca. Todas as atualizações do LumeStation validam SHA-256 e possuem Rollback automático.</p>
+            </div>
+            <div class="cos-head-actions">
+              <button id="btn-doctor-run" class="btn-primary compact">🩺 Executar Diagnóstico</button>
+              <button id="btn-update-rollback" class="btn-ghost compact hidden">⏪ Reverter Versão Anterior</button>
+            </div>
+          </div>
+          <div id="doctor-checks-list" class="doctor-checks-grid">
+            <div class="empty-state" style="grid-column:1/-1; padding:14px;">Clique em <strong>🩺 Executar Diagnóstico</strong> para checar runtimes, drivers gráficos, BIOS ausentes e jogos com executável quebrado.</div>
+          </div>
+          <div id="doctor-broken-box" class="doctor-broken-box hidden"></div>
         </div>
 
         <!-- Agradecimentos & Beta Testers -->
@@ -1958,6 +2138,7 @@
           </div>
           <button id="det-btn-play" class="btn-primary det-play-btn">▶ Jogar</button>
           <button id="det-btn-framegen" class="btn-ghost compact" style="width:100%; margin-top:8px;" title="Ativa o Gerador de Quadros (MFG Super Motion) automaticamente ao iniciar este jogo">⚡ Frame Gen Automático: Desligado</button>
+          <button id="det-btn-export-steam" class="btn-ghost compact hidden" style="width:100%; margin-top:6px;" title="Adiciona este jogo/emulador/recomp ao shortcuts.vdf da Steam com capas HD para usar Steam Input">🎮 Exportar Atalho p/ Steam</button>
           <div class="det-icon-actions">
             <button id="det-btn-trophies" class="det-circle-btn" title="Ver Troféus">🏆</button>
             <button id="det-btn-covers" class="det-circle-btn" title="Capas SteamGridDB">🎨</button>
@@ -1979,6 +2160,53 @@
             </div>
             <p id="det-syn-text" class="det-syn-text">Buscando resumo do jogo...</p>
             <div id="det-syn-tags" class="det-syn-tags"></div>
+          </div>
+
+          <!-- HD Screenshots Carousel (#20 Fichas Completas) -->
+          <div id="det-screenshots-box" class="det-screenshots-box hidden">
+            <div class="det-syn-head" style="margin-bottom:8px;">
+              <strong>🖼 Screenshots HD do Jogo</strong>
+              <span class="meta-chip">Clique para ampliar</span>
+            </div>
+            <div id="det-screenshots-strip" class="det-screenshots-strip"></div>
+          </div>
+
+          <!-- Per-Game Mods, HD Textures & Launch Options (#10) -->
+          <div id="det-mods-box" class="det-mods-box hidden">
+            <div class="det-syn-head" style="margin-bottom:10px;">
+              <strong>🧩 Mods, Texturas HD &amp; Parâmetros de Execução</strong>
+              <span id="det-mods-count" class="meta-chip">0 mods</span>
+            </div>
+            <div class="det-launch-row">
+              <input id="det-launch-args" class="search-input compact" type="text" placeholder="Parâmetros extras (ex: --fullscreen -dx12 -skipintro)" />
+              <button id="btn-det-save-args" class="btn-primary compact">💾 Salvar</button>
+            </div>
+            <div class="det-mods-toolbar">
+              <small id="det-mods-dir" class="det-mods-dir">Pasta de mods: --</small>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="btn-det-mod-import" class="btn-ghost compact">＋ Importar Mod</button>
+                <button id="btn-det-mod-folder" class="btn-ghost compact">📂 Pasta Mods</button>
+                <button id="btn-det-mod-pickdir" class="btn-ghost compact">📁 Escolher Pasta</button>
+              </div>
+            </div>
+            <div id="det-mods-list" class="det-mods-list"></div>
+          </div>
+
+          <!-- Versioned Save Backups & 1-Click Restore (#14) -->
+          <div id="det-saves-box" class="det-saves-box hidden">
+            <div class="det-syn-head" style="margin-bottom:8px;">
+              <strong>💾 Backups de Save (Versionados)</strong>
+              <span id="det-saves-count" class="meta-chip">0 backup(s)</span>
+            </div>
+            <div class="det-mods-toolbar">
+              <small id="det-saves-dir" class="det-mods-dir">Pasta de save: detectando...</small>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="btn-det-save-now" class="btn-primary compact">💾 Backup Agora</button>
+                <button id="btn-det-save-pickdir" class="btn-ghost compact">📁 Pasta de Save</button>
+                <button id="btn-det-save-openroot" class="btn-ghost compact">📂 Ver Todos</button>
+              </div>
+            </div>
+            <div id="det-saves-list" class="det-mods-list"></div>
           </div>
         </div>
       </div>
@@ -2350,7 +2578,7 @@
     <div class="upd-head">
       <div>
         <span class="upd-badge">✨ ATUALIZAÇÃO DISPONÍVEL</span>
-        <strong id="upd-title">LumeStation v2.7.03</strong>
+        <strong id="upd-title">LumeStation — Nova Versão</strong>
       </div>
       <button id="btn-upd-close" class="icon-btn" title="Lembrar depois">✕</button>
     </div>
@@ -2394,10 +2622,135 @@
     </div>
   </footer>
 
+  <!-- Interactive 4-Step Console Welcome Setup Wizard (Guia de Setup — Zero Files Moved!) -->
+  <div id="onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-label="Assistente de Boas-Vindas LumeStation">
+    <div class="modal-card onboarding-card">
+      <div class="ob-head">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <img class="lume-logo small" src="./lume-icon.svg" alt="LumeStation" />
+          <div>
+            <span class="ob-kicker">🧭 GUIA INTERATIVO DE CONFIGURAÇÃO · LUMESTATION</span>
+            <h2 id="ob-title">Bem-vindo ao seu Console no PC</h2>
+          </div>
+        </div>
+        <button id="btn-ob-skip" class="btn-ghost compact" title="Pular assistente">Pular ✕</button>
+      </div>
+
+      <!-- Interactive Floating Mascot: LUMI -->
+      <div class="lumi-guide-bar" id="lumi-guide-bar">
+        <div class="lumi-avatar" id="lumi-avatar" aria-hidden="true">
+          <div class="lumi-halo"></div>
+          <div class="lumi-body">
+            <div class="lumi-visor">
+              <span class="lumi-eye"></span>
+              <span class="lumi-eye"></span>
+            </div>
+            <div class="lumi-smile"></div>
+          </div>
+        </div>
+        <div class="lumi-bubble">
+          <div class="lumi-name">✨ LUMI · Assistente do Console</div>
+          <p id="lumi-speech">Olá! Eu sou o <strong>LUMI</strong>, seu guia no LumeStation. Vou te ajudar a deixar seu console perfeito em menos de 1 minuto — e você pode pular quando quiser!</p>
+        </div>
+      </div>
+
+      <div class="ob-steps-dots" id="ob-steps-dots">
+        <span class="ob-dot active" data-ob-dot="0">1 · Estilo</span>
+        <span class="ob-dot" data-ob-dot="1">2 · Jogos &amp; Lojas</span>
+        <span class="ob-dot" data-ob-dot="2">3 · Controle &amp; TV</span>
+        <span class="ob-dot" data-ob-dot="3">4 · Pronto!</span>
+      </div>
+
+      <!-- Step 1: Choose Skin -->
+      <div class="ob-step" data-ob-step="0">
+        <p class="ob-desc">Escolha o visual inicial do seu console — você pode trocar em tempo real a qualquer momento apertando <strong>F8</strong> ou pelo controle.</p>
+        <div id="ob-skin-grid" class="ob-skin-grid"></div>
+      </div>
+
+      <!-- Step 2: Auto-Scan Games & Emulators -->
+      <div class="ob-step hidden" data-ob-step="1">
+        <p class="ob-desc">O LumeStation encontra seus jogos da Steam, Xbox, Epic, GOG, Emuladores e ROMs <strong>automaticamente — sem mover nem alterar nenhum arquivo seu</strong>.</p>
+        <div class="ob-scan-box">
+          <div id="ob-scan-stats" class="ob-scan-stats"></div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:14px;">
+            <button id="btn-ob-rescan" class="btn-primary">🔍 Detectar Jogos &amp; Lojas Agora</button>
+            <button id="btn-ob-open-stores" class="btn-ghost">🔑 Conectar Contas (Steam / Xbox / Epic / GOG)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3: Live Controller Test & Big Picture -->
+      <div class="ob-step hidden" data-ob-step="2">
+        <p class="ob-desc">Teste seu controle Xbox, PlayStation ou genérico ao vivo — aperte os botões abaixo e veja a resposta na hora!</p>
+        <div class="ob-pad-tester">
+          <div class="ob-pad-status">
+            <span id="ob-pad-badge" class="badge">🎮 Aguardando controle ou teclado...</span>
+            <small id="ob-pad-last">Último comando: nenhum ainda</small>
+          </div>
+          <div class="ob-pad-buttons" id="ob-pad-buttons">
+            <span class="ob-key" data-ob-act="up">▲</span>
+            <span class="ob-key" data-ob-act="down">▼</span>
+            <span class="ob-key" data-ob-act="left">◀</span>
+            <span class="ob-key" data-ob-act="right">▶</span>
+            <span class="ob-key ok" data-ob-act="confirm">Ⓐ Confirmar</span>
+            <span class="ob-key back" data-ob-act="cancel">Ⓑ Voltar</span>
+            <span class="ob-key" data-ob-act="x">Ⓧ Detalhes</span>
+            <span class="ob-key" data-ob-act="y">Ⓨ Skins / Busca</span>
+            <span class="ob-key" data-ob-act="prevTab">LB</span>
+            <span class="ob-key" data-ob-act="nextTab">RB</span>
+          </div>
+          <div class="setting-row" style="margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,0.08);">
+            <div>
+              <strong>📺 Ativar Modo Big Picture (TV / Sofá)</strong>
+              <small>Tela cheia sem bordas, fontes maiores e navegação 100% pelo controle</small>
+            </div>
+            <button id="btn-ob-bp-toggle" class="toggle-btn">Desligado</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 4: Ready -->
+      <div class="ob-step hidden" data-ob-step="3">
+        <div class="ob-ready-box">
+          <div class="ob-ready-ico">🚀</div>
+          <h3>Tudo pronto para jogar!</h3>
+          <p id="ob-ready-summary" class="ob-desc" style="text-align:center; margin-bottom:10px;">Seu console está configurado e pronto.</p>
+          <div class="ob-tips-row">
+            <span><kbd>Guide</kbd> / <kbd>Ctrl+Shift+G</kbd> Barra Rápida</span>
+            <span><kbd>F8</kbd> Trocar Skin</span>
+            <span><kbd>Alt+Enter</kbd> Big Picture</span>
+            <span><kbd>F1</kbd> Ajuda</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ob-footer">
+        <button id="btn-ob-prev" class="btn-ghost hidden">← Voltar</button>
+        <div style="flex:1;"></div>
+        <button id="btn-ob-next" class="btn-primary">Próximo →</button>
+        <button id="btn-ob-finish" class="btn-primary hidden">🚀 Entrar no LumeStation</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Lightbox for Gallery & Game Details HD Screenshots -->
+  <div id="shot-lightbox" class="modal-backdrop hidden" role="dialog" aria-label="Visualizar Imagem">
+    <div class="shot-lb-shell">
+      <div class="shot-lb-head">
+        <strong id="shot-lb-title">Captura de Tela</strong>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-shot-lb-folder" class="btn-ghost compact hidden">📂 Abrir Pasta</button>
+          <button id="btn-shot-lb-close" class="icon-btn">✕ Fechar (Esc)</button>
+        </div>
+      </div>
+      <img id="shot-lb-img" class="shot-lb-img" src="" alt="" />
+    </div>
+  </div>
+
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v3.1.5</span>
+    <span id="app-credit-ver" class="acb-ver">v4.0.0</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
@@ -2405,6 +2758,7 @@
   <!-- Console Toast Container -->
   <div id="toast-stack" class="toast-stack"></div>
 
+  <script src="./i18n.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

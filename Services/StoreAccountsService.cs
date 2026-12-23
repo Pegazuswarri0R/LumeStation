@@ -69,6 +69,63 @@ public sealed class StoreAccountsService
             DetectLocalSteamAccountIfUnset();
             DetectLocalEpicAndGogCachesIfUnset();
         }
+        MergeLegacyGamePassBackIntoXbox();
+    }
+
+    private void MergeLegacyGamePassBackIntoXbox()
+    {
+        try
+        {
+            if (_data.OwnedByStore.TryGetValue("gamepass", out var gpList) && gpList.Count > 0)
+            {
+                var existingXbox = _data.OwnedByStore.TryGetValue("xbox", out var xList) ? xList : new List<OwnedGameRecord>();
+                var byId = new Dictionary<string, OwnedGameRecord>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var g in existingXbox)
+                {
+                    g.Platform = "xbox";
+                    g.PlatformLabel = "Xbox Game Pass";
+                    byId[g.AppId ?? g.Id] = g;
+                }
+                foreach (var g in gpList)
+                {
+                    var pid = g.AppId;
+                    var key = pid ?? g.Id;
+                    if (byId.ContainsKey(key)) continue;
+                    byId[key] = new OwnedGameRecord
+                    {
+                        Id = !string.IsNullOrWhiteSpace(pid) ? $"xbox-store:{pid.ToLowerInvariant()}" : g.Id,
+                        Name = g.Name,
+                        Platform = "xbox",
+                        PlatformLabel = "Xbox Game Pass",
+                        AppId = pid,
+                        InstallUri = g.InstallUri,
+                        CoverUrl = g.CoverUrl,
+                        HeroUrl = g.HeroUrl,
+                        PlaytimeMinutes = g.PlaytimeMinutes
+                    };
+                }
+
+                var merged = byId.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                _data.OwnedByStore["xbox"] = merged;
+                _data.OwnedByStore.Remove("gamepass");
+                _data.Accounts.Remove("gamepass");
+
+                var prevName = _data.Accounts.TryGetValue("xbox", out var acc) && !string.IsNullOrWhiteSpace(acc.DisplayName)
+                    ? acc.DisplayName
+                    : "Xbox Game Pass";
+                _data.Accounts["xbox"] = new StoreAccountState
+                {
+                    Store = "xbox",
+                    Connected = true,
+                    DisplayName = prevName,
+                    LastSyncAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    OwnedCount = merged.Count
+                };
+                Save();
+            }
+        }
+        catch { }
     }
 
     private static HttpClient CreateHttp()
@@ -109,7 +166,7 @@ public sealed class StoreAccountsService
     public static (string LoginUrl, string Title) GetLoginInfo(string store) => store.ToLowerInvariant() switch
     {
         "steam" => ("https://steamcommunity.com/login/home/?goto=my/games/?tab=all", "Login — Steam"),
-        "xbox" => ("https://www.xbox.com/pt-BR/play", "Login — Xbox PC / Microsoft"),
+        "xbox" => ("https://www.xbox.com/pt-BR/play", "Login — Xbox Game Pass"),
         "epic" => ("https://accounts.epicgames.com/account/transactions/purchases?lang=pt-BR", "Login — Epic Games"),
         "gog" => ("https://auth.gog.com/auth?client_id=46899977096215655&redirect_uri=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Forigin%3Dclient&response_type=code&layout=client2", "Login — GOG Galaxy"),
         "prime" => ("https://gaming.amazon.com/home", "Login — Prime Gaming / Amazon Luna"),
@@ -582,7 +639,8 @@ public sealed class StoreAccountsService
     /// (1) games & ProductIds passively/actively captured from the authenticated xbox.com/play session (owned + Game Pass),
     /// (2) previously synced Xbox games (preserved on quick ↻ refresh),
     /// (3) official Microsoft PC Game Pass + EA Play PC SIGL catalogs hydrated via displaycatalog.mp.microsoft.com with disk cache.
-    /// Every item receives a direct 1-click Xbox App / Microsoft Store install URI (msxbox://game/?productId=...).
+    /// <summary>
+    /// Syncs the unified Xbox Game Pass library (captured session titles + official Microsoft PC Game Pass & EA Play PC catalog).
     /// </summary>
     public async Task<(bool Ok, string Message, int Count)> SyncXboxCatalogAsync(
         string? displayNameOverride = null,
@@ -603,6 +661,9 @@ public sealed class StoreAccountsService
             var pid = !string.IsNullOrWhiteSpace(g.AppId) && Regex.IsMatch(g.AppId.Trim(), @"^[A-Z0-9]{12}$", RegexOptions.IgnoreCase)
                 ? g.AppId.Trim().ToUpperInvariant()
                 : null;
+
+            g.Platform = "xbox";
+            g.PlatformLabel = "Xbox Game Pass";
 
             if (pid != null)
             {
@@ -628,40 +689,22 @@ public sealed class StoreAccountsService
 
             var norm = NormXboxTitle(g.Name);
             if (string.IsNullOrWhiteSpace(norm)) return;
-            if (byNormTitle.TryGetValue(norm, out var existingByName))
-            {
-                if (string.IsNullOrWhiteSpace(existingByName.CoverUrl) && !string.IsNullOrWhiteSpace(g.CoverUrl))
-                    existingByName.CoverUrl = g.CoverUrl;
-                if (string.IsNullOrWhiteSpace(existingByName.HeroUrl) && !string.IsNullOrWhiteSpace(g.HeroUrl))
-                    existingByName.HeroUrl = g.HeroUrl;
-                return;
-            }
-            byNormTitle[norm] = g;
+            if (!byNormTitle.ContainsKey(norm))
+                byNormTitle[norm] = g;
         }
 
-        // 1. Preserve previously synced Xbox owned games so clicking ↻ never loses purchased titles
         if (_data.OwnedByStore.TryGetValue("xbox", out var prevXbox))
-        {
-            foreach (var g in prevXbox)
-                MergeGame(g);
-        }
+            foreach (var g in prevXbox) MergeGame(g);
 
-        // 2. Merge games / ProductIds captured from the authenticated xbox.com/play session
         if (extraSessionGames != null)
-        {
-            foreach (var g in extraSessionGames)
-                MergeGame(g);
-        }
+            foreach (var g in extraSessionGames) MergeGame(g);
 
-        // 3. Fetch official Microsoft PC Game Pass + EA Play PC SIGL ProductIds
         if (includePcGamePass)
         {
             var siglIds = await FetchXboxSiglProductIdsAsync([XboxPcGamePassSigl, XboxEaPlayPcSigl]);
-            foreach (var pid in siglIds)
-                idsToHydrate.Add(pid);
+            foreach (var pid in siglIds) idsToHydrate.Add(pid);
         }
 
-        // 4. Hydrate all ProductIds via DisplayCatalog (with persistent disk cache)
         if (idsToHydrate.Count > 0)
         {
             var hydrated = await ResolveXboxProductIdsAsync(idsToHydrate.ToList(), onProgress);
@@ -673,50 +716,34 @@ public sealed class StoreAccountsService
                     Id = $"xbox-store:{meta.ProductId.ToLowerInvariant()}",
                     Name = meta.Title.Trim(),
                     Platform = "xbox",
-                    PlatformLabel = "Xbox PC",
+                    PlatformLabel = "Xbox Game Pass",
                     AppId = meta.ProductId,
                     InstallUri = $"msxbox://game/?productId={meta.ProductId}",
                     CoverUrl = meta.CoverUrl ?? meta.HeroUrl,
                     HeroUrl = meta.HeroUrl ?? meta.CoverUrl
                 };
-
-                // Replace or upgrade any title-only entry captured from DOM with this full ProductId record
                 var norm = NormXboxTitle(rec.Name);
                 byProductId[meta.ProductId] = rec;
-                if (!string.IsNullOrWhiteSpace(norm))
-                    byNormTitle[norm] = rec;
+                if (!string.IsNullOrWhiteSpace(norm)) byNormTitle[norm] = rec;
             }
         }
 
-        // Deduplicate final list preferring records with a real Microsoft Store ProductId
         var finalByNorm = new Dictionary<string, OwnedGameRecord>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in byProductId.Values)
-        {
-            if (string.IsNullOrWhiteSpace(g.Name)) continue;
-            var norm = NormXboxTitle(g.Name);
-            if (!string.IsNullOrWhiteSpace(norm))
-                finalByNorm[norm] = g;
-        }
+            if (!string.IsNullOrWhiteSpace(g.Name)) finalByNorm[NormXboxTitle(g.Name)] = g;
         foreach (var g in byNormTitle.Values)
-        {
-            if (string.IsNullOrWhiteSpace(g.Name)) continue;
-            var norm = NormXboxTitle(g.Name);
-            if (!string.IsNullOrWhiteSpace(norm) && !finalByNorm.ContainsKey(norm))
-                finalByNorm[norm] = g;
-        }
+            if (!string.IsNullOrWhiteSpace(g.Name) && !finalByNorm.ContainsKey(NormXboxTitle(g.Name)))
+                finalByNorm[NormXboxTitle(g.Name)] = g;
 
-        var finalList = finalByNorm.Values
-            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
+        var finalList = finalByNorm.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var existingName = _data.Accounts.TryGetValue("xbox", out var prevAcc) ? prevAcc.DisplayName : null;
         var chosenName = !string.IsNullOrWhiteSpace(displayNameOverride) &&
                          !displayNameOverride.Equals("Conta Xbox PC", StringComparison.OrdinalIgnoreCase)
             ? displayNameOverride.Trim()
-            : (!string.IsNullOrWhiteSpace(existingName) ? existingName : "Conta Xbox PC");
+            : (!string.IsNullOrWhiteSpace(existingName) ? existingName : "Xbox Game Pass");
 
         SaveAccountSync("xbox", chosenName, null, finalList);
-        return (finalList.Count > 0, $"Xbox PC / Game Pass sincronizado como {chosenName} ({finalList.Count} jogos prontos para instalar)!", finalList.Count);
+        return (finalList.Count > 0, $"Xbox Game Pass sincronizado como {chosenName} ({finalList.Count} jogos prontos para instalar)!", finalList.Count);
     }
 
     private static async Task<List<string>> FetchXboxSiglProductIdsAsync(string[] siglIds)

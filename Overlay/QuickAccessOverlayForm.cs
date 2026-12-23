@@ -277,6 +277,16 @@ public sealed class QuickAccessOverlayForm : Form
             },
             new()
             {
+                ActionId = "screenshot_capture",
+                Icon = "📸",
+                Title = "Captura",
+                SubLabel = "Galeria",
+                Shortcut = Sc("screenshot_capture"),
+                Active = false,
+                Accent = Color.FromArgb(56, 189, 248)
+            },
+            new()
+            {
                 ActionId = "audio_overlay_toggle",
                 Icon = "🎵",
                 Title = "Música",
