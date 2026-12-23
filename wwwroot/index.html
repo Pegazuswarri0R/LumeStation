@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.0 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.1 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -46,6 +46,28 @@
 
   <!-- Main Console Shell -->
   <div id="app" class="shell">
+    <!-- Left Slim Icon Rail (Visible exclusively when Lume Skin is active) -->
+    <aside id="lume-rail" class="lume-rail" aria-label="Navegação Lume">
+      <button class="lume-rail-brand" data-rail-tab="inicio" title="LumeStation — Início">
+        <img src="./lume-icon.svg" alt="LumeStation" />
+      </button>
+      <div class="lume-rail-nav">
+        <button class="lume-rail-btn active" data-rail-tab="inicio" title="Início">🏠</button>
+        <button class="lume-rail-btn" data-rail-tab="biblioteca" title="Biblioteca">⊞</button>
+        <button class="lume-rail-btn" data-rail-tab="consoles" title="Consoles &amp; Emuladores">🕹</button>
+        <button class="lume-rail-btn" data-rail-tab="recomps" title="Recomps &amp; Ports">⚡</button>
+        <button class="lume-rail-btn" data-rail-tab="trofeus" title="Troféus, Estatísticas &amp; Galeria">🏆</button>
+        <button class="lume-rail-btn" data-rail-tab="lojas" title="Lojas &amp; Ofertas">🛒</button>
+        <button class="lume-rail-btn" data-rail-tab="multimidia" title="Multimídia, IPTV &amp; Áudio">🎬</button>
+        <button class="lume-rail-btn" data-rail-tab="transmitir" title="Transmitir, Live &amp; Gravação">📡</button>
+      </div>
+      <div class="lume-rail-bottom">
+        <button class="lume-rail-btn" id="btn-rail-search" title="Buscar jogos (/)">🔍</button>
+        <button class="lume-rail-btn" id="btn-rail-add" title="Adicionar jogo .exe">＋</button>
+        <button class="lume-rail-btn" data-rail-tab="sistema" title="Configurações &amp; Sistema">⚙</button>
+      </div>
+    </aside>
+
     <!-- Console 2-tier Top Header -->
     <header class="console-header">
       <div class="header-primary">
@@ -2750,7 +2772,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.0.0</span>
+    <span id="app-credit-ver" class="acb-ver">v4.0.1</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

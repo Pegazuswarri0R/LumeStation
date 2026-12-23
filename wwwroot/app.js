@@ -200,7 +200,7 @@
   const TABS = ['inicio', 'trofeus', 'consoles', 'recomps', 'lojas', 'biblioteca', 'multimidia', 'transmitir', 'sistema'];
   const THEMES = ['aurora', 'obsidian', 'solar', 'mint'];
   const SKINS = ['ps5', 'xmb', 'orbit', 'lume', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar'];
-  const CUSTOM_HOME_SKINS = new Set(['xmb', 'orbit', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar']);
+  const CUSTOM_HOME_SKINS = new Set(['lume', 'xmb', 'orbit', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar']);
 
   const state = {
     games: [],
@@ -2019,13 +2019,331 @@
       stopXmbEffects();
       state.xmbIntroPlayed = false;
     }
-    if (skin === 'xmb') renderXmbSkin();
+    if (skin !== 'lume' && lumeBannerTimer) {
+      clearInterval(lumeBannerTimer);
+      lumeBannerTimer = null;
+    }
+    if (skin === 'lume') renderLumeSkin();
+    else if (skin === 'xmb') renderXmbSkin();
     else if (skin === 'orbit') renderOrbitSkin();
     else if (skin === 'bigpicture') renderBigPictureSkin();
     else if (skin === 'shelf3d') renderShelf3DSkin();
     else if (skin === 'xbox') renderXboxSkin();
     else if (skin === 'switch') renderSwitchSkin();
     else if (skin === 'sidebar') renderSidebarSkin();
+  }
+
+  // ═══════════════════ SKIN: LUME (v4.0.1 — Editorial Crimson Velvet + Hero Collage + Ranked Rows) ═══════════════════
+  let lumeBannerTimer = null;
+  const lumeSkinState = { slide: 0 };
+
+  function buildLumeBannerSlides() {
+    const installed = getSkinOrderedGames('all');
+    const emuGames = state.games.filter((g) => g.platform === 'emulator');
+    const recompGames = state.games.filter((g) => g.platform === 'recomp');
+    const coverPool = (arr) => arr.map((g) => g.coverUrl || g.headerUrl || g.heroUrl).filter(Boolean);
+    const allCovers = coverPool(installed).concat(coverPool(state.games));
+    const pickCollage = (pref) => {
+      const merged = [...new Set([...coverPool(pref), ...allCovers])];
+      const out = [];
+      for (let i = 0; i < 8 && merged.length; i++) out.push(merged[i % merged.length]);
+      return out;
+    };
+
+    const slides = [];
+    const lastGame = installed[0] || state.games[0];
+    if (lastGame) {
+      slides.push({
+        id: 'continue',
+        title: lastGame.name,
+        sub: `${lastGame.platformLabel || 'PC'} · ${formatPlaytime(lastGame)} · Pronto para continuar de onde você parou.`,
+        cta: lastGame.installed === false ? '⬇ Instalar agora' : '▶ Jogar agora',
+        bg: lastGame.heroUrl || lastGame.headerUrl || lastGame.coverUrl || '',
+        collage: pickCollage([lastGame, ...installed.slice(1, 9)]),
+        run: () => launchGame(lastGame)
+      });
+    }
+    slides.push({
+      id: 'consoles',
+      title: 'Emulação & Consoles',
+      sub: emuGames.length
+        ? `${emuGames.length} clássico(s) na sua biblioteca com o emulador certo e verificador de BIOS.`
+        : 'Os jogos de cada console clássico, com instalador oficial em 1 clique e verificador de BIOS.',
+      cta: 'Explorar jogos por console',
+      bg: '',
+      collage: pickCollage(emuGames),
+      run: () => switchTab('consoles')
+    });
+    slides.push({
+      id: 'recomps',
+      title: 'Recomps & Ports Nativos',
+      sub: recompGames.length
+        ? `${recompGames.length} recompilação(ões) instalada(s) + catálogo com milhares de ports nativos para PC.`
+        : 'Clássicos refeitos nativamente para PC em 4K/120 FPS com mods e texturas HD.',
+      cta: 'Explorar Recomps',
+      bg: '',
+      collage: pickCollage(recompGames),
+      run: () => switchTab('recomps')
+    });
+    slides.push({
+      id: 'library',
+      title: 'Sua Biblioteca Unificada',
+      sub: `${state.games.length} título(s) entre Steam, Xbox Game Pass, Epic, GOG, Emuladores e PC Local.`,
+      cta: 'Abrir Biblioteca Completa',
+      bg: '',
+      collage: pickCollage(installed),
+      run: () => switchTab('biblioteca')
+    });
+    return slides;
+  }
+
+  function renderLumeSkin() {
+    const stage = $('#skin-stage');
+    if (!stage) return;
+
+    const installed = getSkinOrderedGames('all');
+    const slides = buildLumeBannerSlides();
+    if (lumeSkinState.slide >= slides.length) lumeSkinState.slide = 0;
+    const curSlide = slides[lumeSkinState.slide] || slides[0];
+
+    const byId = new Map(state.games.map((g) => [g.id, g]));
+    const recentList = (state.prefs.recent || []).map((id) => byId.get(id)).filter((g) => g && g.installed !== false);
+    const continueList = recentList.length ? recentList.slice(0, 12) : installed.slice(0, 8);
+
+    // Wide 16:9 Featured Picks (prefer games with hero/header art)
+    const featuredList = [...installed]
+      .sort((a, b) => {
+        const score = (g) => (g.heroUrl ? 3 : 0) + (g.headerUrl ? 2 : 0) + ((g.playtimeMinutes || 0) > 0 ? 1 : 0);
+        return score(b) - score(a);
+      })
+      .slice(0, 4);
+
+    // Ranked Top Played (#1, #2, #3...)
+    const topPlayed = [...installed]
+      .sort((a, b) => {
+        const sa = (a.playtimeMinutes || 0) * 10 + (state.prefs.playCounts?.[a.id] || 0) * 5;
+        const sb = (b.playtimeMinutes || 0) * 10 + (state.prefs.playCounts?.[b.id] || 0) * 5;
+        return sb - sa;
+      })
+      .slice(0, 14);
+
+    const renderPosterCard = (g, rankNum = 0) => {
+      const art = g.coverUrl || g.headerUrl || g.heroUrl || './lume-icon.svg';
+      const hrs = g.playtimeMinutes >= 60
+        ? `${(g.playtimeMinutes / 60).toFixed(1).replace('.', ',')}h`
+        : (g.playtimeMinutes > 0 ? `${g.playtimeMinutes}m` : ((state.prefs.playCounts?.[g.id] || 0) > 0 ? `${state.prefs.playCounts[g.id]}x` : ''));
+      return `
+        <div class="lm-poster-card" data-lm-game="${escapeHtml(g.id)}" tabindex="0">
+          <img src="${escapeHtml(art)}" alt="${escapeHtml(g.name)}" loading="lazy" onerror="this.src='./lume-icon.svg'" />
+          ${rankNum > 0 ? `<span class="lm-rank-badge">#${rankNum}</span>` : ''}
+          <span class="lm-plat-chip">${escapeHtml(g.platformLabel || 'PC')}</span>
+          <div class="lm-poster-grad"></div>
+          <div class="lm-poster-foot">
+            <div class="lm-poster-title">${escapeHtml(g.name)}</div>
+            ${hrs ? `<span class="lm-hours-pill">${escapeHtml(hrs)}</span>` : ''}
+          </div>
+        </div>`;
+    };
+
+    const epicFree = state.epicFree || [];
+
+    stage.innerHTML = `
+      <div class="lm-page">
+        <!-- 1. Editorial Hero Carousel Banner with Tilted 3D Cover Collage -->
+        <section class="lm-hero-banner" id="lm-hero-banner">
+          ${curSlide.bg ? `<div class="lm-hero-bg" style="background-image:url('${escapeHtml(curSlide.bg)}')"></div>` : ''}
+          ${curSlide.collage.length ? `<div class="lm-hero-collage">${curSlide.collage.map((u) => `<img src="${escapeHtml(u)}" alt="" onerror="this.style.opacity='0'" />`).join('')}</div>` : ''}
+          <div class="lm-hero-scrim"></div>
+          <div class="lm-hero-content">
+            <h1 class="lm-hero-title">${escapeHtml(curSlide.title)}</h1>
+            <p class="lm-hero-sub">${escapeHtml(curSlide.sub)}</p>
+            <div class="lm-hero-actions">
+              <button class="lm-cta-white" id="lm-hero-cta">${escapeHtml(curSlide.cta)}</button>
+            </div>
+            <div class="lm-hero-dots" id="lm-hero-dots">
+              ${slides.map((s, i) => `<button class="lm-hero-dot ${i === lumeSkinState.slide ? 'active' : ''}" data-lm-slide="${i}" title="${escapeHtml(s.title)}"></button>`).join('')}
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Continuar Jogando -->
+        <section class="lm-section">
+          <div class="lm-sec-head">
+            <div class="lm-sec-title-wrap">
+              <span class="lm-sec-bar"></span>
+              <h2 class="lm-sec-title">Continuar jogando</h2>
+              <span class="lm-sec-sub">${continueList.length} jogo(s) recente(s)</span>
+            </div>
+            <div class="lm-sec-controls">
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-cont" data-lm-dir="-1">‹</button>
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-cont" data-lm-dir="1">›</button>
+            </div>
+          </div>
+          <div class="lm-row-posters" id="lm-row-cont">
+            ${continueList.map((g) => renderPosterCard(g)).join('')}
+            <button class="lm-quick-card" id="lm-q-add"><span>＋</span><strong>Adicionar jogos</strong></button>
+            <button class="lm-quick-card" id="lm-q-recomps"><span>⚡</span><strong>Explorar Recomps</strong></button>
+          </div>
+        </section>
+
+        <!-- 3. Destaques (Wide 16:9 Cards) -->
+        ${featuredList.length ? `
+        <section class="lm-section">
+          <div class="lm-sec-head">
+            <div class="lm-sec-title-wrap">
+              <span class="lm-sec-bar"></span>
+              <h2 class="lm-sec-title">Destaques</h2>
+              <span class="lm-sec-sub">jogos prontos em destaque na sua coleção</span>
+            </div>
+            <div class="lm-sec-controls">
+              <button class="lm-pill-btn" id="lm-feat-all">⊞ Ver tudo</button>
+            </div>
+          </div>
+          <div class="lm-row-wide">
+            ${featuredList.map((g) => {
+              const art = g.heroUrl || g.headerUrl || g.coverUrl || './lume-icon.svg';
+              return `
+                <div class="lm-wide-card" data-lm-game="${escapeHtml(g.id)}" tabindex="0">
+                  <img src="${escapeHtml(art)}" alt="${escapeHtml(g.name)}" loading="lazy" onerror="this.src='./lume-icon.svg'" />
+                  <div class="lm-wide-overlay">
+                    <strong>${escapeHtml(g.name)}</strong>
+                    <div class="lm-wide-meta">
+                      <span class="lm-wide-tag">${escapeHtml(g.platformLabel || 'PC')}</span>
+                      <span>⏱ ${escapeHtml(formatPlaytime(g))}</span>
+                    </div>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </section>` : ''}
+
+        <!-- 4. Mais Jogados (#1, #2, #3...) -->
+        ${topPlayed.length ? `
+        <section class="lm-section">
+          <div class="lm-sec-head">
+            <div class="lm-sec-title-wrap">
+              <span class="lm-sec-bar"></span>
+              <h2 class="lm-sec-title">Mais jogados</h2>
+              <span class="lm-sec-sub">os favoritos da sua estação</span>
+            </div>
+            <div class="lm-sec-controls">
+              <button class="lm-pill-btn" id="lm-top-stats">📊 Meus Números</button>
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-top" data-lm-dir="-1">‹</button>
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-top" data-lm-dir="1">›</button>
+            </div>
+          </div>
+          <div class="lm-row-posters" id="lm-row-top">
+            ${topPlayed.map((g, i) => renderPosterCard(g, i + 1)).join('')}
+          </div>
+        </section>` : ''}
+
+        <!-- 5. Grátis da Semana (Epic Games Oficial) -->
+        ${epicFree.length ? `
+        <section class="lm-section">
+          <div class="lm-sec-head">
+            <div class="lm-sec-title-wrap">
+              <span class="lm-sec-bar"></span>
+              <h2 class="lm-sec-title">Grátis da Semana</h2>
+              <span class="lm-sec-sub">Epic Games Store Oficial</span>
+            </div>
+            <div class="lm-sec-controls">
+              <button class="lm-pill-btn" id="lm-ef-refresh">↻ Atualizar</button>
+            </div>
+          </div>
+          <div class="ef-grid">
+            ${epicFree.slice(0, 4).map((g, idx) => `
+              <div class="ef-card" data-lm-ef="${idx}">
+                <img class="ef-thumb" src="${escapeHtml(g.thumbUrl || './lume-icon.svg')}" alt="" onerror="this.src='./lume-icon.svg'" />
+                <div class="ef-info">
+                  <div class="ef-badges">
+                    <span class="ef-badge ${g.isCurrent ? 'now' : 'soon'}">${g.isCurrent ? '🟢 GRÁTIS AGORA' : '⏳ EM BREVE'}</span>
+                  </div>
+                  <div class="ef-title">${escapeHtml(g.title)}</div>
+                  <div class="ef-period">${escapeHtml(g.periodLabel || 'Epic Games')}</div>
+                </div>
+                <button class="ef-claim-btn ${g.isCurrent ? '' : 'soon'}">${g.isCurrent ? '🎁 Resgatar' : '👀 Ver'}</button>
+              </div>`).join('')}
+          </div>
+        </section>` : ''}
+
+        <!-- 6. Na Sua Biblioteca (Instalados) -->
+        ${installed.length > 4 ? `
+        <section class="lm-section">
+          <div class="lm-sec-head">
+            <div class="lm-sec-title-wrap">
+              <span class="lm-sec-bar"></span>
+              <h2 class="lm-sec-title">Na sua biblioteca</h2>
+              <span class="lm-sec-sub">${installed.length} jogos instalados</span>
+            </div>
+            <div class="lm-sec-controls">
+              <button class="lm-pill-btn" id="lm-lib-all">⊞ Ver tudo</button>
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-lib" data-lm-dir="-1">‹</button>
+              <button class="lm-pill-btn" data-lm-scroll="lm-row-lib" data-lm-dir="1">›</button>
+            </div>
+          </div>
+          <div class="lm-row-posters" id="lm-row-lib">
+            ${installed.slice(0, 20).map((g) => renderPosterCard(g)).join('')}
+          </div>
+        </section>` : ''}
+      </div>`;
+
+    // Wire Banner CTA & Dots
+    $('#lm-hero-cta')?.addEventListener('click', () => { SFX.confirm(); curSlide.run(); });
+    stage.querySelectorAll('[data-lm-slide]').forEach((d) => d.addEventListener('click', () => {
+      lumeSkinState.slide = Number(d.dataset.lmSlide) || 0;
+      SFX.move();
+      renderLumeSkin();
+    }));
+
+    // Auto-rotate banner slides smoothly every 7.5s while on Lume home
+    if (lumeBannerTimer) clearInterval(lumeBannerTimer);
+    lumeBannerTimer = setInterval(() => {
+      if (state.prefs.skin !== 'lume' || state.activeTab !== 'inicio' || document.hidden) {
+        clearInterval(lumeBannerTimer);
+        lumeBannerTimer = null;
+        return;
+      }
+      if (!$('#details-modal')?.classList.contains('hidden')) return;
+      lumeSkinState.slide = (lumeSkinState.slide + 1) % slides.length;
+      renderLumeSkin();
+    }, 7500);
+
+    // Wire Row Scroll Buttons & Quick Shortcuts
+    stage.querySelectorAll('[data-lm-scroll]').forEach((btn) => btn.addEventListener('click', () => {
+      const row = document.getElementById(btn.dataset.lmScroll);
+      if (row) row.scrollBy({ left: Number(btn.dataset.lmDir) * 560, behavior: 'smooth' });
+      SFX.move();
+    }));
+    $('#lm-q-add')?.addEventListener('click', addCustomGame);
+    $('#lm-q-recomps')?.addEventListener('click', () => switchTab('recomps'));
+    $('#lm-feat-all')?.addEventListener('click', () => switchTab('biblioteca'));
+    $('#lm-lib-all')?.addEventListener('click', () => switchTab('biblioteca'));
+    $('#lm-top-stats')?.addEventListener('click', () => { switchTab('trofeus'); setTrofeusSubTab('stats'); });
+    $('#lm-ef-refresh')?.addEventListener('click', () => { SFX.move(); loadEpicFreeGames(true); });
+
+    stage.querySelectorAll('[data-lm-ef]').forEach((card) => card.addEventListener('click', () => {
+      const item = epicFree[Number(card.dataset.lmEf)];
+      if (!item) return;
+      SFX.confirm();
+      invoke('store:open-browser', { store: 'epic', url: item.claimUrl });
+      showToast('🎁 Grátis da Semana (Epic)', `Abrindo ${item.title}...`);
+    }));
+
+    // Wire All Game Cards (Click = Play, Hover/Focus = Select, Right-Click = Context Menu)
+    stage.querySelectorAll('[data-lm-game]').forEach((card) => {
+      const game = byId.get(card.dataset.lmGame);
+      if (!game) return;
+      card.addEventListener('click', () => { state.selectedGame = game; launchGame(game); });
+      card.addEventListener('mouseenter', () => { state.selectedGame = game; });
+      card.addEventListener('focus', () => { state.selectedGame = game; });
+      card.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        state.selectedGame = game;
+        openGameContextMenu(e.clientX, e.clientY, game);
+      });
+    });
+
+    if (installed[0]) state.selectedGame = installed[0];
   }
 
   // ═══════════════════ SKIN: PS3 / PSP XMB (XROSSMEDIABAR) + ANIMATED WAVE + AMBIENT ═══════════════════
@@ -3313,7 +3631,7 @@
     { id: 'orbit',      name: 'Orbit Hub',       sub: 'Cartões amplos + Barra verde neon',  rgb: '101, 232, 23',  icon: '🟢' },
     { id: 'xbox',       name: 'Xbox Series',     sub: 'Dashboard dinâmico com partículas',  rgb: '16, 185, 129',  icon: '❎' },
     { id: 'switch',     name: 'Nintendo Switch', sub: 'Faixa horizontal + ícones limpos',   rgb: '0, 195, 227',   icon: '🕹' },
-    { id: 'lume',       name: 'LUME Hub',        sub: 'Painel de boas-vindas + Troféus',    rgb: '124, 92, 255',  icon: '✨' },
+    { id: 'lume',       name: 'Lume',            sub: 'Rail lateral + Banner editorial & destaques', rgb: '229, 9, 20',   icon: '✨' },
     { id: 'shelf3d',    name: 'Shelf 3D',        sub: 'Estante física com caixas 3D',       rgb: '245, 158, 11',  icon: '💿' },
     { id: 'sidebar',    name: 'Sidebar Pro',     sub: 'Lista lateral rápida + Hero',        rgb: '168, 85, 247',  icon: '📑' },
     { id: 'bigpicture', name: 'Cinema Shelf',    sub: 'Carrossel cinematográfico widescreen', rgb: '244, 63, 94', icon: '🎬' }
@@ -3411,7 +3729,7 @@
     state.prefs.skin = targetSkin;
     document.body.dataset.skin = targetSkin;
 
-    if (targetSkin === 'ps5' || targetSkin === 'lume') {
+    if (targetSkin === 'ps5') {
       // Always show the full Welcome Hub (Troféus, Armazenamento, Grátis da Semana, Recentes) immediately without needing an extra Esc!
       state.dockIndex = 0;
       state.homeZone = 'dock';
@@ -3889,6 +4207,7 @@
     if (tab !== 'inicio') stopXmbEffects();
     syncCustomHomeChrome();
     $$('#nav-tabs .pnav-item').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    $$('#lume-rail .lume-rail-btn[data-rail-tab]').forEach((b) => b.classList.toggle('active', b.dataset.railTab === tab));
     $('#subnav-bar')?.classList.toggle('hidden', tab !== 'inicio');
     $$('.view').forEach((v) => {
       const isTarget = v.id === `view-${tab}`;
@@ -4127,6 +4446,7 @@
 
   const SPATIAL_SELECTOR = [
     '.orbit-store-pill', '.search-input', '.game-card', '.deal-card',
+    '.lm-cta-white', '.lm-poster-card', '.lm-wide-card', '.lm-quick-card', '.lm-pill-btn',
     '.stream-card button', '.recomp-card button', '.store-card button',
     '.console-card button', '.orbit-shop-btn', '.orbit-sys-card button',
     '.trophy-game-row', '.quick-tile', '.central-power button', '.toggle-btn',
@@ -4555,6 +4875,27 @@
           else if (action === 'x' && state.selectedGame && !activeCat?.isSystem) openDetailsModal(state.selectedGame);
           else if (action === 'y') openSkinSwitcher();
           else if (action === 'cancel') toggleCentral(true);
+          return;
+        }
+        if (state.prefs.skin === 'lume') {
+          if (action === 'left' || action === 'right' || action === 'up' || action === 'down') {
+            spatialNavigate('#skin-stage', action);
+            const pf = $('#skin-stage .pad-focus[data-lm-game]');
+            if (pf) {
+              const g = state.games.find((x) => x.id === pf.dataset.lmGame);
+              if (g) state.selectedGame = g;
+            }
+          } else if (action === 'confirm') {
+            if ($('#skin-stage .pad-focus')) activatePadFocus();
+            else if (state.selectedGame) launchGame(state.selectedGame);
+          } else if (action === 'x' && state.selectedGame) {
+            openDetailsModal(state.selectedGame);
+          } else if (action === 'y') {
+            openSkinSwitcher();
+          } else if (action === 'cancel') {
+            if ($('#skin-stage .pad-focus')) { clearPadFocus(); SFX.back(); }
+            else toggleCentral(true);
+          }
           return;
         }
         const filter = state.prefs.skin === 'sidebar' ? state.sidebarFilter : (state.prefs.skin === 'shelf3d' ? state.shelfFilter : 'all');
@@ -7294,6 +7635,9 @@
   });
   $('#btn-quick-search')?.addEventListener('click', () => { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); });
   $('#btn-open-settings')?.addEventListener('click', () => switchTab('sistema'));
+  $$('#lume-rail [data-rail-tab]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.railTab)));
+  $('#btn-rail-search')?.addEventListener('click', () => { switchTab('biblioteca'); setTimeout(() => $('#search-input')?.focus(), 50); });
+  $('#btn-rail-add')?.addEventListener('click', addCustomGame);
   $('#btn-profile-avatar')?.addEventListener('click', openProfileModal);
   $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
   $('#btn-emu-refresh')?.addEventListener('click', async () => {
@@ -7374,6 +7718,7 @@
       if (res && res.ok && Array.isArray(res.items)) {
         state.epicFree = res.items;
         renderEpicFreeWidget();
+        if (state.prefs.skin === 'lume' && state.activeTab === 'inicio') renderLumeSkin();
       }
     } catch {}
   }

@@ -5,6 +5,17 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.0.1] — 2026-12-23
+
+### Nova Skin Lume (Visual Editorial Crimson Velvet + Rail Lateral de Ícones)
+- **✨ Redesign Completo da Skin `Lume` (`wwwroot/index.html`, `wwwroot/styles.css`, `wwwroot/app.js`):**
+  - **Atmosfera Crimson / Plum Velvet:** fundo radial cinematográfico em degradê vinho/ameixa noturno com destaques rubi (`#ff2e4c`).
+  - **Barra Lateral Esquerda de Ícones (`#lume-rail`):** rail fixa minimalista de `68px` presente em todas as abas (com círculo branco sólido + indicador lateral rubi no item ativo, busca rápida, adicionar jogo e configurações no rodapé), deixando o topo ultra-limpo.
+  - **Carrossel Hero Editorial com Colagem Inclinada 3D:** banner largo rotativo (troca automática + dots clicáveis) com colagem inclinada em 3D montada dinamicamente com as capas reais da biblioteca do usuário.
+  - **Fileiras Editoriais com Barrinha Rubi & 3 Estilos de Cards:** **Continuar jogando** (cards poster `2:3` + atalhos rápidos), **Destaques** (cards cinematográficos `16:9`), **Mais jogados** (ranking **`#1`, `#2`, `#3`...** + pílula de tempo jogado + atalho para *Meus Números*), **Grátis da Semana (Epic)** e **Na sua biblioteca**, com navegação 100% compatível com Controle e Big Picture.
+
+---
+
 ## [v4.0.0] — 2026-12-23
 
 ### Mega Atualização Console OS 4.0 — Skin XMB, Mascote LUMI, Galeria & Estatísticas, Auto-Instalador de Emuladores, Mods, Saves, Crash Doctor, Cloud Sync & Multi-Idioma
