@@ -1629,7 +1629,7 @@ internal sealed class StoreLoginForm : Form
                 Id = pid != null ? $"xbox-owned:{pid.ToLowerInvariant()}" : $"xbox-owned:{slug}",
                 Name = cleanTitle,
                 Platform = "xbox",
-                PlatformLabel = "Xbox",
+                PlatformLabel = "XBOX",
                 AppId = pid,
                 InstallUri = pid != null ? $"msxbox://game/?productId={pid}" : "xbox://",
                 CoverUrl = string.IsNullOrWhiteSpace(cover) ? null : NormalizeXboxImg(cover),
@@ -1767,8 +1767,8 @@ internal sealed class StoreLoginForm : Form
 
         LogSyncDiag($"[XBOX OWNED] sessionCandidates={sessionGames.Count} gamertag={gamertag}");
 
-        // Layer 3: Hydrate ALL captured ProductIds + Official Microsoft PC Game Pass & EA Play PC catalogs with HD covers!
-        _statusLabel.Text = "Catalogando biblioteca Xbox Game Pass (capas HD + instalação direta)...";
+        // Layer 3: Hydrate ALL captured ProductIds + Official Microsoft XBOX catalog with HD covers!
+        _statusLabel.Text = "Catalogando biblioteca XBOX (capas HD + instalação direta)...";
         var (ok, msg, count) = await _accounts.SyncXboxCatalogAsync(
             gamertag,
             sessionGames,
@@ -1776,7 +1776,7 @@ internal sealed class StoreLoginForm : Form
             onProgress: (cur, tot) =>
             {
                 if (!_closing && !IsDisposed)
-                    BeginInvoke(() => _statusLabel.Text = $"Catalogando Xbox Game Pass ({cur}/{tot} jogos)...");
+                    BeginInvoke(() => _statusLabel.Text = $"Catalogando XBOX ({cur}/{tot} jogos)...");
             });
 
         Synced = ok;

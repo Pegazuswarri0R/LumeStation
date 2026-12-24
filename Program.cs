@@ -1111,21 +1111,43 @@ internal sealed class MainForm : Form
                     break;
                 }
 
-                // ── SteamGridDB Cover Search & Overrides ──
+                // ── Multi-Source Cover Search & Overrides (SteamGridDB + Libretro + GOG + XBOX + Steam + RAWG) ──
                 case "covers:save-key":
                 {
-                    var key = payload.TryGetProperty("apiKey", out var ak) ? ak.GetString() ?? "" : "";
-                    _prefs.SteamGridDbApiKey = key.Trim();
+                    if (payload.TryGetProperty("apiKey", out var ak))
+                        _prefs.SteamGridDbApiKey = (ak.GetString() ?? "").Trim();
+                    if (payload.TryGetProperty("rawgApiKey", out var rk))
+                        _prefs.RawgApiKey = (rk.GetString() ?? "").Trim();
                     _store.SavePrefs(_prefs);
-                    result = new { ok = true, hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey) };
+                    result = new
+                    {
+                        ok = true,
+                        hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey),
+                        hasRawgKey = !string.IsNullOrWhiteSpace(_prefs.RawgApiKey)
+                    };
                     break;
                 }
 
                 case "covers:search":
                 {
                     var query = payload.TryGetProperty("query", out var q) ? q.GetString() ?? "" : "";
-                    var (ok, source, found, error) = await _covers.SearchGamesAsync(query, _prefs.SteamGridDbApiKey);
-                    result = new { ok, source, games = found, error, hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey) };
+                    var src = payload.TryGetProperty("source", out var sEl) ? sEl.GetString() ?? "all" : "all";
+                    var hint = payload.TryGetProperty("platformHint", out var hEl) ? hEl.GetString() : null;
+                    var (ok, source, found, error) = await _covers.SearchGamesAsync(
+                        query,
+                        _prefs.SteamGridDbApiKey,
+                        src,
+                        _prefs.RawgApiKey,
+                        hint);
+                    result = new
+                    {
+                        ok,
+                        source,
+                        games = found,
+                        error,
+                        hasKey = !string.IsNullOrWhiteSpace(_prefs.SteamGridDbApiKey),
+                        hasRawgKey = !string.IsNullOrWhiteSpace(_prefs.RawgApiKey)
+                    };
                     break;
                 }
 
@@ -1213,7 +1235,8 @@ internal sealed class MainForm : Form
                                     pct
                                 }));
                             },
-                            ct);
+                            ct,
+                            _prefs.RawgApiKey);
 
                         var refreshed = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
                         result = new

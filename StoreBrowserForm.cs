@@ -20,7 +20,7 @@ internal sealed class StoreBrowserForm : Form
         new("steam", "Steam Store", "https://store.steampowered.com/?l=portuguese", Color.FromArgb(56, 189, 248)),
         new("epic", "Epic Games", "https://store.epicgames.com/pt-BR/", Color.FromArgb(148, 163, 184)),
         new("gog", "GOG Store", "https://www.gog.com/en/games", Color.FromArgb(168, 85, 247)),
-        new("xbox", "Xbox / Game Pass", "https://www.xbox.com/pt-BR/games/pc-game-pass", Color.FromArgb(34, 197, 94)),
+        new("xbox", "XBOX", "https://www.xbox.com/pt-BR/games/pc-game-pass", Color.FromArgb(34, 197, 94)),
         new("prime", "Prime / Luna", "https://gaming.amazon.com/home", Color.FromArgb(99, 102, 241)),
         new("ea", "EA Store", "https://www.ea.com/pt-br/games", Color.FromArgb(244, 63, 94)),
         new("nuuvem", "Nuuvem", "https://www.nuuvem.com/br-pt/", Color.FromArgb(245, 158, 11))

@@ -27,6 +27,7 @@ public sealed class GameItem
     public string? HeaderUrl { get; set; }
     public bool IsCustom { get; set; }
     public string? RecompId { get; set; }
+    public long AcquiredAt { get; set; }
     public string AccentHue { get; set; } = "#7c5cff";
 }
 
@@ -139,6 +140,8 @@ public sealed class LibraryScanner
                 {
                     if (existing.PlaytimeMinutes == 0 && owned.PlaytimeMinutes > 0)
                         existing.PlaytimeMinutes = owned.PlaytimeMinutes;
+                    if (owned.AcquiredAt > existing.AcquiredAt)
+                        existing.AcquiredAt = owned.AcquiredAt;
                     if (string.IsNullOrWhiteSpace(existing.CoverUrl) && !string.IsNullOrWhiteSpace(owned.CoverUrl))
                         existing.CoverUrl = owned.CoverUrl;
                     if (string.IsNullOrWhiteSpace(existing.HeroUrl) && !string.IsNullOrWhiteSpace(owned.HeroUrl))
@@ -161,6 +164,7 @@ public sealed class LibraryScanner
                     CoverUrl = owned.CoverUrl,
                     HeroUrl = owned.HeroUrl,
                     PlaytimeMinutes = owned.PlaytimeMinutes,
+                    AcquiredAt = owned.AcquiredAt,
                     Installed = false,
                     AccentHue = PickHue(owned.Name)
                 };
@@ -173,8 +177,20 @@ public sealed class LibraryScanner
         // Apply custom SteamGridDB / local art overrides & custom game title overrides (manual, recomps, emulators)
         var overrides = _store.LoadArtOverrides();
         var titleOverrides = _store.LoadTitleOverrides();
+        // Populate AcquiredAt from local install folder / exe creation time for installed games missing a timestamp
         foreach (var item in items)
         {
+            if (item.AcquiredAt <= 0 && item.Installed)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(item.ExePath) && File.Exists(item.ExePath))
+                        item.AcquiredAt = new DateTimeOffset(File.GetCreationTimeUtc(item.ExePath)).ToUnixTimeMilliseconds();
+                    else if (!string.IsNullOrWhiteSpace(item.InstallDir) && Directory.Exists(item.InstallDir))
+                        item.AcquiredAt = new DateTimeOffset(Directory.GetCreationTimeUtc(item.InstallDir)).ToUnixTimeMilliseconds();
+                }
+                catch { }
+            }
             if (overrides.TryGetValue(item.Id, out var ov))
             {
                 if (!string.IsNullOrWhiteSpace(ov.CoverUrl)) item.CoverUrl = ov.CoverUrl;
@@ -273,6 +289,11 @@ public sealed class LibraryScanner
                         ? null
                         : Path.Combine(lib, "common", installDirName);
                     long.TryParse(MatchVdfField(text, "SizeOnDisk"), out var sizeBytes);
+                    long acqAt = 0;
+                    if (long.TryParse(MatchVdfField(text, "LastUpdated"), out var lastUpdSec) && lastUpdSec > 0)
+                        acqAt = lastUpdSec * 1000L;
+                    else
+                        try { acqAt = new DateTimeOffset(File.GetLastWriteTimeUtc(acf)).ToUnixTimeMilliseconds(); } catch { }
 
                     var (coverUrl, heroUrl, headerUrl) = ResolveSteamArt(appId, cacheDir);
 
@@ -286,6 +307,7 @@ public sealed class LibraryScanner
                         LaunchUri = $"steam://rungameid/{appId}",
                         InstallDir = installDir,
                         SizeBytes = sizeBytes,
+                        AcquiredAt = acqAt,
                         CoverUrl = coverUrl,
                         HeroUrl = heroUrl,
                         HeaderUrl = headerUrl,
@@ -432,7 +454,7 @@ public sealed class LibraryScanner
                         Id = $"xbox:{safeId.ToLowerInvariant()}",
                         Name = displayName,
                         Platform = "xbox",
-                        PlatformLabel = "Xbox PC",
+                        PlatformLabel = "XBOX",
                         AppId = pkgName,
                         LaunchUri = launchUri,
                         ExePath = exePath,

@@ -5,6 +5,23 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.0.2] — 2026-12-23
+
+### Buscador Multi-Fonte de Capas (SteamGridDB + Libretro + GOG + XBOX + Steam + RAWG), Filtro "Adquiridos Recentemente" & Loja XBOX
+- **🎨 Motor Multi-Fonte de Capas & Fundos (`Services/SteamGridDbService.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Mantido **SteamGridDB v2** e adicionadas novas fontes integradas em cascata e selecionáveis no modal de capas:
+    - **🕹 Libretro Thumbnails CDN** (sem chave API — boxarts oficiais e screenshots para PS1, PS2, PS3, PSP, Vita, N64, SNES, NES, GameCube, Wii, Wii U, GBA, NDS, 3DS, Xbox e Recomps).
+    - **🟣 GOG Catalog API** (sem chave API — capas verticais e fundos widescreen HD de jogos PC e clássicos).
+    - **🟢 Microsoft / XBOX DisplayCatalog** (sem chave API — pôsteres `2:3` e `SuperHeroArt 16:9` oficiais).
+    - **🎮 Steam Store CDN** (sem chave API) + **🖼 RAWG.io** (chave gratuita opcional em Configurações).
+  - O botão **✨ Baixar Capas Ausentes** agora usa toda a cascata multi-fonte automaticamente.
+- **🆕 Filtro "Adquiridos Recentemente" na Biblioteca e em Lojas (`Services/StoreAccountsService.cs`, `Services/LibraryScanner.cs`, `wwwroot/app.js`):**
+  - Rastreamento automático `AcquiredAt` (preservando a ordem das compras/resgates recentes e datas locais) com filtro **`🆕 Adquiridos Recentemente`** combinável com qualquer loja na Biblioteca e dentro da aba **Lojas → Minhas Contas & Biblioteca**.
+- **🟢 Loja renomeada para `XBOX`:**
+  - Etiqueta da loja unificada como **`XBOX`** na Biblioteca, Lojas, filtros e janela de loja integrada.
+
+---
+
 ## [v4.0.1] — 2026-12-23
 
 ### Nova Skin Lume (Visual Editorial Crimson Velvet + Rail Lateral de Ícones)

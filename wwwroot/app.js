@@ -409,6 +409,7 @@
     }
 
     if ($('#sys-sgdb-key')) $('#sys-sgdb-key').value = state.prefs.steamGridDbApiKey || '';
+    if ($('#sys-rawg-key')) $('#sys-rawg-key').value = state.prefs.rawgApiKey || '';
     if ($('#covers-api-key')) $('#covers-api-key').value = state.prefs.steamGridDbApiKey || '';
     updateCoverSourceBadge();
     renderHeaderProfile();
@@ -583,7 +584,7 @@
     if (emuGames.length) rows.push({ id: 'emulator', title: 'Consoles Clássicos (Emuladores)', games: emuGames });
     if (recompGames.length) rows.push({ id: 'recomp', title: 'Recompilações Nativas (RecompLauncher)', games: recompGames });
     if (steamGames.length && steamGames.length !== installedGames.length) rows.push({ id: 'steam', title: 'Steam', games: steamGames });
-    if (xboxGames.length) rows.push({ id: 'xbox', title: 'Xbox PC / Game Pass', games: xboxGames });
+    if (xboxGames.length) rows.push({ id: 'xbox', title: 'XBOX', games: xboxGames });
     if (epicGames.length) rows.push({ id: 'epic', title: 'Epic Games', games: epicGames });
     if (gogGames.length) rows.push({ id: 'gog', title: 'GOG Galaxy', games: gogGames });
     if (primeGames.length) rows.push({ id: 'prime', title: 'Prime Gaming / Amazon Luna', games: primeGames });
@@ -990,7 +991,7 @@
     ensureGameColor(game);
   }
 
-  const LIB_STATUS_FILTERS = new Set(['all', 'installed', 'not-installed', 'favs']);
+  const LIB_STATUS_FILTERS = new Set(['all', 'installed', 'not-installed', 'recent-acquired', 'favs']);
 
   function getGamesMatchingLibStatus() {
     const favSet = new Set(state.prefs.favorites || []);
@@ -1025,7 +1026,7 @@
       { id: 'steam', icon: '🎮', label: 'Steam' },
       { id: 'epic', icon: '⬛', label: 'Epic' },
       { id: 'gog', icon: '🟣', label: 'GOG' },
-      { id: 'xbox', icon: '🟢', label: 'Xbox Game Pass' },
+      { id: 'xbox', icon: '🟢', label: 'XBOX' },
       { id: 'prime', icon: '👑', label: 'Prime' },
       { id: 'ea', icon: '🔺', label: 'EA' },
       { id: 'emulator', icon: '🕹', label: 'Emuladores' },
@@ -1055,6 +1056,7 @@
       } else {
         const statusMeta = {
           'not-installed': '☁ Não instalados por plataforma:',
+          'recent-acquired': '🆕 Adquiridos recentemente por plataforma:',
           installed: '✓ Instalados por plataforma:',
           favs: '♥ Favoritos por plataforma:'
         }[state.libStatus] || 'Filtrar por plataforma:';
@@ -1152,9 +1154,13 @@
       return true;
     });
 
+    if (state.libStatus === 'recent-acquired') {
+      filtered.sort((a, b) => (b.acquiredAt || 0) - (a.acquiredAt || 0));
+    }
+
     if (!filtered.length) {
       const storeLabels = {
-        steam: 'Steam', xbox: 'Xbox Game Pass', epic: 'Epic Games',
+        steam: 'Steam', xbox: 'XBOX', epic: 'Epic Games',
         gog: 'GOG Galaxy', prime: 'Prime Gaming / Luna', ea: 'EA App'
       };
       const stLabel = storeLabels[state.libPlatform];
@@ -1196,7 +1202,7 @@
   function renderStores() {
     const defs = [
       { id: 'steam', name: 'Steam', supportsLogin: true, supportsQuickSync: true, desc: 'Leitura local (VDF/ACF) + login para sincronizar toda a biblioteca da conta e instalar via steam://install.' },
-      { id: 'xbox', name: 'Xbox Game Pass', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção local + catálogo Xbox Game Pass / PC com capas HD e instalação direta pelo Xbox App.' },
+      { id: 'xbox', name: 'XBOX', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção local + biblioteca XBOX no PC com capas HD e instalação direta pelo app Xbox.' },
       { id: 'epic', name: 'Epic Games', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção automática (Manifests, LauncherInstalled, catcache & Heroic) + captura automática via login.' },
       { id: 'gog', name: 'GOG Galaxy', supportsLogin: true, supportsQuickSync: true, desc: 'Detecção automática (Registro, goggame-*.info, Galaxy DB & Heroic) + captura automática via login.' },
       { id: 'prime', name: 'Prime Gaming / Luna', supportsLogin: true, supportsQuickSync: false, desc: 'Biblioteca Amazon Games local + login Prime Gaming e acesso rápido ao Amazon Luna.' },
@@ -1310,7 +1316,7 @@
     const storeNames = {
       all: 'Todas as Lojas Conectadas',
       steam: 'Steam',
-      xbox: 'Xbox Game Pass',
+      xbox: 'XBOX',
       epic: 'Epic Games',
       gog: 'GOG Galaxy',
       prime: 'Prime Gaming / Luna',
@@ -1326,6 +1332,10 @@
       if (q && !g.name.toLowerCase().includes(q)) return false;
       return true;
     });
+
+    if (state.storeLibFilter === 'recent-acquired') {
+      list.sort((a, b) => (b.acquiredAt || 0) - (a.acquiredAt || 0));
+    }
 
     const inst = list.filter((g) => g.installed !== false).length;
     const cloud = list.filter((g) => g.installed === false).length;
@@ -1721,6 +1731,7 @@
     }
     state.coversGame = game;
     state.coversKind = initialKind === 'hero' ? 'hero' : 'grid';
+    state.coversProvider = 'all';
     state.coversSearchResults = [];
     state.coversSelectedProvider = null;
 
@@ -1729,6 +1740,7 @@
     $('#covers-api-key').value = state.prefs.steamGridDbApiKey || '';
     updateCoverSourceBadge();
     $$('#covers-kind-picker button').forEach((b) => b.classList.toggle('active', b.dataset.kind === state.coversKind));
+    $$('#covers-provider-picker button').forEach((b) => b.classList.toggle('active', b.dataset.cprov === 'all'));
     $('#covers-assets-grid').classList.toggle('hero-mode', state.coversKind === 'hero');
     $('#covers-modal').classList.remove('hidden');
     SFX.drawer();
@@ -1750,15 +1762,30 @@
     }
   }
 
+  async function saveRawgApiKey(key) {
+    const res = await invoke('covers:save-key', { rawgApiKey: key });
+    if (res && res.ok) {
+      state.prefs.rawgApiKey = key.trim();
+      applyPrefs();
+      SFX.confirm();
+      showToast('RAWG.io atualizado', res.hasRawgKey ? 'API Key RAWG.io salva e ativa na busca multi-fonte!' : 'Chave RAWG removida.');
+    }
+  }
+
   async function searchCovers() {
     const query = $('#covers-query').value.trim();
     if (!query) return;
     const row = $('#covers-games-row');
     const grid = $('#covers-assets-grid');
     row.innerHTML = '';
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Buscando "${escapeHtml(query)}"...</div>`;
+    const prov = state.coversProvider || 'all';
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Buscando "${escapeHtml(query)}" em ${prov === 'all' ? 'SteamGridDB + Libretro + GOG + XBOX + Steam' : prov.toUpperCase()}...</div>`;
 
-    const res = await invoke('covers:search', { query });
+    const hint = state.coversGame && ['emulator', 'recomp'].includes(state.coversGame.platform)
+      ? (state.coversGame.appId || state.coversGame.platformLabel || state.coversGame.platform)
+      : null;
+
+    const res = await invoke('covers:search', { query, source: prov, platformHint: hint });
     if (!res || !res.ok) {
       grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${escapeHtml(res?.error || 'Erro ao buscar capas.')}</div>`;
       return;
@@ -1766,12 +1793,15 @@
 
     state.coversSearchResults = res.games || [];
     if (!state.coversSearchResults.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum jogo encontrado para "${escapeHtml(query)}". Tente simplificar o nome ou usar <strong>📁 Imagem do PC</strong>.</div>`;
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Nenhum jogo encontrado para "${escapeHtml(query)}". Tente simplificar o nome, trocar a fonte acima ou usar <strong>📂 Escolher do PC</strong>.</div>`;
       return;
     }
 
     row.innerHTML = state.coversSearchResults.map((g, i) => `
-      <button class="cover-game-chip ${i === 0 ? 'active' : ''}" data-cg-idx="${i}">${escapeHtml(g.name)}</button>
+      <button class="cover-game-chip ${i === 0 ? 'active' : ''}" data-cg-idx="${i}">
+        <span>${escapeHtml(g.name)}</span>
+        <small style="opacity:0.68; margin-left:5px; font-weight:700;">· ${escapeHtml(g.sourceLabel || g.source)}</small>
+      </button>
     `).join('');
 
     row.querySelectorAll('.cover-game-chip').forEach((btn) => {
@@ -2088,7 +2118,7 @@
     slides.push({
       id: 'library',
       title: 'Sua Biblioteca Unificada',
-      sub: `${state.games.length} título(s) entre Steam, Xbox Game Pass, Epic, GOG, Emuladores e PC Local.`,
+      sub: `${state.games.length} título(s) entre Steam, XBOX, Epic, GOG, Emuladores e PC Local.`,
       cta: 'Abrir Biblioteca Completa',
       bg: '',
       collage: pickCollage(installed),
@@ -4278,7 +4308,7 @@
     { id: 'steam', name: 'Steam Store', rgb: '56, 189, 248', desc: 'Promoções, lançamentos e sua lista de desejos Steam em R$', cta: '🛒 Abrir Steam no App' },
     { id: 'epic', name: 'Epic Games Store', rgb: '148, 163, 184', desc: 'Jogos grátis semanais, exclusivos e ofertas Epic', cta: '🎁 Abrir Epic no App' },
     { id: 'gog', name: 'GOG Store (DRM-Free)', rgb: '168, 85, 247', desc: 'Clássicos e lançamentos sem DRM direto no app', cta: '🛒 Abrir GOG no App' },
-    { id: 'xbox', name: 'Xbox / PC Game Pass', rgb: '34, 197, 94', desc: 'Catálogo PC Game Pass e ofertas Microsoft Store', cta: '🛒 Abrir Xbox no App' },
+    { id: 'xbox', name: 'XBOX', rgb: '34, 197, 94', desc: 'Biblioteca XBOX e ofertas Microsoft Store', cta: '🛒 Abrir XBOX no App' },
     { id: 'prime', name: 'Prime Gaming / Luna', rgb: '99, 102, 241', desc: 'Resgate jogos grátis mensais incluídos no Prime', cta: '🎁 Abrir Prime no App' },
     { id: 'ea', name: 'EA Store', rgb: '244, 63, 94', desc: 'EA Sports, Battlefield, Star Wars e EA Play', cta: '🛒 Abrir EA no App' },
     { id: 'nuuvem', name: 'Nuuvem Brasil', rgb: '245, 158, 11', desc: 'Chaves Steam/PC em Reais com Pix e descontos BR', cta: '🛒 Abrir Nuuvem no App' }
@@ -8903,6 +8933,14 @@
 
   $('#btn-sys-sgdb-link').addEventListener('click', () => invoke('shell:open-url', { url: 'https://www.steamgriddb.com/preferences/api' }));
   $('#btn-sys-sgdb-save').addEventListener('click', () => saveSteamGridDbKey($('#sys-sgdb-key').value));
+  $('#btn-sys-rawg-save')?.addEventListener('click', () => saveRawgApiKey($('#sys-rawg-key')?.value || ''));
+  $('#btn-sys-rawg-link')?.addEventListener('click', () => invoke('shell:open-url', { url: 'https://rawg.io/apidocs' }));
+  $$('#covers-provider-picker button').forEach((b) => b.addEventListener('click', () => {
+    state.coversProvider = b.dataset.cprov || 'all';
+    $$('#covers-provider-picker button').forEach((x) => x.classList.toggle('active', x === b));
+    SFX.move();
+    searchCovers();
+  }));
   $('#btn-lib-auto-covers')?.addEventListener('click', runAutoCoversDownload);
   $('#btn-stores-auto-covers')?.addEventListener('click', runAutoCoversDownload);
   $('#btn-sys-auto-covers')?.addEventListener('click', runAutoCoversDownload);

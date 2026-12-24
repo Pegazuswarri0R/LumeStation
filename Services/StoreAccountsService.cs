@@ -26,6 +26,7 @@ public sealed class OwnedGameRecord
     public string? CoverUrl { get; set; }
     public string? HeroUrl { get; set; }
     public int PlaytimeMinutes { get; set; }
+    public long AcquiredAt { get; set; }
 }
 
 public sealed class StoreAccountsData
@@ -70,6 +71,51 @@ public sealed class StoreAccountsService
             DetectLocalEpicAndGogCachesIfUnset();
         }
         MergeLegacyGamePassBackIntoXbox();
+        NormalizeXboxLabelsAndAcquiredOrder();
+    }
+
+    private void NormalizeXboxLabelsAndAcquiredOrder()
+    {
+        bool changed = false;
+        try
+        {
+            if (_data.OwnedByStore.TryGetValue("xbox", out var xList))
+            {
+                foreach (var g in xList)
+                {
+                    if (!string.Equals(g.PlatformLabel, "XBOX", StringComparison.Ordinal))
+                    {
+                        g.PlatformLabel = "XBOX";
+                        changed = true;
+                    }
+                }
+            }
+            if (_data.Accounts.TryGetValue("xbox", out var xAcc) &&
+                (string.Equals(xAcc.DisplayName, "Xbox Game Pass", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(xAcc.DisplayName, "Conta Xbox PC", StringComparison.OrdinalIgnoreCase)))
+            {
+                xAcc.DisplayName = "XBOX";
+                changed = true;
+            }
+            // Backfill deterministic AcquiredAt order for previously synced stores (preserves Epic reverse-chronological order!)
+            foreach (var kv in _data.OwnedByStore)
+            {
+                if (kv.Value == null || kv.Value.Count == 0) continue;
+                long baseTs = _data.Accounts.TryGetValue(kv.Key, out var acc) && acc.LastSyncAt > 0
+                    ? acc.LastSyncAt
+                    : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 86_400_000L;
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    if (kv.Value[i].AcquiredAt <= 0)
+                    {
+                        kv.Value[i].AcquiredAt = baseTs - (i * 1000L);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) Save();
+        }
+        catch { }
     }
 
     private void MergeLegacyGamePassBackIntoXbox()
@@ -97,7 +143,7 @@ public sealed class StoreAccountsService
                         Id = !string.IsNullOrWhiteSpace(pid) ? $"xbox-store:{pid.ToLowerInvariant()}" : g.Id,
                         Name = g.Name,
                         Platform = "xbox",
-                        PlatformLabel = "Xbox Game Pass",
+                        PlatformLabel = "XBOX",
                         AppId = pid,
                         InstallUri = g.InstallUri,
                         CoverUrl = g.CoverUrl,
@@ -166,7 +212,7 @@ public sealed class StoreAccountsService
     public static (string LoginUrl, string Title) GetLoginInfo(string store) => store.ToLowerInvariant() switch
     {
         "steam" => ("https://steamcommunity.com/login/home/?goto=my/games/?tab=all", "Login — Steam"),
-        "xbox" => ("https://www.xbox.com/pt-BR/play", "Login — Xbox Game Pass"),
+        "xbox" => ("https://www.xbox.com/pt-BR/play", "Login — XBOX"),
         "epic" => ("https://accounts.epicgames.com/account/transactions/purchases?lang=pt-BR", "Login — Epic Games"),
         "gog" => ("https://auth.gog.com/auth?client_id=46899977096215655&redirect_uri=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Forigin%3Dclient&response_type=code&layout=client2", "Login — GOG Galaxy"),
         "prime" => ("https://gaming.amazon.com/home", "Login — Prime Gaming / Amazon Luna"),
@@ -177,13 +223,37 @@ public sealed class StoreAccountsService
     public void SaveAccountSync(string store, string displayName, string? accountId, List<OwnedGameRecord> ownedGames)
     {
         var key = store.ToLowerInvariant();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        // Preserve existing AcquiredAt timestamps so newly acquired/redeemed games ALWAYS rise to the top!
+        var prevTsById = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        if (_data.OwnedByStore.TryGetValue(key, out var prevList))
+        {
+            foreach (var p in prevList)
+            {
+                if (p.AcquiredAt > 0 && !string.IsNullOrWhiteSpace(p.Id))
+                    prevTsById[p.Id] = p.AcquiredAt;
+            }
+        }
+        for (int i = 0; i < ownedGames.Count; i++)
+        {
+            var g = ownedGames[i];
+            if (g.AcquiredAt <= 0)
+            {
+                if (!string.IsNullOrWhiteSpace(g.Id) && prevTsById.TryGetValue(g.Id, out var oldTs))
+                    g.AcquiredAt = oldTs;
+                else
+                    g.AcquiredAt = now - (i * 1000L);
+            }
+        }
+
         _data.Accounts[key] = new StoreAccountState
         {
             Store = key,
             Connected = true,
             DisplayName = string.IsNullOrWhiteSpace(displayName) ? $"Conta {key.ToUpperInvariant()}" : displayName.Trim(),
             AccountId = accountId,
-            LastSyncAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            LastSyncAt = now,
             OwnedCount = ownedGames.Count
         };
         _data.OwnedByStore[key] = ownedGames;
@@ -663,7 +733,7 @@ public sealed class StoreAccountsService
                 : null;
 
             g.Platform = "xbox";
-            g.PlatformLabel = "Xbox Game Pass";
+            g.PlatformLabel = "XBOX";
 
             if (pid != null)
             {
@@ -716,7 +786,7 @@ public sealed class StoreAccountsService
                     Id = $"xbox-store:{meta.ProductId.ToLowerInvariant()}",
                     Name = meta.Title.Trim(),
                     Platform = "xbox",
-                    PlatformLabel = "Xbox Game Pass",
+                    PlatformLabel = "XBOX",
                     AppId = meta.ProductId,
                     InstallUri = $"msxbox://game/?productId={meta.ProductId}",
                     CoverUrl = meta.CoverUrl ?? meta.HeroUrl,
@@ -740,10 +810,10 @@ public sealed class StoreAccountsService
         var chosenName = !string.IsNullOrWhiteSpace(displayNameOverride) &&
                          !displayNameOverride.Equals("Conta Xbox PC", StringComparison.OrdinalIgnoreCase)
             ? displayNameOverride.Trim()
-            : (!string.IsNullOrWhiteSpace(existingName) ? existingName : "Xbox Game Pass");
+            : (!string.IsNullOrWhiteSpace(existingName) ? existingName : "XBOX");
 
         SaveAccountSync("xbox", chosenName, null, finalList);
-        return (finalList.Count > 0, $"Xbox Game Pass sincronizado como {chosenName} ({finalList.Count} jogos prontos para instalar)!", finalList.Count);
+        return (finalList.Count > 0, $"XBOX sincronizado como {chosenName} ({finalList.Count} jogos prontos para instalar)!", finalList.Count);
     }
 
     private static async Task<List<string>> FetchXboxSiglProductIdsAsync(string[] siglIds)

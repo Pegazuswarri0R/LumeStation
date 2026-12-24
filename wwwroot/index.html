@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.1 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.2 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -389,9 +389,10 @@
           <button class="pill active" data-filter="all">Todos</button>
           <button class="pill" data-filter="installed">✓ Instalados</button>
           <button class="pill" data-filter="not-installed">☁ Para Instalar</button>
+          <button class="pill" data-filter="recent-acquired">🆕 Adquiridos Recentemente</button>
           <button class="pill" data-filter="favs">♥ Favoritos</button>
           <button class="pill" data-filter="steam">Steam</button>
-          <button class="pill" data-filter="xbox">Xbox Game Pass</button>
+          <button class="pill" data-filter="xbox">XBOX</button>
           <button class="pill" data-filter="epic">Epic</button>
           <button class="pill" data-filter="gog">GOG</button>
           <button class="pill" data-filter="prime">Prime / Luna</button>
@@ -755,6 +756,7 @@
               <input id="store-lib-search" class="search-input compact" type="search" placeholder="Filtrar jogos da loja..." />
               <div class="filter-pills" id="store-lib-status-pills">
                 <button class="pill active" data-st-filter="all">Todos</button>
+                <button class="pill" data-st-filter="recent-acquired">🆕 Adquiridos Recentemente</button>
                 <button class="pill" data-st-filter="not-installed">☁ Não Instalados</button>
                 <button class="pill" data-st-filter="installed">✓ Instalados</button>
               </div>
@@ -1625,17 +1627,22 @@
           <div class="setting-row wide" style="flex-direction: column; align-items: stretch; gap: 10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
               <div>
-                <strong>API Key SteamGridDB</strong>
-                <small>Chave gratuita para buscar milhares de capas e fundos HD</small>
+                <strong>API Keys de Capas — SteamGridDB &amp; RAWG.io</strong>
+                <small>SteamGridDB + Libretro + GOG + XBOX + Steam já funcionam juntos; RAWG.io opcional adiciona ainda mais fundos HD</small>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button id="btn-sys-auto-covers" class="toggle-btn on">✨ Baixar Capas Ausentes</button>
-                <button id="btn-sys-sgdb-link" class="toggle-btn">Obter Chave ↗</button>
+                <button id="btn-sys-sgdb-link" class="toggle-btn">SteamGridDB ↗</button>
+                <button id="btn-sys-rawg-link" class="toggle-btn">RAWG.io ↗</button>
               </div>
             </div>
             <div class="inline-form">
-              <input id="sys-sgdb-key" class="search-input" type="password" placeholder="Cole sua chave API do SteamGridDB aqui..." />
-              <button id="btn-sys-sgdb-save" class="btn-ghost">Salvar</button>
+              <input id="sys-sgdb-key" class="search-input" type="password" placeholder="Chave API SteamGridDB (opcional)..." />
+              <button id="btn-sys-sgdb-save" class="btn-ghost">Salvar SGDB</button>
+            </div>
+            <div class="inline-form">
+              <input id="sys-rawg-key" class="search-input" type="password" placeholder="Chave API RAWG.io (opcional, gratuita em rawg.io/apidocs)..." />
+              <button id="btn-sys-rawg-save" class="btn-ghost">Salvar RAWG</button>
             </div>
           </div>
           </div>
@@ -2097,22 +2104,32 @@
     </div>
   </div>
 
-  <!-- Modal: Buscar Capas (SteamGridDB) -->
+  <!-- Modal: Buscar Capas Multi-Fonte (SteamGridDB + Libretro + GOG + XBOX + Steam + RAWG) -->
   <div id="covers-modal" class="modal-backdrop hidden">
-    <div class="modal-card wide" role="dialog" aria-label="Buscar Capas SteamGridDB">
+    <div class="modal-card wide" role="dialog" aria-label="Buscar Capas Multi-Fonte">
       <div class="modal-head">
         <div>
-          <h3>🎨 Buscar Capas &amp; Fundos — SteamGridDB</h3>
+          <h3>🎨 Buscar Capas &amp; Fundos — Multi-Fonte</h3>
           <p id="covers-target-label">Jogo selecionado</p>
         </div>
         <button id="btn-covers-close" class="icon-btn">✕</button>
       </div>
 
       <div class="sgdb-key-bar">
-        <span id="covers-source-badge" class="badge">MODO PÚBLICO</span>
+        <span id="covers-source-badge" class="badge">MULTI-FONTE</span>
         <input id="covers-api-key" class="search-input compact" type="password" placeholder="API Key SteamGridDB (opcional, gratuita em steamgriddb.com/preferences/api)" />
         <button id="btn-covers-save-key" class="btn-ghost compact">Salvar Chave</button>
         <button id="btn-covers-get-key" class="btn-ghost compact">Obter Chave ↗</button>
+      </div>
+
+      <div class="filter-pills" id="covers-provider-picker" style="margin-bottom:10px;">
+        <button class="pill active" data-cprov="all">✨ Todas as Fontes</button>
+        <button class="pill" data-cprov="sgdb">🎨 SteamGridDB</button>
+        <button class="pill" data-cprov="libretro">🕹 Libretro (Retro/Consoles)</button>
+        <button class="pill" data-cprov="gog">🟣 GOG Catalog</button>
+        <button class="pill" data-cprov="xbox">🟢 XBOX Store</button>
+        <button class="pill" data-cprov="steam-public">🎮 Steam</button>
+        <button class="pill" data-cprov="rawg">🖼 RAWG.io</button>
       </div>
 
       <div class="modal-toolbar">
@@ -2772,7 +2789,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.0.1</span>
+    <span id="app-credit-ver" class="acb-ver">v4.0.2</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

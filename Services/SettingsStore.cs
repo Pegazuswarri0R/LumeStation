@@ -60,6 +60,7 @@ public sealed class LumePrefs
     public bool ReturnToLumeOnGameExit { get; set; } = true;
     public string Glyphs { get; set; } = "auto";
     public string SteamGridDbApiKey { get; set; } = "";
+    public string RawgApiKey { get; set; } = "";
     public List<string> Favorites { get; set; } = new();
     public List<string> Recent { get; set; } = new();
     public Dictionary<string, int> PlayCounts { get; set; } = new();
