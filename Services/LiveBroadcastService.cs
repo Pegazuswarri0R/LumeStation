@@ -37,6 +37,12 @@ public sealed class BroadcastConfigDto
     public bool MultistreamEnabled { get; set; } = false;
     public List<string> MultistreamTargets { get; set; } = new();
 
+    // Automatic Live Metadata (updates stream Title, Game & Description with PC specs + LumeStation GitHub link)
+    public bool AutoUpdateLiveMetadata { get; set; } = true;
+    public string LiveTitleTemplate { get; set; } = "{jogo} | Ao vivo no LumeStation!";
+    public bool IncludeSpecsInDescription { get; set; } = true;
+    public string CustomDescriptionExtra { get; set; } = "";
+
     // Live Audio Mixer
     public string AudioMode { get; set; } = "system_mic"; // system_mic | system | mic | none
     public string AudioDevice { get; set; } = ""; // DirectShow microphone name
@@ -64,12 +70,21 @@ public sealed class BroadcastConfigDto
     public string ObsPassword { get; set; } = "";
 }
 
+public sealed class LiveMetadataDto
+{
+    public string GameName { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+}
+
 public sealed class BroadcastStatsDto
 {
     public bool IsLive { get; set; }
     public bool IsRecording { get; set; }
     public string Mode { get; set; } = "console";
     public string Platform { get; set; } = "twitch";
+    public List<string> ActivePlatforms { get; set; } = new();
+    public List<string> ActivePlatformIds { get; set; } = new();
     public string EncoderUsed { get; set; } = "";
     public double Fps { get; set; }
     public double BitrateKbps { get; set; }
@@ -168,6 +183,7 @@ public sealed class LiveBroadcastService : IDisposable
     private readonly SettingsStore _store;
     private readonly RemotePlayService _remote;
     private BroadcastConfigDto _config = new();
+    public BroadcastConfigDto Config => _config;
     private BroadcastStatsDto _stats = new();
 
     // Mode 1: Integrated Console FFmpeg Engine (Live)
@@ -903,6 +919,52 @@ public sealed class LiveBroadcastService : IDisposable
         return ($"scale={w}:{h}:flags={scaleAlgo}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1", w, h);
     }
 
+    public bool IsLive => _stats.IsLive;
+    public List<string> ActivePlatformIds => _stats.ActivePlatformIds.ToList();
+
+    public LiveMetadataDto BuildLiveMetadata(string? runningGameName, SystemInfoDto? sysInfo = null)
+    {
+        var game = string.IsNullOrWhiteSpace(runningGameName) ? "LumeStation PC Console" : runningGameName.Trim();
+        var tpl = string.IsNullOrWhiteSpace(_config.LiveTitleTemplate)
+            ? "{jogo} | Ao vivo no LumeStation!"
+            : _config.LiveTitleTemplate.Trim();
+
+        string title = tpl.Contains("{jogo}", StringComparison.OrdinalIgnoreCase)
+            ? Regex.Replace(tpl, @"\{jogo\}", game, RegexOptions.IgnoreCase)
+            : $"{game} — {tpl}";
+        if (title.Length > 100) title = title[..97] + "...";
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"🎮 Jogando: {game}");
+
+        if (_config.IncludeSpecsInDescription && sysInfo != null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("🖥 Configuração do PC:");
+            if (!string.IsNullOrWhiteSpace(sysInfo.Cpu)) sb.AppendLine($"• CPU: {sysInfo.Cpu}");
+            if (!string.IsNullOrWhiteSpace(sysInfo.Gpu)) sb.AppendLine($"• GPU: {sysInfo.Gpu}");
+            if (sysInfo.RamGb > 0) sb.AppendLine($"• RAM: {sysInfo.RamGb} GB");
+            if (!string.IsNullOrWhiteSpace(sysInfo.Os)) sb.AppendLine($"• Sistema: {sysInfo.Os}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.CustomDescriptionExtra))
+        {
+            sb.AppendLine();
+            sb.AppendLine(_config.CustomDescriptionExtra.Trim());
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("🚀 Transmissão feita com LumeStation");
+        sb.Append("🔗 GitHub do Projeto: https://github.com/Pegazuswarri0R/LumeStation");
+
+        return new LiveMetadataDto
+        {
+            GameName = game,
+            Title = title,
+            Description = sb.ToString()
+        };
+    }
+
     public async Task<(bool Ok, string Message)> StartConsoleStreamAsync(BroadcastConfigDto? overrideConfig = null)
     {
         if (overrideConfig != null) SaveConfig(overrideConfig);
@@ -1124,6 +1186,8 @@ public sealed class LiveBroadcastService : IDisposable
             _stats.IsLive = true;
             _stats.Mode = "console";
             _stats.Platform = isMulti ? "multistream" : targets[0].Platform;
+            _stats.ActivePlatforms = targets.Select(t => t.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _stats.ActivePlatformIds = targets.Select(t => t.Platform).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             _stats.EncoderUsed = $"{encChoice.ToUpperInvariant()} · {capTag}" + (isMulti ? " Multistream" : "");
             _stats.LastError = null;
             _stats.StatusText = $"AO VIVO em {platNames} ({w}x{h}@{fps} · {encChoice.ToUpperInvariant()} · {capTag})";
@@ -1184,6 +1248,8 @@ public sealed class LiveBroadcastService : IDisposable
         await StopFfmpegGracefullyAsync(proc, lb, wgc);
 
         _stats.IsLive = false;
+        _stats.ActivePlatforms = new();
+        _stats.ActivePlatformIds = new();
         _stats.ElapsedSeconds = 0;
         _stats.StatusText = _stats.IsRecording ? "Gravando localmente (Qualidade Máxima)" : "Transmissão encerrada";
         OnStatsChanged?.Invoke(_stats);
@@ -2499,6 +2565,8 @@ public sealed class LiveBroadcastService : IDisposable
             _stats.IsLive = true;
             _stats.Mode = "console";
             _stats.Platform = isMulti ? "multistream" : targets[0].Platform;
+            _stats.ActivePlatforms = targets.Select(t => t.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _stats.ActivePlatformIds = targets.Select(t => t.Platform).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             _stats.EncoderUsed = $"{enc} · {modeTag}";
             _stats.LastError = null;
             _stats.StatusText = $"AO VIVO em {platNames} ({w}x{h}@{fps}fps · {enc} · {modeTag})";
@@ -2524,6 +2592,8 @@ public sealed class LiveBroadcastService : IDisposable
         StopMultistreamRelay();
         _liveUsingObs = false;
         _stats.IsLive = false;
+        _stats.ActivePlatforms = new();
+        _stats.ActivePlatformIds = new();
         _stats.ElapsedSeconds = 0;
         _stats.StatusText = _stats.IsRecording ? "Gravando localmente (OBS Zero-Copy)" : "Transmissão encerrada";
         OnStatsChanged?.Invoke(_stats);

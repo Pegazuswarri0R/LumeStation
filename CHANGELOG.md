@@ -5,6 +5,26 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.0.3] — 2026-12-24
+
+### Live Inteligente (Título/Jogo/Specs Automáticos), Abas Reorganizadas, Consoles com Logos Oficiais, Capas Web/Google & Horas Jogadas Oficiais
+- **🤖 Automação de Metadados da Live (`Services/LiveBroadcastService.cs`, `BroadcastAccountForm.cs`, `Program.cs`, `wwwroot/app.js`):**
+  - Preenchimento automático de **Título**, **Jogo/Categoria** e **Descrição** no painel integrado da plataforma (YouTube Studio, Twitch Stream Manager, Kick, Facebook) ao iniciar a transmissão ou ao trocar de jogo no meio da live.
+  - Modelo de título configurável (`{jogo} | Ao vivo no LumeStation!`), inserção automática da **configuração do PC** (CPU, GPU, RAM, Windows) e assinatura oficial (`Transmissão feita com LumeStation` + link GitHub).
+  - Botão **Iniciar Transmissão em Azul**, **Encerrar Transmissão em Vermelho** e indicador `AO VIVO` no cabeçalho exibindo exatamente quais plataformas estão no ar (incluindo Multistream).
+- **🧭 Reorganização Completa dos Menus & Abas (`wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/i18n.js`):**
+  - Unificação de *Consoles* e *Recomps* na aba **`Console / Recomp`** com sub-abas internas (`🕹 Consoles & Emuladores` e `⚡ Recomps & Ports Nativos`).
+  - **`Troféus`** renomeado para **`Perfil`**; **`Transmitir`** abrindo direto em **`🔴 Live / Broadcast`**; **`⚙ Sistema`** dividido em 5 sub-abas limpas (`Aparência & Idioma`, `Desempenho & FPS`, `Console OS & Controle`, `Saves, Nuvem & Saúde`, `Hardware & Créditos`).
+- **🕹 Cards dos Consoles Compactos com Logos Oficiais (`wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Cards reduzidos e mais delicados com botões em grade compacta de 2 colunas e **logos vetoriais oficiais** em SVG para todos os 13 sistemas (PS2, PS1, PS3, PSP, PS Vita, GameCube/Wii, Wii U, 3DS, NDS, Xbox 360, Xbox, Switch e RetroArch).
+- **🎨 Capas Ausentes (Loja Original → Miniaturas Web/Google) & Epic "✓ Resgatado" (`Services/SteamGridDbService.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Adicionado catálogo oficial da **Epic Games Store** e cascata priorizando a loja original do jogo antes de abrir automaticamente uma **janelinha compacta com miniaturas da Web/Google** para escolher capas não encontradas.
+  - Botão **Grátis da Semana (Epic)** muda automaticamente para **`✓ Resgatado`** após o resgate ou quando o jogo já consta na biblioteca Epic.
+- **⏱ Horas Jogadas Corrigidas + Importação das Lojas & Saves (`Services/PlaytimeStatsService.cs`, `Services/LibraryScanner.cs`, `Program.cs`):**
+  - Importação automática das horas oficiais da **Steam (`localconfig.vdf`)**, emuladores (**PCSX2** `playtime.dat`, **RetroArch** `.lrtl`) e arquivos de **save de Recomps/jogos locais** que armazenam tempo jogado, além de checkpoint automático de sessões ao vivo a cada 45s e detecção aprimorada de jogos UWP/Xbox/launchers.
+
+---
+
 ## [v4.0.2] — 2026-12-23
 
 ### Buscador Multi-Fonte de Capas (SteamGridDB + Libretro + GOG + XBOX + Steam + RAWG), Filtro "Adquiridos Recentemente" & Loja XBOX

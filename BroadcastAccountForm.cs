@@ -17,46 +17,59 @@ public sealed class BroadcastAccountForm : Form
     private readonly string _targetUrl;
     private readonly CoreWebView2Environment _env;
     private readonly Action<string, string?, string?> _onCredentialsCaptured;
+    private readonly bool _studioMonitorMode;
 
     private readonly WebView2 _wv = new() { Dock = DockStyle.Fill };
     private readonly Label _statusLabel = new();
     private readonly Button _btnCapture = new();
     private readonly Button _btnPaste = new();
+    private readonly Button _btnApplyMeta = new();
     private readonly System.Windows.Forms.Timer _autoScanTimer = new() { Interval = 2400 };
 
     private string? _lastCapturedKey;
     private string? _lastClipboardSeed;
     private bool _capturedNotified;
+    private string? _pendingTitle;
+    private string? _pendingDesc;
+    private string? _pendingGame;
+    private bool _autoApplyPending;
+    private bool _webReady;
 
-    public static (string Title, string StudioUrl, string Hint) GetPlatformMeta(string platform) => (platform ?? "youtube").Trim().ToLowerInvariant() switch
+    public static (string Title, string StudioUrl, string LivePanelUrl, string Hint) GetPlatformMeta(string platform) => (platform ?? "youtube").Trim().ToLowerInvariant() switch
     {
         "youtube" => (
             "YouTube Live (Studio)",
             "https://studio.youtube.com/channel/UC/livestreaming",
-            "Faça login na sua conta Google/YouTube → clique em '⚡ Capturar Chave' (ou clique em 'Copiar' na chave do Studio) para configurar tudo automaticamente!"
+            "https://studio.youtube.com/channel/UC/livestreaming",
+            "Faça login na sua conta Google/YouTube → clique em '⚡ Capturar Chave' ou use '⚡ Aplicar Título/Desc' para atualizar a live automaticamente!"
         ),
         "twitch" => (
             "Twitch (Creator Dashboard)",
             "https://dashboard.twitch.tv/settings/stream",
-            "Faça login na Twitch → clique em 'Copiar' na Chave de Transmissão Principal ou clique em '⚡ Capturar Chave'!"
+            "https://dashboard.twitch.tv/stream-manager",
+            "Faça login na Twitch → capture sua chave ou gerencie título/categoria automaticamente no Gerenciador de Transmissão!"
         ),
         "kick" => (
             "Kick (Stream Dashboard)",
             "https://kick.com/dashboard/settings/stream",
-            "Faça login na Kick → clique em '⚡ Capturar Chave' (captura URL RTMPS + Stream Key automaticamente)!"
+            "https://kick.com/dashboard/stream",
+            "Faça login na Kick → capture URL/Chave ou atualize o título da live automaticamente!"
         ),
         "facebook" => (
             "Facebook Gaming (Live Producer)",
             "https://www.facebook.com/live/producer",
-            "Faça login no Facebook → escolha 'Software de streaming' → clique em '⚡ Capturar Chave' ou copie a Chave de Stream!"
+            "https://www.facebook.com/live/producer",
+            "Faça login no Facebook → escolha 'Software de streaming' → capture a chave ou aplique título e descrição automaticamente!"
         ),
         "instagram" => (
             "Instagram Live (Live Producer)",
             "https://www.instagram.com/live/create",
-            "Faça login no Instagram → crie a sala Live Producer → clique em '⚡ Capturar Chave' (já configura 9:16 Vertical automaticamente)!"
+            "https://www.instagram.com/live/create",
+            "Faça login no Instagram → crie a sala Live Producer → capture a chave (9:16 Vertical automático)!"
         ),
         _ => (
             "Serviço de Transmissão",
+            "https://studio.youtube.com/channel/UC/livestreaming",
             "https://studio.youtube.com/channel/UC/livestreaming",
             "Faça login e capture sua Chave de Transmissão."
         )
@@ -66,14 +79,23 @@ public sealed class BroadcastAccountForm : Form
         string platform,
         CoreWebView2Environment env,
         Action<string, string?, string?> onCredentialsCaptured,
-        bool studioMonitorMode = false)
+        bool studioMonitorMode = false,
+        string? initialLiveTitle = null,
+        string? initialLiveDesc = null,
+        string? initialGameName = null,
+        bool autoApplyMetadataOnLoad = false)
     {
         _platform = (platform ?? "youtube").Trim().ToLowerInvariant();
+        _studioMonitorMode = studioMonitorMode;
         var meta = GetPlatformMeta(_platform);
         _platformTitle = meta.Title;
-        _targetUrl = meta.StudioUrl;
+        _targetUrl = studioMonitorMode ? meta.LivePanelUrl : meta.StudioUrl;
         _env = env;
         _onCredentialsCaptured = onCredentialsCaptured;
+        _pendingTitle = initialLiveTitle;
+        _pendingDesc = initialLiveDesc;
+        _pendingGame = initialGameName;
+        _autoApplyPending = autoApplyMetadataOnLoad && !string.IsNullOrWhiteSpace(initialLiveTitle);
 
         Text = studioMonitorMode
             ? $"LumeStation — Painel ao Vivo · {_platformTitle}"
@@ -141,6 +163,50 @@ public sealed class BroadcastAccountForm : Form
         _btnPaste.Cursor = Cursors.Hand;
         _btnPaste.Click += (_, _) => TryCaptureFromClipboard(manualClick: true);
 
+        _btnApplyMeta.Text = "⚡ Atualizar Título & Descrição";
+        _btnApplyMeta.AutoSize = true;
+        _btnApplyMeta.FlatStyle = FlatStyle.Flat;
+        _btnApplyMeta.BackColor = Color.FromArgb(37, 99, 235);
+        _btnApplyMeta.ForeColor = Color.White;
+        _btnApplyMeta.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        _btnApplyMeta.FlatAppearance.BorderSize = 0;
+        _btnApplyMeta.Padding = new Padding(10, 4, 10, 4);
+        _btnApplyMeta.Cursor = Cursors.Hand;
+        _btnApplyMeta.Visible = !string.IsNullOrWhiteSpace(_pendingTitle) || _studioMonitorMode;
+        _btnApplyMeta.Click += async (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_pendingTitle))
+                await ApplyLiveMetadataAsync(_pendingTitle!, _pendingDesc ?? "", _pendingGame ?? "", autoSave: true);
+            else
+                SetStatus("Inicie uma transmissão ou abra um jogo para gerar o título e a descrição automaticamente.", Color.FromArgb(251, 191, 36));
+        };
+
+        var btnCopyDesc = new Button
+        {
+            Text = "📋 Desc.",
+            AutoSize = true,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(30, 41, 59),
+            ForeColor = Color.FromArgb(226, 232, 240),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Padding = new Padding(7, 4, 7, 4),
+            Cursor = Cursors.Hand,
+            Visible = !string.IsNullOrWhiteSpace(_pendingDesc) || _studioMonitorMode
+        };
+        btnCopyDesc.FlatAppearance.BorderColor = Color.FromArgb(56, 189, 248);
+        btnCopyDesc.Click += (_, _) =>
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(_pendingDesc))
+                {
+                    Clipboard.SetText(_pendingDesc);
+                    SetStatus("📋 Descrição (com specs do PC + link do LumeStation) copiada!", Color.FromArgb(74, 222, 128));
+                }
+            }
+            catch { }
+        };
+
         var btnReload = new Button
         {
             Text = "↻",
@@ -154,6 +220,8 @@ public sealed class BroadcastAccountForm : Form
         btnReload.FlatAppearance.BorderSize = 0;
         btnReload.Click += (_, _) => { try { _wv.CoreWebView2?.Reload(); } catch { } };
 
+        rightFlow.Controls.Add(_btnApplyMeta);
+        rightFlow.Controls.Add(btnCopyDesc);
         rightFlow.Controls.Add(_btnCapture);
         rightFlow.Controls.Add(_btnPaste);
         rightFlow.Controls.Add(btnReload);
@@ -198,12 +266,177 @@ public sealed class BroadcastAccountForm : Form
                     _wv.CoreWebView2.Navigate(e.Uri);
                 }
             };
+            _wv.CoreWebView2.NavigationCompleted += async (_, _) =>
+            {
+                _webReady = true;
+                if (_autoApplyPending && !string.IsNullOrWhiteSpace(_pendingTitle))
+                {
+                    _autoApplyPending = false;
+                    await Task.Delay(3200);
+                    if (!IsDisposed && _wv.CoreWebView2 != null)
+                        await ApplyLiveMetadataAsync(_pendingTitle!, _pendingDesc ?? "", _pendingGame ?? "", autoSave: true);
+                }
+            };
             _wv.CoreWebView2.Navigate(_targetUrl);
             _autoScanTimer.Start();
         }
         catch (Exception ex)
         {
             _statusLabel.Text = $"Erro ao abrir navegador integrado: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Automates updating the active live stream Title, Game/Category, and Description (with PC specs + LumeStation GitHub link)
+    /// directly inside the logged-in platform dashboard (YouTube Studio, Twitch Stream Manager, Kick, Facebook Gaming).
+    /// </summary>
+    public async Task<(bool Ok, string Message)> ApplyLiveMetadataAsync(string title, string description, string gameName, bool autoSave = true)
+    {
+        _pendingTitle = title;
+        _pendingDesc = description;
+        _pendingGame = gameName;
+        _btnApplyMeta.Visible = true;
+
+        if (!_webReady || _wv.CoreWebView2 == null || IsDisposed)
+        {
+            _autoApplyPending = true;
+            SetStatus($"⏳ Aguardando painel carregar para aplicar \"{title}\"...", Color.FromArgb(56, 189, 248));
+            return (true, "Agendado para aplicar assim que o painel carregar.");
+        }
+
+        SetStatus($"⚡ Aplicando título e descrição de \"{gameName}\" no painel...", Color.FromArgb(56, 189, 248));
+        try
+        {
+            var payloadJson = JsonSerializer.Serialize(new { platform = _platform, title, description, gameName, autoSave });
+            var script = $$"""
+                (async () => {
+                  const cfg = {{payloadJson}};
+                  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                  const walkAll = (root, out = []) => {
+                    if (!root) return out;
+                    const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                    for (const el of els) {
+                      out.push(el);
+                      if (el.shadowRoot) walkAll(el.shadowRoot, out);
+                    }
+                    return out;
+                  };
+                  const setFieldVal = (el, val) => {
+                    if (!el) return false;
+                    el.focus();
+                    if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+                      el.textContent = val;
+                      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
+                      el.blur();
+                      return true;
+                    }
+                    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    if (desc && desc.set) desc.set.call(el, val);
+                    else el.value = val;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.blur();
+                    return true;
+                  };
+
+                  let updatedTitle = false;
+                  let updatedDesc = false;
+                  let updatedGame = false;
+                  let saved = false;
+
+                  // 1) Open Edit Modal if needed (YouTube Studio / Twitch Stream Manager / Kick)
+                  let all = walkAll(document);
+                  const editBtn = all.find(el => {
+                    const tag = (el.tagName || '').toLowerCase();
+                    if (tag !== 'button' && tag !== 'ytcp-button' && el.getAttribute('role') !== 'button') return false;
+                    const txt = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.id || '')).trim().toLowerCase();
+                    if (cfg.platform === 'youtube') return el.id === 'edit-button' || txt === 'editar' || txt === 'edit' || txt.includes('editar detalhes') || txt.includes('edit stream');
+                    if (cfg.platform === 'twitch') return txt.includes('editar informações da transmissão') || txt.includes('edit stream info');
+                    if (cfg.platform === 'kick') return txt.includes('edit stream info') || txt.includes('editar informações') || txt.includes('editar transmissão');
+                    return false;
+                  });
+                  if (editBtn) {
+                    editBtn.click();
+                    await sleep(1100);
+                    all = walkAll(document);
+                  }
+
+                  // 2) Locate and fill Title, Description & Game inputs across Shadow DOM / React / Polymer
+                  const candidates = all.filter(el => {
+                    const tag = (el.tagName || '').toLowerCase();
+                    return tag === 'input' || tag === 'textarea' || el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+                  });
+
+                  for (const el of candidates) {
+                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                    if (r.width < 20 || r.height < 12) continue;
+                    const hostId = (el.closest?.('[id]')?.id || '').toLowerCase();
+                    const hint = ((el.id || '') + ' ' + (el.name || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + hostId).toLowerCase();
+
+                    if (!updatedTitle && (hostId.includes('title-textarea') || hint.includes('título') || hint.includes('title')) && !hint.includes('game') && !hint.includes('jogo') && !hint.includes('subtitle')) {
+                      updatedTitle = setFieldVal(el, cfg.title);
+                    } else if (!updatedDesc && (hostId.includes('description-textarea') || hint.includes('descrição') || hint.includes('description') || hint.includes('tell viewers') || hint.includes('fale sobre'))) {
+                      updatedDesc = setFieldVal(el, cfg.description);
+                    } else if (!updatedGame && cfg.gameName && (hint.includes('título do jogo') || hint.includes('game title') || hint.includes('categoria') || hint.includes('category') || hint.includes('search for a category'))) {
+                      updatedGame = setFieldVal(el, cfg.gameName);
+                    }
+                  }
+
+                  // 3) Click Save / Done if at least Title or Description was updated
+                  if (cfg.autoSave && (updatedTitle || updatedDesc || updatedGame)) {
+                    await sleep(600);
+                    const allAfter = walkAll(document);
+                    const saveBtn = allAfter.find(el => {
+                      const tag = (el.tagName || '').toLowerCase();
+                      if (tag !== 'button' && tag !== 'ytcp-button' && el.getAttribute('role') !== 'button') return false;
+                      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                      const txt = ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.id || '')).trim().toLowerCase();
+                      return el.id === 'save-button' || txt === 'salvar' || txt === 'save' || txt === 'concluído' || txt === 'done' || txt === 'atualizar' || txt === 'update';
+                    });
+                    if (saveBtn) {
+                      saveBtn.click();
+                      saved = true;
+                    }
+                  }
+
+                  return JSON.stringify({ updatedTitle, updatedDesc, updatedGame, saved });
+                })();
+                """;
+
+            var raw = await _wv.CoreWebView2.ExecuteScriptAsync(script);
+            if (!string.IsNullOrWhiteSpace(raw) && raw != "null")
+            {
+                var jsonStr = JsonSerializer.Deserialize<string>(raw);
+                if (!string.IsNullOrWhiteSpace(jsonStr))
+                {
+                    using var doc = JsonDocument.Parse(jsonStr);
+                    var r = doc.RootElement;
+                    bool ut = r.TryGetProperty("updatedTitle", out var e1) && e1.GetBoolean();
+                    bool ud = r.TryGetProperty("updatedDesc", out var e2) && e2.GetBoolean();
+                    bool ug = r.TryGetProperty("updatedGame", out var e3) && e3.GetBoolean();
+                    bool sv = r.TryGetProperty("saved", out var e4) && e4.GetBoolean();
+                    if (ut || ud || ug)
+                    {
+                        var parts = new List<string>();
+                        if (ut) parts.Add("Título");
+                        if (ud) parts.Add("Descrição + Specs + GitHub");
+                        if (ug) parts.Add("Jogo");
+                        var msg = $"✅ {string.Join(", ", parts)} preenchido(s){(sv ? " e salvo(s) automaticamente!" : " — clique em Salvar no painel!")}";
+                        SetStatus(msg, Color.FromArgb(74, 222, 128));
+                        return (true, msg);
+                    }
+                }
+            }
+
+            SetStatus("ℹ Faça login ou abra a edição da live no painel e clique em '⚡ Atualizar Título & Descrição' (ou use 📋 Desc.).", Color.FromArgb(251, 191, 36));
+            return (false, "Campos de edição não visíveis no momento; use o botão '⚡ Atualizar Título & Descrição' quando o painel estiver logado.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Erro na automação do painel: {ex.Message}", Color.FromArgb(248, 113, 113));
+            return (false, ex.Message);
         }
     }
 

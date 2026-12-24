@@ -125,9 +125,11 @@ public sealed class SteamGridDbService
             return await SearchSgdbAsync(q, apiKey!.Trim());
         }
         if (pref == "steam-public") return await SearchSteamPublicAsync(q);
+        if (pref == "epic") return await SearchEpicStoreCatalogAsync(q);
         if (pref == "gog") return await SearchGogCatalogAsync(q);
         if (pref == "xbox") return await SearchXboxCatalogAsync(q);
         if (pref == "libretro") return await SearchLibretroAsync(q, platformHint);
+        if (pref == "web" || pref == "google") return await SearchWebAsGamesAsync(q, platformHint);
         if (pref == "rawg")
         {
             if (!hasRawg) return (false, "rawg", new(), "Informe sua chave API gratuita da RAWG.io em Configurações ou selecione 'Todas as Fontes'.");
@@ -138,6 +140,7 @@ public sealed class SteamGridDbService
         var tasks = new List<Task<(bool Ok, string Source, List<CoverSearchGameDto> Games, string? Error)>>();
         if (hasSgdb) tasks.Add(SearchSgdbAsync(q, apiKey!.Trim()));
         tasks.Add(SearchSteamPublicAsync(q));
+        tasks.Add(SearchEpicStoreCatalogAsync(q));
         tasks.Add(SearchGogCatalogAsync(q));
         tasks.Add(SearchXboxCatalogAsync(q));
         tasks.Add(SearchLibretroAsync(q, platformHint));
@@ -477,6 +480,186 @@ public sealed class SteamGridDbService
         }
     }
 
+    private async Task<(bool Ok, string Source, List<CoverSearchGameDto> Games, string? Error)> SearchEpicStoreCatalogAsync(string query)
+    {
+        try
+        {
+            var payloadObj = new
+            {
+                query = "query searchStoreQuery($keywords: String!) { Catalog { searchStore(allowCountries: \"BR\", country: \"BR\", locale: \"pt-BR\", count: 6, keywords: $keywords) { elements { id title keyImages { type url } } } } }",
+                variables = new { keywords = query }
+            };
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://store.epicgames.com/graphql")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payloadObj), System.Text.Encoding.UTF8, "application/json")
+            };
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+            using var resp = await Http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode) return (true, "epic", new(), null);
+
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            var list = new List<CoverSearchGameDto>();
+
+            if (doc.RootElement.TryGetProperty("data", out var data) &&
+                data.TryGetProperty("Catalog", out var cat) &&
+                cat.TryGetProperty("searchStore", out var ss) &&
+                ss.TryGetProperty("elements", out var els) &&
+                els.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in els.EnumerateArray().Take(6))
+                {
+                    var id = el.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var title = el.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title)) continue;
+
+                    var grids = new List<CoverAssetDto>();
+                    var heroes = new List<CoverAssetDto>();
+                    if (el.TryGetProperty("keyImages", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var img in imgs.EnumerateArray())
+                        {
+                            var type = img.TryGetProperty("type", out var tyEl) ? tyEl.GetString() ?? "" : "";
+                            var url = img.TryGetProperty("url", out var uEl) ? uEl.GetString() ?? "" : "";
+                            if (string.IsNullOrWhiteSpace(url)) continue;
+
+                            if (type is "OfferImageTall" or "DieselStoreFrontTall" or "Thumbnail" or "VaultClosed")
+                                grids.Add(new CoverAssetDto { Url = url, Thumb = url, Width = 600, Height = 800, Style = $"Epic {type}", Author = "Epic Games" });
+                            else if (type is "OfferImageWide" or "DieselStoreFrontWide" or "DieselGameBoxWide" or "FeaturedMedia")
+                                heroes.Add(new CoverAssetDto { Url = url, Thumb = url, Width = 1920, Height = 1080, Style = $"Epic {type}", Author = "Epic Games" });
+                        }
+                    }
+
+                    if (grids.Count == 0 && heroes.Count == 0) continue;
+                    _preloadedAssets[$"epic:{id}"] = (grids.Count > 0 ? grids : heroes, heroes.Count > 0 ? heroes : grids);
+                    list.Add(new CoverSearchGameDto
+                    {
+                        Id = id,
+                        Name = title,
+                        Source = "epic",
+                        SourceLabel = "Epic Games",
+                        Thumb = grids.FirstOrDefault()?.Url ?? heroes.FirstOrDefault()?.Url
+                    });
+                }
+            }
+            return (true, "epic", list, null);
+        }
+        catch
+        {
+            return (true, "epic", new(), null);
+        }
+    }
+
+    public async Task<(bool Ok, List<CoverAssetDto> Assets, string? Error)> SearchWebImagesAsync(
+        string gameName,
+        string? platformLabel = null,
+        string kind = "grid")
+    {
+        var clean = CleanTitleForSearch(gameName);
+        if (string.IsNullOrWhiteSpace(clean)) return (true, new(), null);
+
+        var isHero = string.Equals(kind, "hero", StringComparison.OrdinalIgnoreCase);
+        var platHint = !string.IsNullOrWhiteSpace(platformLabel) &&
+                       !platformLabel.Equals("PC Local", StringComparison.OrdinalIgnoreCase) &&
+                       !platformLabel.Equals("Custom", StringComparison.OrdinalIgnoreCase)
+            ? $" {platformLabel}"
+            : "";
+        var searchQuery = isHero
+            ? $"{clean}{platHint} game wallpaper 1920x1080"
+            : $"{clean}{platHint} game cover box art";
+
+        try
+        {
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://www.bing.com/images/search?q={Uri.EscapeDataString(searchQuery)}&form=HDRSC3&first=1");
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+            req.Headers.AcceptLanguage.ParseAdd("pt-BR,pt;q=0.9,en;q=0.8");
+
+            using var resp = await Http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode)
+                return (false, new(), $"Busca web retornou HTTP {(int)resp.StatusCode}.");
+
+            var html = await resp.Content.ReadAsStringAsync();
+            var assets = new List<CoverAssetDto>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Extract paired murl (full-res image) and turl (fast CDN thumbnail) from Bing image cards
+            var mMatches = Regex.Matches(html, @"murl&quot;:&quot;(https?://[^&]+?)&quot;.*?turl&quot;:&quot;(https?://[^&]+?)&quot;", RegexOptions.Singleline);
+            foreach (Match m in mMatches)
+            {
+                var fullUrl = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+                var thumbUrl = System.Net.WebUtility.HtmlDecode(m.Groups[2].Value);
+                if (string.IsNullOrWhiteSpace(fullUrl) || !seen.Add(fullUrl)) continue;
+                if (Regex.IsMatch(fullUrl, @"\.(svg|gif|ico)(\?|$)", RegexOptions.IgnoreCase)) continue;
+                if (fullUrl.Contains("wikia.nocookie.net", StringComparison.OrdinalIgnoreCase) && fullUrl.Contains("Site-logo", StringComparison.OrdinalIgnoreCase)) continue;
+
+                assets.Add(new CoverAssetDto
+                {
+                    Url = fullUrl,
+                    Thumb = string.IsNullOrWhiteSpace(thumbUrl) ? fullUrl : thumbUrl,
+                    Width = isHero ? 1280 : 600,
+                    Height = isHero ? 720 : 900,
+                    Style = "Web / Google",
+                    Author = TryHost(fullUrl)
+                });
+                if (assets.Count >= 16) break;
+            }
+
+            // Fallback regex if turl ordering differs
+            if (assets.Count < 4)
+            {
+                foreach (Match m in Regex.Matches(html, @"murl&quot;:&quot;(https?://[^&]+?)&quot;"))
+                {
+                    var fullUrl = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+                    if (string.IsNullOrWhiteSpace(fullUrl) || !seen.Add(fullUrl)) continue;
+                    if (Regex.IsMatch(fullUrl, @"\.(svg|gif|ico)(\?|$)", RegexOptions.IgnoreCase)) continue;
+                    assets.Add(new CoverAssetDto
+                    {
+                        Url = fullUrl,
+                        Thumb = fullUrl,
+                        Width = isHero ? 1280 : 600,
+                        Height = isHero ? 720 : 900,
+                        Style = "Web / Google",
+                        Author = TryHost(fullUrl)
+                    });
+                    if (assets.Count >= 16) break;
+                }
+            }
+
+            return (true, assets, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, new(), $"Erro na busca web de capas: {ex.Message}");
+        }
+    }
+
+    private async Task<(bool Ok, string Source, List<CoverSearchGameDto> Games, string? Error)> SearchWebAsGamesAsync(string query, string? platformHint)
+    {
+        var (ok, assets, err) = await SearchWebImagesAsync(query, platformHint, "grid");
+        if (!ok || assets.Count == 0) return (ok, "web", new(), err);
+        var key = $"web:{query.ToLowerInvariant()}";
+        _preloadedAssets[key] = (assets, assets);
+        return (true, "web", new List<CoverSearchGameDto>
+        {
+            new()
+            {
+                Id = query.ToLowerInvariant(),
+                Name = $"{query} (Imagens Web / Google)",
+                Source = "web",
+                SourceLabel = "Google / Web",
+                Thumb = assets[0].Thumb
+            }
+        }, null);
+    }
+
+    private static string TryHost(string url)
+    {
+        try { return new Uri(url).Host.Replace("www.", ""); }
+        catch { return "Web"; }
+    }
+
     private async Task<(bool Ok, string Source, List<CoverSearchGameDto> Games, string? Error)> SearchRawgAsync(string query, string rawgApiKey)
     {
         try
@@ -675,12 +858,21 @@ public sealed class SteamGridDbService
         }
     }
 
+    public sealed class UnresolvedCoverGameDto
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Platform { get; set; } = "";
+        public string PlatformLabel { get; set; } = "";
+    }
+
     public sealed class AutoCoversResult
     {
         public int TotalCandidates { get; set; }
         public int UpdatedCount { get; set; }
         public int SkippedCount { get; set; }
         public bool Cancelled { get; set; }
+        public List<UnresolvedCoverGameDto> UnresolvedGames { get; set; } = new();
     }
 
     /// <summary>
@@ -761,6 +953,7 @@ public sealed class SteamGridDbService
         int processed = 0;
         int updated = 0;
         int unsaved = 0;
+        var unresolvedBag = new ConcurrentBag<UnresolvedCoverGameDto>();
         using var sem = new SemaphoreSlim(4);
 
         var tasks = targets.Select(async item =>
@@ -774,7 +967,7 @@ public sealed class SteamGridDbService
                 string? savedCoverUrl = null;
                 string? savedHeroUrl = null;
 
-                // Fast path for Steam games with known AppID
+                // Tier 1: Fast path for Steam games with known AppID (SteamGridDB -> Steam Official Store CDN)
                 if (game.Platform.Equals("steam", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(game.AppId))
                 {
@@ -818,52 +1011,99 @@ public sealed class SteamGridDbService
                     }
                 }
 
-                // Multi-source cascade path (SteamGridDB -> Libretro -> Steam -> GOG -> XBOX -> RAWG)
+                // Tier 2: SteamGridDB -> Original Store Catalog (Epic / GOG / XBOX / Steam / Libretro) -> Multi-Source Fallback
                 if ((needCover && savedCoverUrl == null) || (needHero && savedHeroUrl == null))
                 {
                     var cleanQuery = CleanTitleForSearch(game.Name);
                     if (!string.IsNullOrWhiteSpace(cleanQuery))
                     {
                         var hint = game.Platform is "emulator" or "recomp" ? (game.AppId ?? game.PlatformLabel ?? game.Platform) : null;
-                        var (ok, _, found, _) = await SearchGamesAsync(cleanQuery, apiKey, "all", rawgApiKey, hint);
-                        if ((!ok || found.Count == 0) && !ct.IsCancellationRequested)
+                        var platLower = (game.Platform ?? "").ToLowerInvariant();
+                        var origStoreSource = platLower switch
                         {
-                            var shortQ = Regex.Split(cleanQuery, @"[:\-–—]")[0].Trim();
-                            if (shortQ.Length >= 3 && !shortQ.Equals(cleanQuery, StringComparison.OrdinalIgnoreCase))
-                                (ok, _, found, _) = await SearchGamesAsync(shortQ, apiKey, "all", rawgApiKey, hint);
+                            "epic" => "epic",
+                            "gog" => "gog",
+                            "xbox" or "gamepass" => "xbox",
+                            "steam" => "steam-public",
+                            "emulator" => "libretro",
+                            _ => null
+                        };
+
+                        async Task TryCandidatesAsync(List<CoverSearchGameDto> candidates)
+                        {
+                            if (candidates.Count == 0 || ct.IsCancellationRequested) return;
+                            var ordered = RankCandidates(cleanQuery, candidates, origStoreSource).Take(3).ToList();
+                            foreach (var cand in ordered)
+                            {
+                                if (ct.IsCancellationRequested) break;
+                                if (needCover && savedCoverUrl == null)
+                                {
+                                    var (aOk, assets, _) = await GetAssetsAsync(cand.Id, cand.Source, "grid", apiKey);
+                                    if (aOk && assets.Count > 0)
+                                    {
+                                        foreach (var asset in assets.Take(4))
+                                        {
+                                            savedCoverUrl = await DownloadArtFileOnlyAsync(game.Id, false, asset.Url, ct);
+                                            if (savedCoverUrl != null) break;
+                                        }
+                                    }
+                                }
+                                if (needHero && savedHeroUrl == null && !ct.IsCancellationRequested)
+                                {
+                                    var (hOk, hAssets, _) = await GetAssetsAsync(cand.Id, cand.Source, "hero", apiKey);
+                                    if (hOk && hAssets.Count > 0)
+                                    {
+                                        foreach (var asset in hAssets.Take(3))
+                                        {
+                                            savedHeroUrl = await DownloadArtFileOnlyAsync(game.Id, true, asset.Url, ct);
+                                            if (savedHeroUrl != null) break;
+                                        }
+                                    }
+                                }
+                                if ((!needCover || savedCoverUrl != null) && (!needHero || savedHeroUrl != null))
+                                    break;
+                            }
                         }
 
-                        if (ok && found.Count > 0 && !ct.IsCancellationRequested)
+                        // 2a. First check SteamGridDB (if key present), then explicitly Original Store if still missing!
+                        if (!string.IsNullOrWhiteSpace(apiKey))
                         {
-                            var best = PickBestMatch(cleanQuery, found);
+                            var (sgOk, _, sgFound, _) = await SearchGamesAsync(cleanQuery, apiKey, "sgdb", rawgApiKey, hint);
+                            if (sgOk && sgFound.Count > 0) await TryCandidatesAsync(sgFound);
+                        }
 
-                            if (needCover && savedCoverUrl == null)
-                            {
-                                var (aOk, assets, _) = await GetAssetsAsync(best.Id, best.Source, "grid", apiKey);
-                                if (aOk && assets.Count > 0)
-                                {
-                                    foreach (var asset in assets.Take(4))
-                                    {
-                                        savedCoverUrl = await DownloadArtFileOnlyAsync(game.Id, false, asset.Url, ct);
-                                        if (savedCoverUrl != null) break;
-                                    }
-                                }
-                            }
+                        if (((needCover && savedCoverUrl == null) || (needHero && savedHeroUrl == null)) &&
+                            !string.IsNullOrWhiteSpace(origStoreSource) && !ct.IsCancellationRequested)
+                        {
+                            var (osOk, _, osFound, _) = await SearchGamesAsync(cleanQuery, apiKey, origStoreSource, rawgApiKey, hint);
+                            if (osOk && osFound.Count > 0) await TryCandidatesAsync(osFound);
+                        }
 
-                            if (needHero && savedHeroUrl == null && !ct.IsCancellationRequested)
+                        // 2b. Full multi-source cascade across ALL stores/catalogs
+                        if (((needCover && savedCoverUrl == null) || (needHero && savedHeroUrl == null)) && !ct.IsCancellationRequested)
+                        {
+                            var (ok, _, found, _) = await SearchGamesAsync(cleanQuery, apiKey, "all", rawgApiKey, hint);
+                            if ((!ok || found.Count == 0) && !ct.IsCancellationRequested)
                             {
-                                var (hOk, hAssets, _) = await GetAssetsAsync(best.Id, best.Source, "hero", apiKey);
-                                if (hOk && hAssets.Count > 0)
-                                {
-                                    foreach (var asset in hAssets.Take(3))
-                                    {
-                                        savedHeroUrl = await DownloadArtFileOnlyAsync(game.Id, true, asset.Url, ct);
-                                        if (savedHeroUrl != null) break;
-                                    }
-                                }
+                                var shortQ = Regex.Split(cleanQuery, @"[:\-–—]")[0].Trim();
+                                if (shortQ.Length >= 3 && !shortQ.Equals(cleanQuery, StringComparison.OrdinalIgnoreCase))
+                                    (ok, _, found, _) = await SearchGamesAsync(shortQ, apiKey, "all", rawgApiKey, hint);
                             }
+                            if (ok && found.Count > 0) await TryCandidatesAsync(found);
                         }
                     }
+                }
+
+                // Track games that STILL lack a cover so the UI can open the Google/Web Thumbnail Picker!
+                if (needCover && savedCoverUrl == null && !ct.IsCancellationRequested)
+                {
+                    unresolvedBag.Add(new UnresolvedCoverGameDto
+                    {
+                        Id = game.Id,
+                        Name = game.Name,
+                        Platform = game.Platform,
+                        PlatformLabel = game.PlatformLabel
+                    });
                 }
 
                 if (savedCoverUrl != null || savedHeroUrl != null)
@@ -914,6 +1154,7 @@ public sealed class SteamGridDbService
         result.UpdatedCount = updated;
         result.SkippedCount = Math.Max(0, targets.Count - updated);
         result.Cancelled = ct.IsCancellationRequested;
+        result.UnresolvedGames = unresolvedBag.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
         return result;
     }
 
@@ -993,44 +1234,41 @@ public sealed class SteamGridDbService
         return s;
     }
 
-    private static CoverSearchGameDto PickBestMatch(string query, List<CoverSearchGameDto> candidates)
+    private static List<CoverSearchGameDto> RankCandidates(string query, List<CoverSearchGameDto> candidates, string? preferredSource = null)
     {
         var qNorm = NormalizeWords(query);
         var qTokens = qNorm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
-        CoverSearchGameDto best = candidates[0];
-        double bestScore = -999;
-
-        foreach (var c in candidates)
-        {
-            var cNorm = NormalizeWords(c.Name);
-            double score = 0;
-
-            if (cNorm == qNorm) score += 100;
-            else if (cNorm.StartsWith(qNorm)) score += 60;
-            else if (cNorm.Contains(qNorm)) score += 40;
-
-            foreach (var tok in qTokens)
-                if (cNorm.Contains(tok)) score += 12;
-
-            // Small bonus for SteamGridDB / Libretro when quality matches
-            if (c.Source == "sgdb") score += 10;
-            else if (c.Source == "libretro") score += 6;
-
-            if (Regex.IsMatch(c.Name, @"\b(soundtrack|ost|artbook|art book|demo|beta|test server|dlc|pack|upgrade|season pass)\b", RegexOptions.IgnoreCase) &&
-                !Regex.IsMatch(query, @"\b(soundtrack|ost|demo|dlc)\b", RegexOptions.IgnoreCase))
-                score -= 55;
-
-            score -= Math.Abs(cNorm.Length - qNorm.Length) * 0.35;
-
-            if (score > bestScore)
+        return candidates
+            .OrderByDescending(c =>
             {
-                bestScore = score;
-                best = c;
-            }
-        }
-        return best;
+                var cNorm = NormalizeWords(c.Name);
+                double score = 0;
+
+                if (cNorm == qNorm) score += 100;
+                else if (cNorm.StartsWith(qNorm)) score += 60;
+                else if (cNorm.Contains(qNorm)) score += 40;
+
+                foreach (var tok in qTokens)
+                    if (cNorm.Contains(tok)) score += 12;
+
+                if (!string.IsNullOrWhiteSpace(preferredSource) && c.Source.Equals(preferredSource, StringComparison.OrdinalIgnoreCase))
+                    score += 18;
+                else if (c.Source == "sgdb") score += 10;
+                else if (c.Source == "libretro") score += 6;
+
+                if (Regex.IsMatch(c.Name, @"\b(soundtrack|ost|artbook|art book|demo|beta|test server|dlc|pack|upgrade|season pass)\b", RegexOptions.IgnoreCase) &&
+                    !Regex.IsMatch(query, @"\b(soundtrack|ost|demo|dlc)\b", RegexOptions.IgnoreCase))
+                    score -= 55;
+
+                score -= Math.Abs(cNorm.Length - qNorm.Length) * 0.35;
+                return score;
+            })
+            .ToList();
     }
+
+    private static CoverSearchGameDto PickBestMatch(string query, List<CoverSearchGameDto> candidates) =>
+        RankCandidates(query, candidates)[0];
 
     private static string NormalizeWords(string s)
     {

@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.2 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.3 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -54,9 +54,8 @@
       <div class="lume-rail-nav">
         <button class="lume-rail-btn active" data-rail-tab="inicio" title="Início">🏠</button>
         <button class="lume-rail-btn" data-rail-tab="biblioteca" title="Biblioteca">⊞</button>
-        <button class="lume-rail-btn" data-rail-tab="consoles" title="Consoles &amp; Emuladores">🕹</button>
-        <button class="lume-rail-btn" data-rail-tab="recomps" title="Recomps &amp; Ports">⚡</button>
-        <button class="lume-rail-btn" data-rail-tab="trofeus" title="Troféus, Estatísticas &amp; Galeria">🏆</button>
+        <button class="lume-rail-btn" data-rail-tab="consoles" title="Console / Recomp">🕹</button>
+        <button class="lume-rail-btn" data-rail-tab="trofeus" title="Perfil, Troféus, Estatísticas &amp; Galeria">🏆</button>
         <button class="lume-rail-btn" data-rail-tab="lojas" title="Lojas &amp; Ofertas">🛒</button>
         <button class="lume-rail-btn" data-rail-tab="multimidia" title="Multimídia, IPTV &amp; Áudio">🎬</button>
         <button class="lume-rail-btn" data-rail-tab="transmitir" title="Transmitir, Live &amp; Gravação">📡</button>
@@ -73,9 +72,8 @@
       <div class="header-primary">
         <nav class="primary-nav" id="nav-tabs" aria-label="Seções do Console">
           <button class="pnav-item active" data-tab="inicio">Jogos</button>
-          <button class="pnav-item" data-tab="trofeus">Troféus</button>
-          <button class="pnav-item" data-tab="consoles">Consoles</button>
-          <button class="pnav-item" data-tab="recomps">Recomps</button>
+          <button class="pnav-item" data-tab="trofeus">Perfil</button>
+          <button class="pnav-item" data-tab="consoles">Console / Recomp</button>
           <button class="pnav-item" data-tab="lojas">Lojas</button>
           <button class="pnav-item" data-tab="biblioteca">Biblioteca</button>
           <button class="pnav-item" data-tab="multimidia">Multimídia</button>
@@ -605,76 +603,86 @@
       <div id="mm-mylist-view" class="mm-mylist-view hidden"></div>
     </main>
 
-    <!-- View: Consoles Clássicos & Emuladores (Orbit Systems Style) -->
+    <!-- View: Console / Recomp (Unificado: Emuladores & BIOS + Recompilações Nativas) -->
     <main id="view-consoles" class="view">
-      <div class="recomp-banner">
-        <div>
-          <h2>🕹 Sistemas, Consoles &amp; Emuladores</h2>
-          <p>Auto-detecção + <strong>instalador oficial em 1 clique</strong> (PCSX2, DuckStation, RPCS3, PPSSPP, Vita3K, Dolphin, Cemu, Azahar, melonDS, Xenia, xemu e RetroArch) com <strong>Verificador automático de BIOS</strong>.</p>
-        </div>
-        <div class="recomp-banner-actions">
-          <button id="btn-emu-refresh" class="btn-primary">↻ Re-escanear Emuladores &amp; BIOS</button>
+      <div class="mm-topbar cr-topbar">
+        <div class="mm-subtabs" id="cr-subtabs">
+          <button class="mm-tab active" data-cr-tab="consoles">🕹 Consoles &amp; Emuladores</button>
+          <button class="mm-tab" data-cr-tab="recomps">⚡ Recomps &amp; Ports Nativos</button>
         </div>
       </div>
 
-      <div id="emu-install-progress" class="progress-banner hidden" style="margin-bottom:14px;">
-        <div class="progress-top">
-          <strong id="emu-inst-label">Baixando emulador oficial...</strong>
-          <span id="emu-inst-pct">0%</span>
+      <!-- Sub-panel 1: Consoles & Emuladores -->
+      <section id="cr-panel-consoles">
+        <div class="recomp-banner">
+          <div>
+            <h2>🕹 Sistemas, Consoles &amp; Emuladores</h2>
+            <p>Auto-detecção + <strong>instalador oficial em 1 clique</strong> (PCSX2, DuckStation, RPCS3, PPSSPP, Vita3K, Dolphin, Cemu, Azahar, melonDS, Xenia, xemu e RetroArch) com <strong>Verificador automático de BIOS</strong>.</p>
+          </div>
+          <div class="recomp-banner-actions">
+            <button id="btn-emu-refresh" class="btn-primary">↻ Re-escanear Emuladores &amp; BIOS</button>
+          </div>
         </div>
-        <div class="disk-bar"><div id="emu-inst-fill" class="disk-bar-used" style="width:0%"></div></div>
-      </div>
 
-      <div id="emulators-grid" class="orbit-systems-grid"></div>
-
-      <section class="store-library-section" style="margin-top:26px;">
-        <div class="lib-toolbar">
-          <h3 id="emu-roms-title" style="font-size:1.2rem;">ROMs &amp; ISOs Importadas</h3>
-          <span id="emu-roms-count" class="meta-chip">0 jogos</span>
+        <div id="emu-install-progress" class="progress-banner hidden" style="margin-bottom:14px;">
+          <div class="progress-top">
+            <strong id="emu-inst-label">Baixando emulador oficial...</strong>
+            <span id="emu-inst-pct">0%</span>
+          </div>
+          <div class="disk-bar"><div id="emu-inst-fill" class="disk-bar-used" style="width:0%"></div></div>
         </div>
-        <div id="emu-roms-grid" class="library-grid"></div>
+
+        <div id="emulators-grid" class="orbit-systems-grid"></div>
+
+        <section class="store-library-section" style="margin-top:26px;">
+          <div class="lib-toolbar">
+            <h3 id="emu-roms-title" style="font-size:1.2rem;">ROMs &amp; ISOs Importadas</h3>
+            <span id="emu-roms-count" class="meta-chip">0 jogos</span>
+          </div>
+          <div id="emu-roms-grid" class="library-grid"></div>
+        </section>
       </section>
-    </main>
 
-    <!-- View: Recomps (Base RecompLauncher) -->
-    <main id="view-recomps" class="view">
-      <div class="recomp-banner">
-        <div>
-          <h2>Recompilações Nativas para PC</h2>
-          <p id="recomp-meta">Base oficial do RecompLauncher (recomplauncher.com) — baixe direto do GitHub ou vincule seu .exe local.</p>
+      <!-- Sub-panel 2: Recomps (Base RecompLauncher) -->
+      <section id="cr-panel-recomps" class="hidden">
+        <div class="recomp-banner">
+          <div>
+            <h2>Recompilações Nativas para PC</h2>
+            <p id="recomp-meta">Base oficial do RecompLauncher (recomplauncher.com) — baixe direto do GitHub ou vincule seu .exe local.</p>
+          </div>
+          <div class="recomp-banner-actions">
+            <button id="btn-recomp-add-local" class="btn-primary">＋ Inserir Recomp Local (.exe)</button>
+            <button id="btn-recomp-refresh" class="btn-ghost">↻ Atualizar Catálogo</button>
+            <button id="btn-recomp-site" class="btn-ghost">🌐 RecompLauncher</button>
+            <button id="btn-recomp-gh" class="btn-ghost">↗ Releases GitHub</button>
+          </div>
         </div>
-        <div class="recomp-banner-actions">
-          <button id="btn-recomp-add-local" class="btn-primary">＋ Inserir Recomp Local (.exe)</button>
-          <button id="btn-recomp-refresh" class="btn-ghost">↻ Atualizar Catálogo</button>
-          <button id="btn-recomp-site" class="btn-ghost">🌐 RecompLauncher</button>
-          <button id="btn-recomp-gh" class="btn-ghost">↗ Releases GitHub</button>
+
+        <div class="lib-toolbar">
+          <input id="recomp-search" class="search-input" type="search" placeholder="Buscar recompilação por nome, jogo ou console (ex: Zelda, Sonic, N64, X360)..." />
+          <div class="seg-group" id="recomp-sort-pills">
+            <button class="active" data-rsort="popular">🔥 Populares</button>
+            <button data-rsort="new">✨ Novos Recomps</button>
+            <button data-rsort="top-rated">⭐ Mais bem avaliados</button>
+            <button data-rsort="updated">🕒 Atualizados</button>
+          </div>
         </div>
-      </div>
 
-      <div class="lib-toolbar">
-        <input id="recomp-search" class="search-input" type="search" placeholder="Buscar recompilação por nome, jogo ou console (ex: Zelda, Sonic, N64, X360)..." />
-        <div class="seg-group" id="recomp-sort-pills">
-          <button class="active" data-rsort="popular">🔥 Populares</button>
-          <button data-rsort="new">✨ Novos Recomps</button>
-          <button data-rsort="top-rated">⭐ Mais bem avaliados</button>
-          <button data-rsort="updated">🕒 Atualizados</button>
+        <div class="filter-pills" id="recomp-origins" style="margin-bottom: 16px;">
+          <button class="pill active" data-origin="all">Todos</button>
+          <button class="pill" data-origin="installed">Instalados</button>
         </div>
-      </div>
 
-      <div class="filter-pills" id="recomp-origins" style="margin-bottom: 16px;">
-        <button class="pill active" data-origin="all">Todos</button>
-        <button class="pill" data-origin="installed">Instalados</button>
-      </div>
-
-      <div id="recomp-progress" class="progress-banner hidden">
-        <div class="progress-top">
-          <strong id="recomp-progress-label">Preparando download...</strong>
-          <span id="recomp-progress-pct">0%</span>
+        <div id="recomp-progress" class="progress-banner hidden">
+          <div class="progress-top">
+            <strong id="recomp-progress-label">Preparando download...</strong>
+            <span id="recomp-progress-pct">0%</span>
+          </div>
+          <div class="disk-bar"><div id="recomp-progress-fill" class="disk-bar-used" style="width:0%"></div></div>
         </div>
-        <div class="disk-bar"><div id="recomp-progress-fill" class="disk-bar-used" style="width:0%"></div></div>
-      </div>
 
-      <div id="recomp-grid" class="recomp-grid"></div>
+        <div id="recomp-grid" class="recomp-grid"></div>
+      </section>
     </main>
 
     <!-- View: Lojas & Ofertas (Orbit 11:57+: Ofertas Ao Vivo + Lojas Oficiais no App + Contas) -->
@@ -771,9 +779,9 @@
     <main id="view-transmitir" class="view">
       <div class="mm-topbar">
         <div class="mm-subtabs" id="tx-subtabs">
-          <button class="mm-tab active" data-tx-tab="remote">📱 Jogo Remoto (Apollo &amp; Parsec)</button>
-          <button class="mm-tab" data-tx-tab="live">🔴 Live / Broadcast</button>
+          <button class="mm-tab active" data-tx-tab="live">🔴 Live / Broadcast</button>
           <button class="mm-tab" data-tx-tab="record">🎥 Gravação &amp; HandBrake</button>
+          <button class="mm-tab" data-tx-tab="remote">📱 Jogo Remoto (Apollo &amp; Parsec)</button>
         </div>
         <div class="mm-tools">
           <button id="btn-tx-help" class="btn-ghost compact">❓ Guia TV / Xbox / Moonlight</button>
@@ -807,7 +815,7 @@
       </div>
 
       <!-- SUB-VIEW 1: JOGO REMOTO (APOLLO / SUNSHINE + PARSEC OFICIAL) -->
-      <section id="tx-remote-view" class="tx-section">
+      <section id="tx-remote-view" class="tx-section hidden">
         <div class="tx-cards-grid">
           <!-- Card: Apollo (Recomendado — Moonlight + Monitor Virtual) -->
           <div class="tx-card featured" id="tx-card-apollo">
@@ -903,7 +911,7 @@
       </section>
 
       <!-- SUB-VIEW 2: LIVE / BROADCAST (MODO CONSOLE FFMPEG GPU + MODO ESTÚDIO OBS) -->
-      <section id="tx-live-view" class="tx-section hidden">
+      <section id="tx-live-view" class="tx-section">
         <!-- Mode Switcher -->
         <div class="tx-mode-bar">
           <div class="seg-group" id="bc-mode-picker">
@@ -1079,6 +1087,35 @@
             </div>
           </div>
 
+          <!-- Automatic Live Metadata Box (Title, Game, PC Specs & LumeStation GitHub Link) -->
+          <div id="bc-meta-box" class="bc-meta-box">
+            <div class="bc-meta-head">
+              <div>
+                <strong>🤖 Título, Jogo &amp; Descrição Automáticos da Live</strong>
+                <small>O LumeStation detecta o jogo aberto, preenche automaticamente Título, Categoria/Jogo, Configuração do seu PC e o link do projeto no painel da plataforma (e atualiza se você trocar de jogo durante a live!)</small>
+              </div>
+              <button id="btn-bc-apply-meta" type="button" class="btn-primary compact" title="Abre o painel da plataforma e aplica Título, Jogo e Descrição automaticamente agora">⚡ Aplicar no Painel Agora</button>
+            </div>
+            <div class="gm-checks-row" style="gap:10px 18px;">
+              <label class="gm-check"><input id="bc-auto-meta" type="checkbox" checked /> 🤖 Atualizar automaticamente ao iniciar a live ou trocar de jogo</label>
+              <label class="gm-check"><input id="bc-include-specs" type="checkbox" checked /> 🖥 Inserir configuração do PC (CPU, GPU, RAM, Windows) na descrição</label>
+            </div>
+            <div class="bc-form-grid">
+              <div class="bc-field">
+                <label>Modelo de Título Padrão <small style="color:var(--muted);">— use <code>{jogo}</code> para inserir o nome do jogo no início</small></label>
+                <input id="bc-title-template" class="search-input" type="text" value="{jogo} | Ao vivo no LumeStation!" placeholder="{jogo} | Ao vivo no LumeStation!" />
+              </div>
+              <div class="bc-field">
+                <label>Texto Extra na Descrição (opcional)</label>
+                <input id="bc-desc-extra" class="search-input" type="text" placeholder="Ex: Redes sociais, Discord, Pix ou recado para o chat..." />
+              </div>
+            </div>
+            <div class="bc-meta-preview">
+              <div class="bc-meta-preview-row"><small>PRÉVIA DO TÍTULO:</small><strong id="bc-meta-prev-title">LumeStation | Ao vivo no LumeStation!</strong></div>
+              <div class="bc-meta-preview-row"><small>PRÉVIA DA DESCRIÇÃO (Specs + LumeStation GitHub):</small><pre id="bc-meta-prev-desc">Carregando prévia...</pre></div>
+            </div>
+          </div>
+
           <!-- Audio Mixer Block (Live Broadcast) -->
           <div class="bc-audio-mixer" id="bc-audio-mixer">
             <div class="bc-mixer-head">
@@ -1113,8 +1150,8 @@
           </div>
 
           <div class="tx-card-actions" style="margin-top:16px;">
-            <button id="btn-bc-start" class="btn-primary bc-go-live-btn">🔴 Iniciar Transmissão ao Vivo</button>
-            <button id="btn-bc-stop" class="btn-ghost danger hidden">■ Encerrar Transmissão</button>
+            <button id="btn-bc-start" class="btn-primary bc-go-live-btn">▶ Iniciar Transmissão ao Vivo</button>
+            <button id="btn-bc-stop" class="btn-primary bc-stop-live-btn hidden">■ Encerrar Transmissão</button>
             <button id="btn-bc-quick-rec" class="btn-ghost">⏺ Gravar Local (Máx. Qualidade)</button>
             <button id="btn-bc-auto" class="btn-ghost">⚡ Auto-Configurar (GPU + Internet)</button>
             <button id="btn-bc-save" class="btn-ghost">💾 Salvar Configurações</button>
@@ -1150,7 +1187,7 @@
           <!-- Live OBS Controls (visible when connected) -->
           <div id="bc-obs-controls" class="bc-obs-controls hidden">
             <div class="tx-card-actions">
-              <button id="btn-obs-toggle-stream" class="btn-primary bc-go-live-btn">🔴 Iniciar Live no OBS</button>
+              <button id="btn-obs-toggle-stream" class="btn-primary bc-go-live-btn">▶ Iniciar Live no OBS</button>
               <button id="btn-obs-toggle-rec" class="btn-ghost">⏺ Iniciar Gravação</button>
               <button id="btn-obs-refresh" class="btn-ghost">↻ Atualizar Cenas</button>
             </div>
@@ -1358,8 +1395,17 @@
 
     <!-- View: Sistema -->
     <main id="view-sistema" class="view">
+      <div class="mm-topbar sys-topbar">
+        <div class="mm-subtabs" id="sys-subtabs">
+          <button class="mm-tab active" data-sys-tab="appearance">🎨 Aparência &amp; Idioma</button>
+          <button class="mm-tab" data-sys-tab="performance">⚡ Desempenho &amp; FPS</button>
+          <button class="mm-tab" data-sys-tab="consoleos">🎮 Console OS &amp; Controle</button>
+          <button class="mm-tab" data-sys-tab="cloud">☁ Saves, Nuvem &amp; Saúde</button>
+          <button class="mm-tab" data-sys-tab="hardware">🖥 Hardware &amp; Créditos</button>
+        </div>
+      </div>
       <div class="system-layout">
-        <div class="panel sys-hw-panel">
+        <div class="panel sys-hw-panel" data-sys-panel="hardware" style="grid-column: 1 / -1;">
           <span class="tx-rec-tag">🖥 HARDWARE &amp; ARMAZENAMENTO</span>
           <h3 style="margin-top:6px;">Ficha Técnica do Hardware</h3>
           <div id="sys-hardware" class="kv-list"></div>
@@ -1367,16 +1413,16 @@
           <div id="sys-disks" class="disks-list"></div>
         </div>
 
-        <div class="panel sys-appearance-panel">
+        <div class="panel sys-appearance-panel" data-sys-panel="appearance performance consoleos cloud" style="grid-column: 1 / -1;">
           <div class="cos-head" style="margin-bottom:14px;">
             <div>
-              <span class="tx-rec-tag" style="color:#818cf8; border-color:rgba(129,140,248,0.35); background:rgba(129,140,248,0.12);">🎨 APARÊNCIA, SKINS, FPS &amp; MODO JOGO</span>
-              <h3>Personalização &amp; Desempenho do Console</h3>
-              <p class="cos-sub">Ajuste o visual das 9 skins (incluindo XMB PS3), Big Picture, Assistente de Boas-Vindas, overlay de FPS/Benchmarks, Modo Jogo reversível e capas SteamGridDB.</p>
+              <span id="sys-app-kicker" class="tx-rec-tag" style="color:#818cf8; border-color:rgba(129,140,248,0.35); background:rgba(129,140,248,0.12);">🎨 APARÊNCIA, SKINS, IDIOMA &amp; CAPAS</span>
+              <h3 id="sys-app-title">Aparência, Skins &amp; Idioma</h3>
+              <p id="sys-app-sub" class="cos-sub">Escolha entre as 9 skins do console (incluindo Lume, PS5, XMB PS3, Orbit e Xbox), idioma, tema visual, formato das capas e provedores de arte.</p>
             </div>
           </div>
           <div class="sys-settings-grid">
-          <div class="setting-row wide">
+          <div class="setting-row wide" data-sys-row="appearance">
             <div>
               <strong>Skin / Layout do Console (F8)</strong>
               <small>Muda completamente o layout da tela inicial</small>
@@ -1394,7 +1440,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>🧭 Assistente de Boas-Vindas (Guia de Setup)</strong>
               <small>Escolhe skin, detecta jogos/emuladores sem mover nada e testa seu controle ao vivo</small>
@@ -1402,7 +1448,7 @@
             <button id="btn-open-onboarding" class="btn-primary compact">🧭 Abrir Guia</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>🌊 Trilha Ambiente no Modo XMB (PS3)</strong>
               <small>Sintetizador harmônico suave ao navegar na skin XMB (pode silenciar a qualquer momento)</small>
@@ -1410,7 +1456,7 @@
             <button id="toggle-xmb-ambient" class="toggle-btn on">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>Modo Big Picture (TV / Sofá)</strong>
               <small>Amplia fontes, cards e botões para leitura à distância</small>
@@ -1418,7 +1464,7 @@
             <button id="toggle-bigpicture" class="toggle-btn">Desligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>📱 Modo Portátil (Legion Go / ROG Ally / Steam Deck / Claw)</strong>
               <small id="sys-handheld-desc">Auto-detecta portáteis gamer, otimiza toque/tela 7"–8.8", exibe bateria e economiza energia</small>
@@ -1426,7 +1472,7 @@
             <button id="toggle-handheld" class="toggle-btn">Auto</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="performance">
             <div>
               <strong>🔋 Perfil de Energia do Portátil / PC</strong>
               <small>Alterna rapidamente entre máxima bateria, equilibrado ou desempenho máximo</small>
@@ -1438,7 +1484,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>Tema Visual</strong>
               <small>Paleta de destaque do console</small>
@@ -1451,7 +1497,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>Formato das Capas</strong>
               <small>Proporção dos cards nas fileiras</small>
@@ -1463,7 +1509,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>Cor Dinâmica da Capa</strong>
               <small>Extrai a cor dominante da arte para o aro e brilho do fundo</small>
@@ -1471,7 +1517,7 @@
             <button id="toggle-dynamic-glow" class="toggle-btn">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>Perguntar Perfil ao Abrir</strong>
               <small>Mostrar tela "Quem está jogando?" ao iniciar o LUME</small>
@@ -1479,7 +1525,7 @@
             <button id="toggle-ask-profile" class="toggle-btn">Desligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>Sons da Interface</strong>
               <small>Feedback sonoro ao navegar e confirmar</small>
@@ -1487,7 +1533,7 @@
             <button id="toggle-sounds" class="toggle-btn">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>Abertura estilo BIOS</strong>
               <small>Mostrar ficha técnica ao iniciar o LUME</small>
@@ -1495,7 +1541,7 @@
             <button id="toggle-bios" class="toggle-btn">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>Tela Cheia Automática</strong>
               <small>Modo console sem bordas (atalho F11)</small>
@@ -1503,7 +1549,7 @@
             <button id="toggle-fullscreen" class="toggle-btn">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="performance">
             <div>
               <strong>Overlay de FPS &amp; Hardware (F9 · Shift+F9 alterna Benchmarks)</strong>
               <small>HUD transparente click-through por cima dos jogos (suporta layout Benchmarks RTSS)</small>
@@ -1511,7 +1557,7 @@
             <button id="toggle-fps-overlay" class="toggle-btn">Desligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="performance">
             <div>
               <strong>Estilo &amp; Posição do FPS</strong>
               <small id="presentmon-status">Intel PresentMon ETW + NVIDIA NVML / RTSS</small>
@@ -1534,7 +1580,7 @@
             </div>
           </div>
 
-          <div class="setting-row gamemode-setting-box wide" style="flex-direction:column; align-items:stretch; gap:12px;">
+          <div class="setting-row gamemode-setting-box wide" data-sys-row="performance" style="flex-direction:column; align-items:stretch; gap:12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
               <div style="min-width:0; flex:1;">
                 <strong>🚀 Modo Jogo + Transmissão (Equilibrado ou Extremo — 100% Reversível)</strong>
@@ -1566,7 +1612,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="consoleos">
             <div>
               <strong>Notificações Estilo PS5 por Cima de Jogos</strong>
               <small>Popups nativos click-through ao abrir jogos ou conectar controle</small>
@@ -1577,7 +1623,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="performance">
             <div>
               <strong>Modo Desempenho Automático</strong>
               <small>Suspende a WebView em segundo plano enquanto você joga</small>
@@ -1585,7 +1631,7 @@
             <button id="toggle-auto-perf" class="toggle-btn">Ligado</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="cloud">
             <div>
               <strong>🔄 Atualizações Automáticas (GitHub Releases)</strong>
               <small id="sys-update-desc">Verifica se há nova versão disponível (Portable ou Instalador) e atualiza com reinício automático</small>
@@ -1593,7 +1639,7 @@
             <button id="btn-sys-check-update" class="btn-primary compact">🔄 Verificar Atualizações</button>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong data-i18n="lbl_language">🌐 Idioma da Interface</strong>
               <small data-i18n="lbl_language_sub">Alterna instantaneamente entre Português (BR), English e Español</small>
@@ -1605,7 +1651,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="cloud">
             <div>
               <strong data-i18n="lbl_autosave">💾 Backup Automático de Saves ao Fechar Jogo</strong>
               <small id="sys-autosave-sub" data-i18n="lbl_autosave_sub">Salva automaticamente até 10 versões compactadas do save quando você encerra uma partida</small>
@@ -1616,7 +1662,7 @@
             </div>
           </div>
 
-          <div class="setting-row">
+          <div class="setting-row" data-sys-row="appearance">
             <div>
               <strong>Formato do Relógio</strong>
               <small>24 horas ou 12 horas (AM/PM)</small>
@@ -1624,7 +1670,7 @@
             <button id="toggle-clock" class="toggle-btn">24h</button>
           </div>
 
-          <div class="setting-row wide" style="flex-direction: column; align-items: stretch; gap: 10px;">
+          <div class="setting-row wide" data-sys-row="appearance" style="flex-direction: column; align-items: stretch; gap: 10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
               <div>
                 <strong>API Keys de Capas — SteamGridDB &amp; RAWG.io</strong>
@@ -1649,7 +1695,7 @@
         </div>
 
         <!-- Full-Width Panel: Built-in Frame Generation (Official MFG SUPER MOTION Integration) -->
-        <div class="panel framegen-panel" style="grid-column: 1 / -1;">
+        <div class="panel framegen-panel" data-sys-panel="performance" style="grid-column: 1 / -1;">
           <div class="cos-head">
             <div>
               <span class="tx-rec-tag" style="color:#c084fc; border-color:rgba(168,85,247,0.35); background:rgba(168,85,247,0.12);">⚡ GERADOR DE QUADROS EMBUTIDO · MFG SUPER MOTION (x2 / x3 / x4)</span>
@@ -1728,7 +1774,7 @@
         </div>
 
         <!-- Full-Width Panel: Native System Optimizer (RAM Standby List ISLC + Safe Cache Cleaner) -->
-        <div class="panel optimizer-panel" style="grid-column: 1 / -1;">
+        <div class="panel optimizer-panel" data-sys-panel="performance" style="grid-column: 1 / -1;">
           <div class="cos-head">
             <div>
               <span class="tx-rec-tag">🧹 OTIMIZADOR INTERNO NATIVO · STANDBY RAM (ESTILO ISLC) &amp; CACHE SEGURO</span>
@@ -1784,7 +1830,7 @@
         </div>
 
         <!-- Full-Width Panel: Console OS Total Focus + Configurable Global Hotkeys & Top Quick Access Bar -->
-        <div class="panel console-os-panel" style="grid-column: 1 / -1;">
+        <div class="panel console-os-panel" data-sys-panel="consoleos" style="grid-column: 1 / -1;">
           <div class="cos-head">
             <div>
               <span class="tx-rec-tag">🎮 MODO CONSOLE OS · FOCO TOTAL &amp; BARRA SUPERIOR SOBREPOSTA</span>
@@ -1854,7 +1900,7 @@
         </div>
 
         <!-- Full-Width Panel: Optional Cloud Sync (Google Drive & Guest Mode — #16) -->
-        <div class="panel cloud-sync-panel" id="cloud-sync-panel" style="grid-column: 1 / -1;">
+        <div class="panel cloud-sync-panel" id="cloud-sync-panel" data-sys-panel="cloud" style="grid-column: 1 / -1;">
           <div class="cos-head">
             <div>
               <span class="tx-rec-tag">☁ SINCRONIZAÇÃO NA NUVEM OPCIONAL · GOOGLE DRIVE &amp; MODO CONVIDADO</span>
@@ -1905,7 +1951,7 @@
         </div>
 
         <!-- Full-Width Panel: Crash Doctor & SHA-256 / Rollback Protection (#18) -->
-        <div class="panel doctor-panel" id="crash-doctor-panel" style="grid-column: 1 / -1;">
+        <div class="panel doctor-panel" id="crash-doctor-panel" data-sys-panel="cloud" style="grid-column: 1 / -1;">
           <div class="cos-head">
             <div>
               <span class="tx-rec-tag">🩺 CRASH DOCTOR &amp; PROTEÇÃO SHA-256 / ROLLBACK</span>
@@ -1924,7 +1970,7 @@
         </div>
 
         <!-- Agradecimentos & Beta Testers -->
-        <div class="system-panel testers-panel">
+        <div class="system-panel testers-panel" data-sys-panel="hardware" style="grid-column: 1 / -1;">
           <div class="testers-head">
             <div>
               <span class="testers-kicker">🏆 COMUNIDADE &amp; HALL DA FAMA</span>
@@ -2125,11 +2171,13 @@
       <div class="filter-pills" id="covers-provider-picker" style="margin-bottom:10px;">
         <button class="pill active" data-cprov="all">✨ Todas as Fontes</button>
         <button class="pill" data-cprov="sgdb">🎨 SteamGridDB</button>
+        <button class="pill" data-cprov="epic">⬛ Epic Store</button>
         <button class="pill" data-cprov="libretro">🕹 Libretro (Retro/Consoles)</button>
         <button class="pill" data-cprov="gog">🟣 GOG Catalog</button>
         <button class="pill" data-cprov="xbox">🟢 XBOX Store</button>
         <button class="pill" data-cprov="steam-public">🎮 Steam</button>
         <button class="pill" data-cprov="rawg">🖼 RAWG.io</button>
+        <button class="pill" data-cprov="web">🌐 Google / Web</button>
       </div>
 
       <div class="modal-toolbar">
@@ -2146,6 +2194,33 @@
       <div id="covers-assets-grid" class="covers-assets-grid">
         <div class="empty-state" style="grid-column: 1 / -1;">Busque o nome do jogo acima para ver capas e fundos disponíveis.</div>
       </div>
+    </div>
+  </div>
+
+  <!-- Compact Modal: Escolher Capa no Google / Web (Fallback Automático de Capas Ausentes) -->
+  <div id="google-cover-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card gcp-card" role="dialog" aria-label="Escolher Capa Encontrada na Web">
+      <div class="modal-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3>🌐 Escolher Capa — Busca Web / Google</h3>
+            <span id="gcp-counter" class="badge">1 / 1</span>
+            <span id="gcp-platform" class="meta-chip">PC</span>
+          </div>
+          <p id="gcp-game-title" style="margin-top:4px; font-weight:700; color:#f8fafc;">Carregando jogo...</p>
+        </div>
+        <button id="btn-gcp-close" class="icon-btn" title="Fechar">✕</button>
+      </div>
+
+      <div class="modal-toolbar" style="margin-bottom:10px;">
+        <input id="gcp-query" class="search-input compact" type="search" placeholder="Refinar nome da busca..." style="flex:1; max-width:none;" />
+        <button id="btn-gcp-search" class="btn-primary compact">🔍 Buscar</button>
+        <button id="btn-gcp-local" class="btn-ghost compact">📂 Do PC</button>
+        <button id="btn-gcp-skip" class="btn-ghost compact">⏭ Pular</button>
+      </div>
+
+      <div id="gcp-status" style="font-size:0.78rem; color:var(--muted); margin-bottom:8px;">Clique na miniatura desejada para aplicar a capa automaticamente:</div>
+      <div id="gcp-grid" class="gcp-grid"></div>
     </div>
   </div>
 
@@ -2789,7 +2864,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.0.2</span>
+    <span id="app-credit-ver" class="acb-ver">v4.0.3</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

@@ -32,7 +32,7 @@ public sealed class AppUpdateInfoDto
 /// </summary>
 public sealed class AutoUpdateService
 {
-    public const string CurrentVersion = "4.0.2";
+    public const string CurrentVersion = "4.0.3";
     private const string LatestReleaseApi = "https://api.github.com/repos/Pegazuswarri0R/LumeStation/releases/latest";
 
     private static readonly HttpClient Http = CreateHttpClient();

@@ -75,6 +75,8 @@ internal sealed class MainForm : Form
     private PipPlayerForm? _pipPlayer;
     private AudioServiceForm? _audioServiceForm;
     private StoreBrowserForm? _storeBrowser;
+    private readonly Dictionary<string, BroadcastAccountForm> _studioForms = new(StringComparer.OrdinalIgnoreCase);
+    private string? _lastLiveGameSynced;
     private readonly XInputBridge _xinput = new();
     private readonly WebView2 _web = new();
     private readonly System.Windows.Forms.Timer _runningTimer = new() { Interval = 3000 };
@@ -355,6 +357,7 @@ internal sealed class MainForm : Form
             if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
                 _ = _virtualDisplay.RestorePcMonitorAsync();
             _media.Dispose();
+            _playtime.RecordSessionEnd();
             _pipPlayer?.ForceDispose();
             _audioServiceForm?.ForceDispose();
             _storeBrowser?.ForceDispose();
@@ -462,6 +465,7 @@ internal sealed class MainForm : Form
 
         // Pre-scan library once so Steam cache directory is discovered before virtual host mapping (reused by bootstrap)
         _startupGamesCache = _scanner.ScanAll(_accounts, _emulators);
+        _playtime.ApplyPlaytimeToCatalog(_startupGamesCache, _saveBackups, _emulators);
 
         var wwwroot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         if (!Directory.Exists(wwwroot))
@@ -646,7 +650,20 @@ internal sealed class MainForm : Form
             _wasGameRunning = running.Running;
 
             if (justStartedGame)
+            {
                 _playtime.RecordSessionStart(running.GameId, running.Name, running.Platform, running.Platform);
+                if (_broadcast.IsLive && _broadcast.Config.AutoUpdateLiveMetadata &&
+                    !string.IsNullOrWhiteSpace(running.Name) &&
+                    !string.Equals(running.Name, _lastLiveGameSynced, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastLiveGameSynced = running.Name;
+                    _ = SyncLiveMetadataToPlatformsAsync(running.Name, openIfClosed: false);
+                }
+            }
+            else if (running.Running)
+            {
+                _playtime.TickActiveSession();
+            }
             else if (justClosedGame)
             {
                 var finished = _playtime.RecordSessionEnd();
@@ -767,6 +784,7 @@ internal sealed class MainForm : Form
                     var cachedGames = _startupGamesCache;
                     _startupGamesCache = null;
                     var games = cachedGames ?? await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                    _playtime.ApplyPlaytimeToCatalog(games, _saveBackups, _emulators);
                     var sysCached = _sysInfo.LoadCachedOrQuick();
                     _prefs = _store.LoadPrefs();
                     result = new
@@ -1161,6 +1179,16 @@ internal sealed class MainForm : Form
                     break;
                 }
 
+                case "covers:web-search":
+                {
+                    var query = payload.TryGetProperty("query", out var q) ? q.GetString() ?? "" : "";
+                    var plat = payload.TryGetProperty("platformLabel", out var pl) ? pl.GetString() : null;
+                    var kind = payload.TryGetProperty("kind", out var k) ? k.GetString() ?? "grid" : "grid";
+                    var (ok, assets, error) = await _covers.SearchWebImagesAsync(query, plat, kind);
+                    result = new { ok, assets, error };
+                    break;
+                }
+
                 case "covers:apply":
                 {
                     var gameId = payload.TryGetProperty("gameId", out var gid) ? gid.GetString() ?? "" : "";
@@ -1239,6 +1267,7 @@ internal sealed class MainForm : Form
                             _prefs.RawgApiKey);
 
                         var refreshed = await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
+                        _playtime.ApplyPlaytimeToCatalog(refreshed, _saveBackups, _emulators);
                         result = new
                         {
                             ok = true,
@@ -1246,6 +1275,7 @@ internal sealed class MainForm : Form
                             total = summary.TotalCandidates,
                             skipped = summary.SkippedCount,
                             cancelled = summary.Cancelled,
+                            unresolvedGames = summary.UnresolvedGames,
                             games = refreshed,
                             artColors = _artColors.GetCachedSnapshot()
                         };
@@ -1825,7 +1855,7 @@ internal sealed class MainForm : Form
                     var catalog = _scanner.LastCatalog.Count > 0
                         ? _scanner.LastCatalog
                         : await Task.Run(() => _scanner.ScanAll(_accounts, _emulators));
-                    var ov = _playtime.BuildOverview(catalog, _prefs);
+                    var ov = _playtime.BuildOverview(catalog, _prefs, _saveBackups, _emulators);
                     result = new { ok = true, stats = ov };
                     break;
                 }
@@ -2326,26 +2356,38 @@ internal sealed class MainForm : Form
                         ? (pEl.GetString() ?? "youtube")
                         : "youtube";
                     bool studioOnly = cmd == "broadcast:open-studio";
-                    var env = await GetOrCreateMediaWebViewEnvAsync();
-                    var accForm = new BroadcastAccountForm(
-                        plat,
-                        env,
-                        (capturedPlat, capturedKey, capturedUrl) =>
-                        {
-                            if (IsDisposed || !IsHandleCreated) return;
-                            BeginInvoke(async () =>
-                            {
-                                _broadcast.ApplyCapturedPlatformCredentials(capturedPlat, capturedKey, capturedUrl, autoConfigure: true);
-                                var devs = await _broadcast.ListAudioDevicesAsync();
-                                var ov = _broadcast.GetOverview(devs);
-                                SendEvent("broadcast:overview-updated", ov);
-                                if (_prefs.NativeToastsEnabled)
-                                    _toastOverlay.Enqueue("🔑 CONTA CONECTADA", $"{capturedPlat.ToUpperInvariant()} auto-configurado para seu PC!", "✅", Color.FromArgb(74, 222, 128));
-                            });
-                        },
-                        studioMonitorMode: studioOnly);
-                    accForm.Show(this);
+                    bool autoApply = studioOnly && _broadcast.Config.AutoUpdateLiveMetadata;
+                    await OpenOrFocusStudioFormAsync(plat, studioOnly, autoApply);
                     result = new { ok = true, message = $"Painel oficial aberto para {plat}." };
+                    break;
+                }
+
+                case "broadcast:preview-metadata":
+                {
+                    if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
+                    {
+                        var incoming = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
+                        if (incoming != null) _broadcast.SaveConfig(incoming);
+                    }
+                    var running = _scanner.GetRunningGame();
+                    string? previewGame = running.Running ? running.Name : null;
+                    if (string.IsNullOrWhiteSpace(previewGame) && payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("gameName", out var gnEl))
+                        previewGame = gnEl.GetString();
+                    var meta = _broadcast.BuildLiveMetadata(previewGame, _sysInfo.LoadCachedOrQuick());
+                    result = new { ok = true, metadata = meta };
+                    break;
+                }
+
+                case "broadcast:apply-metadata":
+                {
+                    if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
+                    {
+                        var incoming = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
+                        if (incoming != null) _broadcast.SaveConfig(incoming);
+                    }
+                    var running = _scanner.GetRunningGame();
+                    var meta = await SyncLiveMetadataToPlatformsAsync(running.Running ? running.Name : null, openIfClosed: true);
+                    result = new { ok = true, message = $"Automação enviada para o painel com \"{meta.Title}\"!", metadata = meta };
                     break;
                 }
 
@@ -2380,6 +2422,12 @@ internal sealed class MainForm : Form
                     if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("config", out var cEl))
                         cfg = JsonSerializer.Deserialize<BroadcastConfigDto>(cEl.GetRawText(), JsonOpts);
                     var (ok, msg) = await _broadcast.StartConsoleStreamAsync(cfg);
+                    if (ok && _broadcast.Config.AutoUpdateLiveMetadata)
+                    {
+                        var running = _scanner.GetRunningGame();
+                        _lastLiveGameSynced = running.Running ? running.Name : null;
+                        _ = SyncLiveMetadataToPlatformsAsync(_lastLiveGameSynced, openIfClosed: true);
+                    }
                     result = new { ok, message = msg, overview = _broadcast.GetOverview() };
                     break;
                 }
@@ -4063,6 +4111,71 @@ internal sealed class MainForm : Form
         }
 
         SendEvent("window:fullscreen", new { fullscreen = _isFullscreen });
+    }
+
+    private async Task OpenOrFocusStudioFormAsync(string platform, bool studioMonitorMode, bool autoApplyMeta)
+    {
+        var plat = (platform ?? "youtube").Trim().ToLowerInvariant();
+        var running = _scanner.GetRunningGame();
+        var meta = _broadcast.BuildLiveMetadata(running.Running ? running.Name : null, _sysInfo.LoadCachedOrQuick());
+
+        if (_studioForms.TryGetValue(plat, out var existing) && !existing.IsDisposed)
+        {
+            existing.Show();
+            existing.BringToFront();
+            if (autoApplyMeta)
+                _ = existing.ApplyLiveMetadataAsync(meta.Title, meta.Description, meta.GameName, autoSave: true);
+            return;
+        }
+
+        var env = await GetOrCreateMediaWebViewEnvAsync();
+        var accForm = new BroadcastAccountForm(
+            plat,
+            env,
+            (capturedPlat, capturedKey, capturedUrl) =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(async () =>
+                {
+                    _broadcast.ApplyCapturedPlatformCredentials(capturedPlat, capturedKey, capturedUrl, autoConfigure: true);
+                    var devs = await _broadcast.ListAudioDevicesAsync();
+                    var ov = _broadcast.GetOverview(devs);
+                    SendEvent("broadcast:overview-updated", ov);
+                    if (_prefs.NativeToastsEnabled)
+                        _toastOverlay.Enqueue("🔑 CONTA CONECTADA", $"{capturedPlat.ToUpperInvariant()} auto-configurado para seu PC!", "✅", Color.FromArgb(74, 222, 128));
+                });
+            },
+            studioMonitorMode: studioMonitorMode,
+            initialLiveTitle: meta.Title,
+            initialLiveDesc: meta.Description,
+            initialGameName: meta.GameName,
+            autoApplyMetadataOnLoad: autoApplyMeta);
+
+        accForm.FormClosed += (_, _) => _studioForms.Remove(plat);
+        _studioForms[plat] = accForm;
+        accForm.Show(this);
+    }
+
+    private async Task<LiveMetadataDto> SyncLiveMetadataToPlatformsAsync(string? gameName, bool openIfClosed)
+    {
+        var meta = _broadcast.BuildLiveMetadata(gameName, _sysInfo.LoadCachedOrQuick());
+        var targetPlats = _broadcast.ActivePlatformIds.Count > 0
+            ? _broadcast.ActivePlatformIds
+            : new List<string> { _broadcast.Config.Platform ?? "youtube" };
+
+        foreach (var p in targetPlats.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (p.Equals("custom", StringComparison.OrdinalIgnoreCase)) continue;
+            if (_studioForms.TryGetValue(p, out var form) && !form.IsDisposed)
+            {
+                _ = form.ApplyLiveMetadataAsync(meta.Title, meta.Description, meta.GameName, autoSave: true);
+            }
+            else if (openIfClosed)
+            {
+                await OpenOrFocusStudioFormAsync(p, studioMonitorMode: true, autoApplyMeta: true);
+            }
+        }
+        return meta;
     }
 
     private List<object> BuildEmulatorsWithBios()

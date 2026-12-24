@@ -5,8 +5,8 @@
     'pt-BR': {
       // Primary Nav
       nav_inicio: 'Jogos',
-      nav_trofeus: 'Troféus',
-      nav_consoles: 'Consoles',
+      nav_trofeus: 'Perfil',
+      nav_consoles: 'Console / Recomp',
       nav_recomps: 'Recomps',
       nav_lojas: 'Lojas',
       nav_biblioteca: 'Biblioteca',
@@ -83,8 +83,8 @@
     },
     'en-US': {
       nav_inicio: 'Games',
-      nav_trofeus: 'Trophies',
-      nav_consoles: 'Consoles',
+      nav_trofeus: 'Profile',
+      nav_consoles: 'Console / Recomp',
       nav_recomps: 'Recomps',
       nav_lojas: 'Stores',
       nav_biblioteca: 'Library',
@@ -152,8 +152,8 @@
     },
     'es-ES': {
       nav_inicio: 'Juegos',
-      nav_trofeus: 'Trofeos',
-      nav_consoles: 'Consolas',
+      nav_trofeus: 'Perfil',
+      nav_consoles: 'Console / Recomp',
       nav_recomps: 'Recomps',
       nav_lojas: 'Tiendas',
       nav_biblioteca: 'Biblioteca',
@@ -238,8 +238,8 @@
     document.documentElement.lang = currentLang;
 
     // Primary nav tabs
-    const navKeys = ['inicio', 'trofeus', 'consoles', 'recomps', 'lojas', 'biblioteca', 'multimidia', 'transmitir'];
-    navKeys.forEach((k) => setText(`#primary-nav .pnav-item[data-tab="${k}"]`, `nav_${k}`));
+    const navKeys = ['inicio', 'trofeus', 'consoles', 'lojas', 'biblioteca', 'multimidia', 'transmitir'];
+    navKeys.forEach((k) => setText(`#nav-tabs .pnav-item[data-tab="${k}"]`, `nav_${k}`));
 
     // Subnav bar under Jogos
     const subKeys = ['welcome', 'add', 'scan', 'installed', 'cloud', 'favs', 'refresh'];
@@ -251,9 +251,9 @@
     setText('#trofeus-subtabs button[data-tr-tab="gallery"]', 'tr_tab_gallery');
 
     // Main section headings & key buttons
-    setText('#view-consoles .recomp-banner h2', 'sec_consoles');
+    setText('#cr-panel-consoles .recomp-banner h2', 'sec_consoles');
     setText('#btn-emu-refresh', 'btn_emu_refresh');
-    setText('#view-recomps .recomp-banner h2', 'sec_recomps');
+    setText('#cr-panel-recomps .recomp-banner h2', 'sec_recomps');
     setText('#crash-doctor-panel h3', 'sec_doctor');
     setText('#btn-doctor-run', 'btn_doctor_run');
     setText('#cloud-sync-panel h3', 'sec_cloud');

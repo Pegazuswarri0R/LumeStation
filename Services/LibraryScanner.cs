@@ -1207,6 +1207,10 @@ public sealed class LibraryScanner
             ? Path.GetFileNameWithoutExtension(game.ExePath)
             : null;
         bool isEmu = string.Equals(game?.Platform, "emulator", StringComparison.OrdinalIgnoreCase);
+        var normGameTitle = !string.IsNullOrWhiteSpace(game?.Name)
+            ? Regex.Replace(game.Name.ToLowerInvariant(), @"[^a-z0-9]+", "")
+            : "";
+        if (normGameTitle.Length > 24) normGameTitle = normGameTitle[..24];
 
         foreach (var proc in Process.GetProcesses())
         {
@@ -1240,6 +1244,27 @@ public sealed class LibraryScanner
                         imgPath.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
                     {
                         hit = true;
+                    }
+                }
+
+                // Fallback for UWP/Xbox/Launcher-spawned games whose real executable spawns under a different path/name
+                if (!hit && normGameTitle.Length >= 4 && proc.MainWindowHandle != IntPtr.Zero)
+                {
+                    var winTitle = proc.MainWindowTitle ?? "";
+                    if (!string.IsNullOrWhiteSpace(winTitle))
+                    {
+                        var pn = proc.ProcessName.ToLowerInvariant();
+                        bool isNonGameApp = pn is "chrome" or "msedge" or "firefox" or "brave" or "opera" or "explorer" or "code" or "powershell" or "cmd" or "windowsterminal" or "lumestation" or "obs64" or "discord";
+                        if (!isNonGameApp)
+                        {
+                            var normWin = Regex.Replace(winTitle.ToLowerInvariant(), @"[^a-z0-9]+", "");
+                            if (normWin.Length >= 4 &&
+                                (normWin.Contains(normGameTitle, StringComparison.Ordinal) ||
+                                 (normGameTitle.Length >= 6 && normWin.Contains(normGameTitle[..Math.Min(10, normGameTitle.Length)], StringComparison.Ordinal))))
+                            {
+                                hit = true;
+                            }
+                        }
                     }
                 }
 

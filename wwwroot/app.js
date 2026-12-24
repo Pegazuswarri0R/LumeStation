@@ -197,7 +197,7 @@
   })();
 
   // State
-  const TABS = ['inicio', 'trofeus', 'consoles', 'recomps', 'lojas', 'biblioteca', 'multimidia', 'transmitir', 'sistema'];
+  const TABS = ['inicio', 'trofeus', 'consoles', 'lojas', 'biblioteca', 'multimidia', 'transmitir', 'sistema'];
   const THEMES = ['aurora', 'obsidian', 'solar', 'mint'];
   const SKINS = ['ps5', 'xmb', 'orbit', 'lume', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar'];
   const CUSTOM_HOME_SKINS = new Set(['lume', 'xmb', 'orbit', 'bigpicture', 'shelf3d', 'xbox', 'switch', 'sidebar']);
@@ -229,6 +229,8 @@
     colIndex: 0,
     selectedGame: null,
     activeTab: 'inicio',
+    crSubTab: 'consoles',
+    sysSubTab: 'appearance',
     libFilter: 'all',
     libStatus: 'all',
     libPlatform: 'all',
@@ -1924,12 +1926,98 @@
     }
 
     SFX.confirm();
+    const unresolved = Array.isArray(res.unresolvedGames) ? res.unresolvedGames : [];
     if (res.total === 0) {
       showToast('Tudo já organizado! ✨', 'Todos os seus jogos já possuem capa e fundo.');
     } else if (res.cancelled) {
       showToast('Download cancelado', `${res.updated || 0} capa(s) salva(s) até o momento.`);
+    } else if (unresolved.length > 0) {
+      showToast(
+        'Capas atualizadas + Busca Web 🌐',
+        `${res.updated || 0} baixada(s) automaticamente · ${unresolved.length} sem capa — abrindo miniaturas da Web para você escolher!`
+      );
+      openGoogleCoverPickerQueue(unresolved);
     } else {
       showToast('Biblioteca organizada! ✨', `${res.updated || 0} capa(s)/fundo(s) HD baixados e cores atualizadas!`);
+    }
+  }
+
+  // ─── COMPACT GOOGLE / WEB COVER THUMBNAIL PICKER (FALLBACK QUEUE) ───
+  const gcpState = { queue: [], index: 0 };
+
+  function closeGoogleCoverPicker() {
+    $('#google-cover-picker-modal')?.classList.add('hidden');
+    gcpState.queue = [];
+    gcpState.index = 0;
+  }
+
+  function openGoogleCoverPickerQueue(gamesList) {
+    if (!Array.isArray(gamesList) || !gamesList.length) return;
+    gcpState.queue = gamesList.slice();
+    gcpState.index = 0;
+    $('#google-cover-picker-modal')?.classList.remove('hidden');
+    loadCurrentGoogleCoverTarget();
+  }
+
+  async function loadCurrentGoogleCoverTarget(customQuery) {
+    const cur = gcpState.queue[gcpState.index];
+    if (!cur) {
+      closeGoogleCoverPicker();
+      showToast('Capas concluídas! ✨', 'Todas as capas pendentes foram revisadas.');
+      return;
+    }
+    const q = (customQuery ?? cur.name ?? '').trim();
+    if ($('#gcp-counter')) $('#gcp-counter').textContent = `${gcpState.index + 1} / ${gcpState.queue.length}`;
+    if ($('#gcp-platform')) $('#gcp-platform').textContent = cur.platformLabel || cur.platform || 'PC';
+    if ($('#gcp-game-title')) $('#gcp-game-title').textContent = cur.name || 'Jogo';
+    if ($('#gcp-query') && customQuery == null) $('#gcp-query').value = cur.name || '';
+    if ($('#gcp-status')) $('#gcp-status').textContent = `Buscando miniaturas de capa na Web/Google para "${q}"...`;
+    const grid = $('#gcp-grid');
+    if (grid) grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1; padding:20px;">🔍 Buscando capas na Web...</div>`;
+
+    const res = await invoke('covers:web-search', {
+      query: q,
+      platformLabel: cur.platformLabel || cur.platform || '',
+      kind: 'grid'
+    });
+    const assets = (res && res.ok && Array.isArray(res.assets)) ? res.assets : [];
+    if (!assets.length) {
+      if ($('#gcp-status')) $('#gcp-status').textContent = 'Nenhuma miniatura encontrada. Refine o termo acima, escolha do PC ou pule.';
+      if (grid) grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1; padding:20px;">Sem resultados para "${escapeHtml(q)}". Tente simplificar o nome do jogo acima.</div>`;
+      return;
+    }
+
+    if ($('#gcp-status')) $('#gcp-status').textContent = `${assets.length} miniatura(s) encontrada(s) — clique na capa desejada para aplicar:`;
+    if (grid) {
+      grid.innerHTML = assets.map((a, idx) => `
+        <button class="gcp-thumb-btn" data-gcp-idx="${idx}" title="Clique para aplicar esta capa (${escapeHtml(a.author || 'Web')})">
+          <img src="${escapeHtml(a.thumb || a.url)}" alt="" loading="lazy" onerror="this.closest('.gcp-thumb-btn')?.remove()" />
+          <span class="gcp-thumb-src">${escapeHtml(a.author || 'Web')}</span>
+        </button>`).join('');
+
+      grid.querySelectorAll('[data-gcp-idx]').forEach((btn) => btn.addEventListener('click', async () => {
+        const chosen = assets[Number(btn.dataset.gcpIdx)];
+        if (!chosen) return;
+        if ($('#gcp-status')) $('#gcp-status').textContent = `Aplicando capa selecionada para "${cur.name}"...`;
+        const applyRes = await invoke('covers:apply', { gameId: cur.id, kind: 'grid', url: chosen.url });
+        if (applyRes && applyRes.ok) {
+          if (applyRes.color) state.artColors[cur.id] = applyRes.color;
+          if (applyRes.games) {
+            state.games = applyRes.games;
+            renderHome();
+            renderLibrary();
+            renderStores();
+            if (state.activeTab === 'consoles') renderConsolesView();
+          }
+          SFX.confirm();
+          showToast('Capa aplicada! 🎨', cur.name);
+          gcpState.index++;
+          loadCurrentGoogleCoverTarget();
+        } else {
+          showToast('Falha ao baixar imagem', 'Tente outra miniatura da lista (alguns sites bloqueiam download direto).');
+          if ($('#gcp-status')) $('#gcp-status').textContent = 'Esta imagem bloqueou o download — clique em outra miniatura:';
+        }
+      }));
     }
   }
 
@@ -2281,18 +2369,23 @@
             </div>
           </div>
           <div class="ef-grid">
-            ${epicFree.slice(0, 4).map((g, idx) => `
+            ${epicFree.slice(0, 4).map((g, idx) => {
+              const claimed = g.isCurrent && isEpicFreeClaimed(g);
+              const btnCls = claimed ? 'claimed' : (g.isCurrent ? '' : 'soon');
+              const btnTxt = claimed ? '✓ Resgatado' : (g.isCurrent ? '🎁 Resgatar' : '👀 Ver');
+              return `
               <div class="ef-card" data-lm-ef="${idx}">
                 <img class="ef-thumb" src="${escapeHtml(g.thumbUrl || './lume-icon.svg')}" alt="" onerror="this.src='./lume-icon.svg'" />
                 <div class="ef-info">
                   <div class="ef-badges">
-                    <span class="ef-badge ${g.isCurrent ? 'now' : 'soon'}">${g.isCurrent ? '🟢 GRÁTIS AGORA' : '⏳ EM BREVE'}</span>
+                    <span class="ef-badge ${g.isCurrent ? 'now' : 'soon'}">${claimed ? '✓ RESGATADO' : (g.isCurrent ? '🟢 GRÁTIS AGORA' : '⏳ EM BREVE')}</span>
                   </div>
                   <div class="ef-title">${escapeHtml(g.title)}</div>
                   <div class="ef-period">${escapeHtml(g.periodLabel || 'Epic Games')}</div>
                 </div>
-                <button class="ef-claim-btn ${g.isCurrent ? '' : 'soon'}">${g.isCurrent ? '🎁 Resgatar' : '👀 Ver'}</button>
-              </div>`).join('')}
+                <button class="ef-claim-btn ${btnCls}">${btnTxt}</button>
+              </div>`;
+            }).join('')}
           </div>
         </section>` : ''}
 
@@ -2351,13 +2444,23 @@
     $('#lm-top-stats')?.addEventListener('click', () => { switchTab('trofeus'); setTrofeusSubTab('stats'); });
     $('#lm-ef-refresh')?.addEventListener('click', () => { SFX.move(); loadEpicFreeGames(true); });
 
-    stage.querySelectorAll('[data-lm-ef]').forEach((card) => card.addEventListener('click', () => {
+    stage.querySelectorAll('[data-lm-ef]').forEach((card) => {
       const item = epicFree[Number(card.dataset.lmEf)];
       if (!item) return;
-      SFX.confirm();
-      invoke('store:open-browser', { store: 'epic', url: item.claimUrl });
-      showToast('🎁 Grátis da Semana (Epic)', `Abrindo ${item.title}...`);
-    }));
+      card.addEventListener('click', () => {
+        SFX.confirm();
+        if (item.isCurrent) markEpicFreeClaimed(item, true);
+        invoke('store:open-browser', { store: 'epic', url: item.claimUrl });
+        showToast('🎁 Grátis da Semana (Epic)', `Abrindo ${item.title} — marcado como Resgatado!`);
+      });
+      card.addEventListener('contextmenu', (e) => {
+        if (!item.isCurrent) return;
+        e.preventDefault();
+        const next = !isEpicFreeClaimed(item);
+        markEpicFreeClaimed(item, next);
+        SFX.move();
+      });
+    });
 
     // Wire All Game Cards (Click = Play, Hover/Focus = Select, Right-Click = Context Menu)
     stage.querySelectorAll('[data-lm-game]').forEach((card) => {
@@ -3844,45 +3947,66 @@
     showToast('Skin do Console (F8)', `Layout ativo: ${next.toUpperCase()}`);
   }
 
-  // ── Classic Consoles & Emulators View (#7 Official Auto-Installer + BIOS Checker) ──
+  // ── Authentic Official Console Brand SVGs & Compact Consoles View ──
+  function getConsoleBrandSvg(id) {
+    const logos = {
+      pcsx2: `<svg viewBox="0 0 110 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 6h20c4 0 7 2 7 5.5S32 17 28 17H14v6H8V6zm6 6h12c1.5 0 2.5-.6 2.5-1.6S27.5 9 26 9H14v3z" fill="#3b82f6"/><path d="M40 18h18c1.6 0 2.5-.6 2.5-1.5s-.9-1.5-2.5-1.5H45c-4 0-6.8-2-6.8-5S41 6 45.5 6H64v4H46c-1.4 0-2.2.5-2.2 1.3s.8 1.3 2.2 1.3h12.5c4.3 0 7 2 7 5.2S62.8 23 58 23H40v-5z" fill="#60a5fa"/><path d="M70 6h26c4 0 6.8 2 6.8 5.2 0 2.5-1.5 4.2-4.8 5.2L79 20h24v3H70v-4.5l22.5-4.8c2-.4 3-1 3-2s-1-1.7-3-1.7H70V6z" fill="#93c5fd"/></svg>`,
+      duckstation: `<svg viewBox="0 0 112 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 23V5l9 3v12.5l-9 2.5z" fill="#e11d48"/><path d="M21 15l10-3.2c3-1 4.5.3 4.5 2.4 0 2-1.6 3.5-4.8 4.4L21 21.5V15z" fill="#facc15"/><path d="M8 18.2l11-3.3v3.8l-7.5 2.2c-2.5.7-4.5-.1-4.5-1.4 0-.6.3-1 1-1.3z" fill="#38bdf8"/><path d="M22 10.2l6.2 1.9c1.8.6 2.6 1.5 2.6 2.4 0 .6-.2 1-.6 1.3l-8.2-2.6v-3z" fill="#22c55e"/><text x="41" y="20" fill="#e2e8f0" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="14" letter-spacing="0.5">PS1</text></svg>`,
+      rpcs3: `<svg viewBox="0 0 104 28" fill="none" xmlns="http://www.w3.org/2000/svg"><text x="6" y="21" fill="#e2e8f0" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="3">PS</text><text x="48" y="21" fill="#818cf8" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="20">3</text><rect x="6" y="24" width="60" height="2" rx="1" fill="#6366f1"/></svg>`,
+      ppsspp: `<svg viewBox="0 0 104 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 21V7h18c3.6 0 5.6 1.5 5.6 4.2S27.6 15.5 24 15.5H12V21H6zm6-8.5h10.5c1.3 0 2.1-.5 2.1-1.3S23.8 10 22.5 10H12v2.5z" fill="#38bdf8"/><path d="M35 17.5h15.5c1.3 0 2-.4 2-1.1s-.7-1.1-2-1.1H40c-3.5 0-5.6-1.5-5.6-4.1S36.6 7 40.5 7H56v3H41.5c-1.2 0-1.9.4-1.9 1s.7 1 1.9 1h10c3.8 0 6 1.5 6 4.3S55.3 21 51 21H35v-3.5z" fill="#e0f2fe"/><path d="M63 21V7h18c3.6 0 5.6 1.5 5.6 4.2S84.6 15.5 81 15.5H69V21h-6zm6-8.5h10.5c1.3 0 2.1-.5 2.1-1.3S80.8 10 79.5 10H69v2.5z" fill="#38bdf8"/></svg>`,
+      vita3k: `<svg viewBox="0 0 116 28" fill="none" xmlns="http://www.w3.org/2000/svg"><text x="4" y="20" fill="#60a5fa" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="14" letter-spacing="1">PS</text><text x="29" y="20" fill="#f8fafc" font-family="Segoe UI,Arial,sans-serif" font-weight="300" font-size="16" letter-spacing="2.5">VITA</text></svg>`,
+      dolphin: `<svg viewBox="0 0 116 28" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="16,3 27,9 27,20 16,26 5,20 5,9" fill="#6366f1" stroke="#a5b4fc" stroke-width="1.5"/><polygon points="16,3 27,9 16,15 5,9" fill="#818cf8"/><polygon points="16,15 27,9 27,20 16,26" fill="#4f46e5"/><text x="34" y="20" fill="#e0f2fe" font-family="Segoe UI,Arial,sans-serif" font-weight="800" font-size="14">GC</text><text x="58" y="20" fill="#38bdf8" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="15">Wii</text></svg>`,
+      cemu: `<svg viewBox="0 0 108 28" fill="none" xmlns="http://www.w3.org/2000/svg"><text x="6" y="21" fill="#e2e8f0" font-family="Segoe UI,Arial,sans-serif" font-weight="800" font-size="18" letter-spacing="0.5">Wii</text><rect x="46" y="4" width="24" height="20" rx="6" fill="#009ac7"/><text x="52" y="20" fill="#ffffff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="15">U</text></svg>`,
+      azahar: `<svg viewBox="0 0 116 28" fill="none" xmlns="http://www.w3.org/2000/svg"><text x="4" y="20" fill="#f8fafc" font-family="Segoe UI,Arial,sans-serif" font-weight="800" font-size="14" letter-spacing="0.5">3</text><text x="15" y="20" fill="#ef4444" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="16">DS</text><rect x="44" y="7" width="12" height="14" rx="2.5" stroke="#94a3b8" stroke-width="1.6"/><rect x="47" y="10" width="6" height="4" rx="0.8" fill="#fb923c"/><rect x="47" y="16" width="6" height="3" rx="0.8" fill="#cbd5e1"/></svg>`,
+      melonds: `<svg viewBox="0 0 112 28" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="6" width="13" height="10" rx="2" stroke="#2dd4bf" stroke-width="2"/><rect x="13" y="12" width="13" height="10" rx="2" stroke="#99f6e4" stroke-width="2" fill="rgba(15,23,42,0.8)"/><text x="34" y="20" fill="#e2e8f0" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="15" letter-spacing="1">NDS</text></svg>`,
+      xenia: `<svg viewBox="0 0 120 28" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="15" cy="14" r="11" fill="#e2e8f0"/><path d="M8.5 7.5c4.5 2.5 8.5 6.5 13 13M21.5 7.5c-4.5 2.5-8.5 6.5-13 13" stroke="#16a34a" stroke-width="3" stroke-linecap="round"/><text x="31" y="19" fill="#e2e8f0" font-family="Segoe UI,Arial,sans-serif" font-weight="800" font-size="11.5">XBOX</text><text x="69" y="19" fill="#4ade80" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="12.5">360</text></svg>`,
+      xemu: `<svg viewBox="0 0 112 28" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="15" cy="14" r="11" fill="#14532d" stroke="#22c55e" stroke-width="1.5"/><path d="M9 8l12 12M21 8L9 20" stroke="#4ade80" stroke-width="3.2" stroke-linecap="round"/><text x="33" y="19.5" fill="#4ade80" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="14" letter-spacing="1.2">XBOX</text></svg>`,
+      switch: `<svg viewBox="0 0 116 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13 4h-3C6.7 4 4 6.7 4 10v8c0 3.3 2.7 6 6 6h3V4z" stroke="#ef4444" stroke-width="2.2"/><circle cx="9" cy="10.5" r="2" fill="#ef4444"/><path d="M16 4h3c3.3 0 6 2.7 6 6v8c0 3.3-2.7 6-6 6h-3V4z" fill="#ef4444"/><circle cx="20.5" cy="16.5" r="2.2" fill="#0f172a"/><text x="32" y="19" fill="#f8fafc" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="12.5" letter-spacing="0.8">SWITCH</text></svg>`,
+      retroarch: `<svg viewBox="0 0 118 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 9h3v3H9V9zm12 0h3v3h-3V9zM6 12h21v6h-3v3h-3v-3h-9v3H9v-3H6v-6zm5 2v2h2v-2h-2zm8 0v2h2v-2h-2z" fill="#c084fc"/><text x="32" y="19" fill="#e9d5ff" font-family="Segoe UI,Arial,sans-serif" font-weight="800" font-size="12">RETRO</text></svg>`
+    };
+    return logos[id] || `<svg viewBox="0 0 40 28" fill="none"><rect x="4" y="6" width="32" height="16" rx="8" stroke="#38bdf8" stroke-width="2"/><circle cx="14" cy="14" r="2.5" fill="#38bdf8"/><circle cx="26" cy="14" r="2.5" fill="#38bdf8"/></svg>`;
+  }
+
   function renderConsolesView() {
     const grid = $('#emulators-grid');
     if (!grid) return;
-
-    const sysIcon = (id) => ({
-      pcsx2: '🟦', duckstation: '💿', rpcs3: '🖤', ppsspp: '📱', vita3k: '💠',
-      dolphin: '🐬', cemu: '🌊', azahar: '🔶', melonds: '📟',
-      xenia: '🟩', xemu: '❎', switch: '🔴', retroarch: '🕹'
-    }[id] || '🎮');
 
     grid.innerHTML = (state.emulators || []).map((e) => {
       const bios = e.bios || { requiresBios: false, status: 'optional', message: '' };
       const biosBadge = bios.requiresBios
         ? (bios.status === 'ok'
-            ? `<span class="emu-bios-pill ok" title="${escapeHtml(bios.message)}">✅ BIOS OK</span>`
-            : `<span class="emu-bios-pill missing" title="${escapeHtml(bios.message)}">⚠ BIOS Ausente</span>`)
-        : `<span class="emu-bios-pill optional" title="${escapeHtml(bios.message)}">✓ Sem BIOS obrigatória</span>`;
+            ? `<span class="emu-bios-pill ok" title="${escapeHtml(bios.message)}">✓ BIOS</span>`
+            : `<span class="emu-bios-pill missing" title="${escapeHtml(bios.message)}">⚠ BIOS</span>`)
+        : `<span class="emu-bios-pill optional" title="${escapeHtml(bios.message)}">✓ Sem BIOS</span>`;
+
+      const accent = e.accentHue || '#38bdf8';
+      const secondAction = e.canAutoInstall
+        ? `<button class="btn-ghost compact" data-emu-install="${escapeHtml(e.id)}" title="Baixa e configura a build oficial do ${escapeHtml(e.name)}">${e.installed ? '⬆ Atualizar' : '⬇ Instalar'}</button>`
+        : (e.officialUrl ? `<button class="btn-ghost compact" data-emu-site="${escapeHtml(e.officialUrl)}">🌐 Oficial</button>` : '');
+
+      const hasBiosBtn = !!bios.requiresBios;
+      const hasOpenBtn = !!e.installed;
 
       return `
-      <div class="orbit-sys-card ${e.installed ? 'selected' : ''}">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <span class="orbit-sys-icon">${sysIcon(e.id)}</span>
-          <span class="store-status ${e.installed ? 'connected' : ''}">${e.installed ? `● ${escapeHtml(e.name)}${e.installedVersion ? ' ' + escapeHtml(e.installedVersion) : ''}` : `○ ${escapeHtml(e.name)}`}</span>
+      <div class="orbit-sys-card ${e.installed ? 'selected' : ''}" style="--emu-accent:${escapeHtml(accent)};">
+        <div class="emu-card-top">
+          <div class="emu-logo-box" title="${escapeHtml(e.consoleName)}">${getConsoleBrandSvg(e.id)}</div>
+          <span class="store-status ${e.installed ? 'connected' : ''}">${e.installed ? `● ${escapeHtml(e.name)}` : `○ ${escapeHtml(e.name)}`}</span>
         </div>
-        <div>
-          <strong>${escapeHtml(e.consoleName)}</strong>
-          <div><small>${e.romCount || 0} jogo(s) · ${escapeHtml((e.extensions || []).slice(0, 4).join(' '))}</small></div>
+        <div class="emu-card-mid">
+          <div class="emu-title-row">
+            <strong>${escapeHtml(e.consoleName)}</strong>
+            ${biosBadge}
+          </div>
+          <small>${e.romCount || 0} jogo(s) · ${escapeHtml((e.extensions || []).slice(0, 3).join(' '))}</small>
+          <div class="emu-rom-path" title="${escapeHtml(e.romsDir || 'Nenhuma pasta de ROMs definida')}">${escapeHtml(e.romsDir || 'Sem pasta de ROMs')}</div>
         </div>
-        ${biosBadge}
-        <small style="word-break:break-all;opacity:0.65;">${escapeHtml(e.romsDir || 'Nenhuma pasta de ROMs definida')}</small>
-        <div style="margin-top:auto; padding-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
+        <div class="emu-actions-grid">
           <button class="btn-primary compact" data-emu-roms="${escapeHtml(e.id)}">📂 ROMs</button>
-          ${e.canAutoInstall
-            ? `<button class="btn-ghost compact" data-emu-install="${escapeHtml(e.id)}" title="Baixa e configura a build oficial do ${escapeHtml(e.name)}">${e.installed ? '⬆ Atualizar' : '⬇ Instalar Oficial'}</button>`
-            : (e.officialUrl ? `<button class="btn-ghost compact" data-emu-site="${escapeHtml(e.officialUrl)}">🌐 Site Oficial</button>` : '')}
-          <button class="btn-ghost compact" data-emu-exe="${escapeHtml(e.id)}" title="Selecionar .exe manualmente">⚙ .exe</button>
-          ${bios.requiresBios ? `<button class="btn-ghost compact" data-emu-bios="${escapeHtml(e.id)}" title="${escapeHtml(bios.message)}">📂 BIOS</button>` : ''}
-          ${e.installed ? `<button class="btn-ghost compact" data-emu-open="${escapeHtml(e.id)}" title="Abrir ${escapeHtml(e.name)}">▶</button>` : ''}
+          ${secondAction || `<button class="btn-ghost compact" data-emu-exe="${escapeHtml(e.id)}">⚙ .exe</button>`}
+          ${secondAction ? `<button class="btn-ghost compact ${!hasBiosBtn && !hasOpenBtn ? 'emu-btn-full' : ''}" data-emu-exe="${escapeHtml(e.id)}" title="Selecionar .exe manualmente">⚙ .exe</button>` : ''}
+          ${hasBiosBtn ? `<button class="btn-ghost compact" data-emu-bios="${escapeHtml(e.id)}" title="${escapeHtml(bios.message)}">📁 BIOS</button>` : ''}
+          ${hasOpenBtn ? `<button class="btn-ghost compact ${!hasBiosBtn ? '' : 'emu-btn-full'}" data-emu-open="${escapeHtml(e.id)}" title="Abrir ${escapeHtml(e.name)}">▶ Abrir</button>` : ''}
         </div>
       </div>
     `;
@@ -4223,8 +4347,65 @@
     }
   }
 
+  function applyConsoleRecompSubTab(sub) {
+    const target = sub === 'recomps' ? 'recomps' : 'consoles';
+    state.crSubTab = target;
+    $$('#cr-subtabs .mm-tab').forEach((b) => b.classList.toggle('active', b.dataset.crTab === target));
+    $('#cr-panel-consoles')?.classList.toggle('hidden', target !== 'consoles');
+    $('#cr-panel-recomps')?.classList.toggle('hidden', target !== 'recomps');
+    if (target === 'consoles') renderConsolesView();
+    else loadRecompCatalog(false);
+  }
+
+  const SYS_SUBTAB_META = {
+    appearance: {
+      kicker: '🎨 APARÊNCIA, SKINS, IDIOMA & CAPAS',
+      title: 'Aparência, Skins & Idioma',
+      sub: 'Escolha entre as 9 skins do console (Lume, PS5, XMB PS3, Orbit, Xbox, Switch...), idioma, tema visual, formato das capas e provedores de arte.'
+    },
+    performance: {
+      kicker: '⚡ DESEMPENHO, FPS OVERLAY & MODO JOGO',
+      title: 'Desempenho, FPS & Modo Jogo',
+      sub: 'Configure overlay de FPS/Benchmarks, perfil de energia, Modo Jogo reversível, Gerador de Quadros (MFG Super Motion) e Limpeza de RAM/Cache.'
+    },
+    consoleos: {
+      kicker: '🎮 CONSOLE OS, TELA CHEIA & CONTROLE',
+      title: 'Preferências de Tela, Boot & Portátil',
+      sub: 'Ajuste Big Picture, Modo Portátil, tela cheia automática, abertura estilo BIOS, notificações por cima de jogos e foco total Console OS.'
+    },
+    cloud: {
+      kicker: '☁ SAVES AUTOMÁTICOS & ATUALIZAÇÕES',
+      title: 'Backups de Save, Nuvem & Atualizações',
+      sub: 'Gerencie backup versionado automático ao fechar jogos, verificação de atualizações do LumeStation, sincronização na nuvem e Crash Doctor.'
+    }
+  };
+
+  function applySistemaSubTab(sub) {
+    const valid = ['appearance', 'performance', 'consoleos', 'cloud', 'hardware'];
+    const target = valid.includes(sub) ? sub : 'appearance';
+    state.sysSubTab = target;
+    $$('#sys-subtabs .mm-tab').forEach((b) => b.classList.toggle('active', b.dataset.sysTab === target));
+    $$('#view-sistema [data-sys-panel]').forEach((panel) => {
+      const allowed = (panel.dataset.sysPanel || '').split(/\s+/).filter(Boolean);
+      panel.classList.toggle('hidden', !allowed.includes(target));
+    });
+    $$('#view-sistema [data-sys-row]').forEach((row) => {
+      row.classList.toggle('hidden', row.dataset.sysRow !== target);
+    });
+    const meta = SYS_SUBTAB_META[target];
+    if (meta) {
+      if ($('#sys-app-kicker')) $('#sys-app-kicker').textContent = meta.kicker;
+      if ($('#sys-app-title')) $('#sys-app-title').textContent = meta.title;
+      if ($('#sys-app-sub')) $('#sys-app-sub').textContent = meta.sub;
+    }
+  }
+
   // Actions
   function switchTab(tab) {
+    if (tab === 'recomps') {
+      state.crSubTab = 'recomps';
+      tab = 'consoles';
+    }
     if (!TABS.includes(tab)) return;
     const prevIdx = TABS.indexOf(state.activeTab);
     const nextIdx = TABS.indexOf(tab);
@@ -4250,9 +4431,8 @@
     });
     if (tab === 'inicio') renderHome();
     if (tab === 'biblioteca') renderLibrary();
-    if (tab === 'consoles') renderConsolesView();
+    if (tab === 'consoles') applyConsoleRecompSubTab(state.crSubTab || 'consoles');
     if (tab === 'trofeus') renderTrophiesView();
-    if (tab === 'recomps') loadRecompCatalog(false);
     if (tab === 'lojas') {
       renderStores();
       applyStoresSubTab(state.storesTab || 'deals');
@@ -4261,7 +4441,11 @@
       renderMultimediaView();
       loadMultimediaOverview(true);
     }
-    if (tab === 'transmitir') loadTransmitirView();
+    if (tab === 'transmitir') {
+      applyTxSubTab(txState.subTab || 'live');
+      loadTransmitirView();
+    }
+    if (tab === 'sistema') applySistemaSubTab(state.sysSubTab || 'appearance');
   }
 
   function renderFeaturedWidget() {
@@ -6695,7 +6879,7 @@
 
   // ═══════════════════ TRANSMITIR (JOGO REMOTO APOLLO/PARSEC + LIVE CONSOLE/OBS) ═══════════════════
   const txState = {
-    subTab: 'remote',
+    subTab: 'live',
     remoteStatus: null,
     broadcastOv: null,
     diag: null,
@@ -6955,7 +7139,7 @@
   }
 
   function applyTxSubTab(tab) {
-    txState.subTab = (tab === 'live' || tab === 'record') ? tab : 'remote';
+    txState.subTab = (tab === 'remote' || tab === 'record') ? tab : 'live';
     $$('#tx-subtabs .mm-tab').forEach((b) => b.classList.toggle('active', b.dataset.txTab === txState.subTab));
     $('#tx-remote-view')?.classList.toggle('hidden', txState.subTab !== 'remote');
     $('#tx-live-view')?.classList.toggle('hidden', txState.subTab !== 'live');
@@ -7063,14 +7247,24 @@
     const qRec = $('#btn-bc-quick-rec');
     if (qRec) qRec.textContent = isRec ? `⏹ Parar Gravação (${formatLiveTimer(stats.recordingElapsedSeconds)})` : '⏺ Gravar Local (Máx. Qualidade)';
 
-    // Top header LIVE / REC badge
+    // Top header LIVE / REC badge (shows which platform(s) are currently ON!)
     const pill = $('#live-pill');
     if (pill) {
       pill.classList.toggle('hidden', !isLive && !isRec);
+      const rawPlats = Array.isArray(stats.activePlatforms) ? stats.activePlatforms.filter(Boolean) : [];
+      const shortPlats = rawPlats.map((p) => String(p)
+        .replace(/YouTube Live/i, 'YouTube')
+        .replace(/Facebook Gaming/i, 'Facebook')
+        .replace(/Instagram Live/i, 'Instagram')
+        .replace(/RTMP Personalizado/i, 'RTMP'));
+      const platsText = shortPlats.join(' + ');
+      pill.title = isLive && platsText
+        ? `Ao vivo em: ${rawPlats.join(', ')} — clique para controlar`
+        : 'Transmissão ao vivo ativa — clique para controlar';
       const txt = $('#live-pill-txt');
       if (txt) {
-        if (isLive && isRec) txt.textContent = `AO VIVO + REC · ${timeStr}`;
-        else if (isLive) txt.textContent = `AO VIVO · ${timeStr}`;
+        if (isLive && isRec) txt.textContent = platsText ? `AO VIVO · ${platsText} + REC · ${timeStr}` : `AO VIVO + REC · ${timeStr}`;
+        else if (isLive) txt.textContent = platsText ? `AO VIVO · ${platsText} · ${timeStr}` : `AO VIVO · ${timeStr}`;
         else if (isRec) txt.textContent = `REC · ${formatLiveTimer(stats.recordingElapsedSeconds)}`;
         else txt.textContent = 'AO VIVO';
       }
@@ -7093,7 +7287,11 @@
     $('#bc-obs-controls')?.classList.toggle('hidden', !obs.connected);
 
     const sBtn = $('#btn-obs-toggle-stream');
-    if (sBtn) sBtn.textContent = obs.streaming ? '■ Parar Live no OBS' : '🔴 Iniciar Live no OBS';
+    if (sBtn) {
+      sBtn.textContent = obs.streaming ? '■ Parar Live no OBS' : '▶ Iniciar Live no OBS';
+      sBtn.classList.toggle('bc-stop-live-btn', !!obs.streaming);
+      sBtn.classList.toggle('bc-go-live-btn', !obs.streaming);
+    }
     const rBtn = $('#btn-obs-toggle-rec');
     if (rBtn) rBtn.textContent = obs.recording ? '⏹ Parar Gravação' : '⏺ Iniciar Gravação';
 
@@ -7401,6 +7599,12 @@
     if ($('#bc-mic-vol')) $('#bc-mic-vol').value = String(cfg.micVolume ?? 100);
     if ($('#bc-mic-vol-lbl')) $('#bc-mic-vol-lbl').textContent = `${cfg.micVolume ?? 100}%`;
 
+    if ($('#bc-auto-meta')) $('#bc-auto-meta').checked = cfg.autoUpdateLiveMetadata !== false;
+    if ($('#bc-include-specs')) $('#bc-include-specs').checked = cfg.includeSpecsInDescription !== false;
+    if ($('#bc-title-template')) $('#bc-title-template').value = cfg.liveTitleTemplate || '{jogo} | Ao vivo no LumeStation!';
+    if ($('#bc-desc-extra')) $('#bc-desc-extra').value = cfg.customDescriptionExtra || '';
+    refreshLiveMetadataPreview();
+
     updateUltrawide169Ui(!!cfg.ultrawideTo16x9Letterbox, ov);
     updateMultistreamUi(!!cfg.multistreamEnabled, cfg.multistreamTargets || [], savedKeys, savedUrls);
     if (ov.recommendation) renderBroadcastRecommendation(ov.recommendation, ov);
@@ -7472,6 +7676,10 @@
       ultrawideTo16x9Letterbox: !!txState.ultrawide169 && liveAspect !== '9:16',
       multistreamEnabled: !!txState.multistreamEnabled,
       multistreamTargets: $$('#bc-multi-targets [data-multi-plat]:checked').map((cb) => cb.dataset.multiPlat),
+      autoUpdateLiveMetadata: $('#bc-auto-meta') ? !!$('#bc-auto-meta').checked : true,
+      liveTitleTemplate: ($('#bc-title-template')?.value || '').trim() || '{jogo} | Ao vivo no LumeStation!',
+      includeSpecsInDescription: $('#bc-include-specs') ? !!$('#bc-include-specs').checked : true,
+      customDescriptionExtra: ($('#bc-desc-extra')?.value || '').trim(),
       audioMode: $('#bc-audio-mode')?.value || 'system_mic',
       audioDevice: $('#bc-audio')?.value || '',
       systemAudioVolume: Number($('#bc-sys-vol')?.value ?? 100),
@@ -7493,6 +7701,27 @@
       obsPort: Number($('#obs-port')?.value || 4455),
       obsPassword: $('#obs-pass')?.value || ''
     };
+  }
+
+  let _metaPrevTimer = null;
+  async function refreshLiveMetadataPreview(immediate = false) {
+    const run = async () => {
+      const cfg = readBroadcastFormConfig();
+      const gameName = state.running?.running && state.running?.name
+        ? state.running.name
+        : (state.selectedGame?.name || 'Seu Jogo Atual');
+      const r = await invoke('broadcast:preview-metadata', {
+        config: cfg,
+        gameName
+      });
+      if (r?.metadata) {
+        if ($('#bc-meta-prev-title')) $('#bc-meta-prev-title').textContent = r.metadata.title || '';
+        if ($('#bc-meta-prev-desc')) $('#bc-meta-prev-desc').textContent = r.metadata.description || '';
+      }
+    };
+    clearTimeout(_metaPrevTimer);
+    if (immediate) await run();
+    else _metaPrevTimer = setTimeout(run, 220);
   }
 
   async function loadTransmitirView() {
@@ -7709,6 +7938,38 @@
   });
 
   // ═══════════════════ FASE 1: WIDGET GRÁTIS DA SEMANA (EPIC GAMES) & WELCOME WIZARD ═══════════════════
+  function normEpicKey(str) {
+    return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  }
+
+  function loadClaimedEpicSet() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('lume_epic_claimed') || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch { return new Set(); }
+  }
+
+  function isEpicFreeClaimed(item) {
+    if (!item) return false;
+    const key = normEpicKey(item.title);
+    if (!key) return false;
+    if (loadClaimedEpicSet().has(key)) return true;
+    // Automatically detect if the user already owns this game in their Epic library!
+    return (state.games || []).some((g) => g.platform === 'epic' && normEpicKey(g.name) === key);
+  }
+
+  function markEpicFreeClaimed(item, claimed = true) {
+    if (!item) return;
+    const key = normEpicKey(item.title);
+    if (!key) return;
+    const set = loadClaimedEpicSet();
+    if (claimed) set.add(key);
+    else set.delete(key);
+    try { localStorage.setItem('lume_epic_claimed', JSON.stringify(Array.from(set).slice(-120))); } catch {}
+    renderEpicFreeWidget();
+    if (state.prefs.skin === 'lume' && state.activeTab === 'inicio') renderLumeSkin();
+  }
+
   function renderEpicFreeWidget() {
     const box = $('#widget-epic-free');
     const grid = $('#epic-free-grid');
@@ -7719,27 +7980,43 @@
       return;
     }
     box.classList.remove('hidden');
-    grid.innerHTML = list.slice(0, 4).map((g, idx) => `
-      <div class="ef-card" data-ef-idx="${idx}" title="Clique para abrir na Epic Games Store dentro do LumeStation">
+    grid.innerHTML = list.slice(0, 4).map((g, idx) => {
+      const claimed = g.isCurrent && isEpicFreeClaimed(g);
+      const btnCls = claimed ? 'claimed' : (g.isCurrent ? '' : 'soon');
+      const btnTxt = claimed ? '✓ Resgatado' : (g.isCurrent ? '🎁 Resgatar' : '👀 Ver');
+      return `
+      <div class="ef-card" data-ef-idx="${idx}" title="${claimed ? 'Já resgatado! Clique para abrir novamente ou clique direito para desmarcar.' : 'Clique para resgatar na Epic Games Store dentro do LumeStation'}">
         <img class="ef-thumb" src="${escapeHtml(g.thumbUrl || './lume-icon.svg')}" alt="" onerror="this.src='./lume-icon.svg'" />
         <div class="ef-info">
           <div class="ef-badges">
-            <span class="ef-badge ${g.isCurrent ? 'now' : 'soon'}">${g.isCurrent ? '🟢 GRÁTIS AGORA' : '⏳ EM BREVE'}</span>
+            <span class="ef-badge ${g.isCurrent ? 'now' : 'soon'}">${claimed ? '✓ RESGATADO' : (g.isCurrent ? '🟢 GRÁTIS AGORA' : '⏳ EM BREVE')}</span>
             ${g.originalPrice ? `<span class="ef-period" style="text-decoration:line-through;">${escapeHtml(g.originalPrice)}</span>` : ''}
           </div>
           <div class="ef-title">${escapeHtml(g.title)}</div>
           <div class="ef-period">${escapeHtml(g.periodLabel || 'Epic Games')}</div>
         </div>
-        <button class="ef-claim-btn ${g.isCurrent ? '' : 'soon'}" data-ef-claim="${idx}">${g.isCurrent ? '🎁 Resgatar' : '👀 Ver'}</button>
-      </div>`).join('');
+        <button class="ef-claim-btn ${btnCls}" data-ef-claim="${idx}">${btnTxt}</button>
+      </div>`;
+    }).join('');
 
-    grid.querySelectorAll('[data-ef-idx]').forEach((card) => card.addEventListener('click', () => {
+    grid.querySelectorAll('[data-ef-idx]').forEach((card) => {
       const item = list[Number(card.dataset.efIdx)];
       if (!item) return;
-      SFX.confirm();
-      invoke('store:open-browser', { store: 'epic', url: item.claimUrl });
-      showToast('🎁 Grátis da Semana (Epic)', `Abrindo ${item.title} para resgate...`);
-    }));
+      card.addEventListener('click', () => {
+        SFX.confirm();
+        if (item.isCurrent) markEpicFreeClaimed(item, true);
+        invoke('store:open-browser', { store: 'epic', url: item.claimUrl });
+        showToast('🎁 Grátis da Semana (Epic)', `Abrindo ${item.title} — marcado como Resgatado!`);
+      });
+      card.addEventListener('contextmenu', (e) => {
+        if (!item.isCurrent) return;
+        e.preventDefault();
+        const next = !isEpicFreeClaimed(item);
+        markEpicFreeClaimed(item, next);
+        SFX.move();
+        showToast('Grátis da Semana', next ? `${item.title} marcado como Resgatado.` : `${item.title} desmarcado.`);
+      });
+    });
   }
 
   async function loadEpicFreeGames(force = false) {
@@ -8639,6 +8916,31 @@
   // SteamGridDB Covers Modal & Settings Events
   $('#btn-covers-close').addEventListener('click', closeCoversModal);
   $('#covers-modal').addEventListener('click', (e) => { if (e.target.id === 'covers-modal') closeCoversModal(); });
+  // Compact Google / Web Cover Picker Modal listeners
+  $('#btn-gcp-close')?.addEventListener('click', () => { closeGoogleCoverPicker(); SFX.back(); });
+  $('#google-cover-picker-modal')?.addEventListener('click', (e) => { if (e.target.id === 'google-cover-picker-modal') { closeGoogleCoverPicker(); SFX.back(); } });
+  $('#btn-gcp-search')?.addEventListener('click', () => { SFX.move(); loadCurrentGoogleCoverTarget($('#gcp-query')?.value || ''); });
+  $('#gcp-query')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { SFX.move(); loadCurrentGoogleCoverTarget($('#gcp-query')?.value || ''); } });
+  $('#btn-gcp-skip')?.addEventListener('click', () => { SFX.move(); gcpState.index++; loadCurrentGoogleCoverTarget(); });
+  $('#btn-gcp-local')?.addEventListener('click', async () => {
+    const cur = gcpState.queue[gcpState.index];
+    if (!cur) return;
+    const res = await invoke('covers:pick-local', { gameId: cur.id, kind: 'grid' });
+    if (res && res.ok) {
+      if (res.color) state.artColors[cur.id] = res.color;
+      if (res.games) {
+        state.games = res.games;
+        renderHome();
+        renderLibrary();
+        renderStores();
+        if (state.activeTab === 'consoles') renderConsolesView();
+      }
+      SFX.confirm();
+      showToast('Capa local aplicada! 🎨', cur.name);
+      gcpState.index++;
+      loadCurrentGoogleCoverTarget();
+    }
+  });
   $('#btn-covers-search').addEventListener('click', searchCovers);
   $('#covers-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchCovers(); });
   $('#btn-covers-save-key').addEventListener('click', () => saveSteamGridDbKey($('#covers-api-key').value));
@@ -9109,6 +9411,45 @@
   $('#q-gamemode')?.addEventListener('click', () => { toggleCentral(false); toggleGameMode(); });
   $('#q-transmitir')?.addEventListener('click', () => { toggleCentral(false); switchTab('transmitir'); });
   $('#live-pill')?.addEventListener('click', () => { switchTab('transmitir'); applyTxSubTab('live'); });
+
+  // Unified Console / Recomp & System Sub-tabs Listeners
+  $$('#cr-subtabs .mm-tab').forEach((b) => b.addEventListener('click', () => {
+    SFX.move();
+    applyConsoleRecompSubTab(b.dataset.crTab);
+  }));
+  $$('#sys-subtabs .mm-tab').forEach((b) => b.addEventListener('click', () => {
+    SFX.move();
+    applySistemaSubTab(b.dataset.sysTab);
+  }));
+  applySistemaSubTab(state.sysSubTab || 'appearance');
+
+  // Auto Live Metadata (Title / Game / PC Specs / GitHub Link) Listeners
+  $('#bc-auto-meta')?.addEventListener('change', async () => {
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    SFX.move();
+  });
+  $('#bc-include-specs')?.addEventListener('change', async () => {
+    await invoke('broadcast:save-config', readBroadcastFormConfig());
+    refreshLiveMetadataPreview(true);
+    SFX.move();
+  });
+  $('#bc-title-template')?.addEventListener('input', () => refreshLiveMetadataPreview(false));
+  $('#bc-desc-extra')?.addEventListener('input', () => refreshLiveMetadataPreview(false));
+  $('#bc-title-template')?.addEventListener('change', () => invoke('broadcast:save-config', readBroadcastFormConfig()));
+  $('#bc-desc-extra')?.addEventListener('change', () => invoke('broadcast:save-config', readBroadcastFormConfig()));
+  $('#btn-bc-apply-meta')?.addEventListener('click', async () => {
+    const btn = $('#btn-bc-apply-meta');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Aplicando...'; }
+    const cfg = readBroadcastFormConfig();
+    const r = await invoke('broadcast:apply-metadata', { config: cfg });
+    if (btn) { btn.disabled = false; btn.textContent = '⚡ Aplicar no Painel Agora'; }
+    if (r?.metadata) {
+      if ($('#bc-meta-prev-title')) $('#bc-meta-prev-title').textContent = r.metadata.title || '';
+      if ($('#bc-meta-prev-desc')) $('#bc-meta-prev-desc').textContent = r.metadata.description || '';
+    }
+    SFX.confirm();
+    showToast('🤖 Metadados da Live', r?.message || 'Título, jogo e descrição enviados para o painel!');
+  });
 
   // Transmitir (Remote Play + Live Broadcast) Event Listeners
   $$('#tx-subtabs .mm-tab').forEach((b) => b.addEventListener('click', () => {
