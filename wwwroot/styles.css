@@ -8524,6 +8524,133 @@ body[data-bigpicture="true"] .app-credit-badge {
   white-space: nowrap;
 }
 
+/* ═══════════════════ VIRTUAL MEMORY & RECOMP OPTIMIZER PANEL ═══════════════════ */
+.vmem-panel {
+  background: linear-gradient(155deg, rgba(12, 24, 38, 0.92), rgba(10, 12, 24, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.vmem-health {
+  margin-top: 10px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.vmem-health.warning {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.vmem-health.critical {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.11);
+}
+
+.vmem-health strong {
+  display: block;
+  font-size: 0.85rem;
+  color: #f8fafc;
+}
+
+.vmem-health small {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: rgba(226, 232, 240, 0.86);
+  line-height: 1.4;
+}
+
+.vmem-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.recomp-opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recomp-opt-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 15px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.recomp-opt-card.optimized {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.09), rgba(15, 23, 42, 0.65));
+}
+
+.recomp-opt-info {
+  flex: 1;
+  min-width: 260px;
+}
+
+.recomp-opt-info strong {
+  display: block;
+  font-size: 0.92rem;
+  color: #fff;
+}
+
+.recomp-opt-info .recomp-opt-path {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.recomp-opt-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.recomp-badge {
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+}
+
+.recomp-badge.ok {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
+}
+
+.recomp-badge.warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.recomp-opt-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 
 /* ═══════════════════ FRAME GENERATION PANEL (v3.1.0 Phase 3) ═══════════════════ */
 .framegen-panel {

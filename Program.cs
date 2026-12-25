@@ -74,6 +74,7 @@ internal sealed class MainForm : Form
     private readonly EmulatorInstallerService _emuInstaller;
     private readonly GameModsService _mods;
     private readonly CrashDoctorService _crashDoctor = new();
+    private readonly VirtualMemoryService _virtualMemory = new();
     private readonly SaveBackupService _saveBackups;
     private readonly CloudSyncService _cloudSync;
     private readonly AudioOverlayForm _audioOverlay = new();
@@ -897,6 +898,7 @@ internal sealed class MainForm : Form
                         consoleOs = _consoleOs.BuildStatus(_prefs),
                         quickResume = _quickResume.GetStatus(),
                         optimizer = new { ram = _optimizer.GetRamSnapshot(), config = _optimizer.Config },
+                        virtualMemory = _virtualMemory.GetSnapshot(),
                         frameGen = _frameGen.GetStatus(),
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
                         fullscreen = _isFullscreen,
@@ -3183,6 +3185,97 @@ internal sealed class MainForm : Form
                     }
                     var cleanRes = await _optimizer.CleanCacheAsync(ids);
                     result = new { ok = cleanRes.Ok, result = cleanRes, config = _optimizer.Config };
+                    break;
+                }
+
+                // ── Virtual Memory (Pagefile / Commit Charge) & Recomp VRAM/FPS Auto-Optimizer ──
+                case "vmem:status":
+                {
+                    result = new { ok = true, virtualMemory = _virtualMemory.GetSnapshot() };
+                    break;
+                }
+
+                case "vmem:apply-pagefile":
+                {
+                    var mode = payload.TryGetProperty("mode", out var mEl) ? (mEl.GetString() ?? "recomp_safe") : "recomp_safe";
+                    var drive = payload.TryGetProperty("drive", out var dEl) ? (dEl.GetString() ?? "C") : "C";
+                    var minMb = payload.TryGetProperty("minMb", out var minEl) && minEl.TryGetInt32(out var mn) ? mn : 16384;
+                    var maxMb = payload.TryGetProperty("maxMb", out var maxEl) && maxEl.TryGetInt32(out var mx) ? mx : 32768;
+                    var (vOk, vMsg) = await Task.Run(() => _virtualMemory.ApplyPagefileProfileElevated(mode, drive, minMb, maxMb));
+                    result = new { ok = vOk, message = vMsg, virtualMemory = _virtualMemory.GetSnapshot() };
+                    break;
+                }
+
+                case "recomp-opt:scan":
+                {
+                    var extraPath = payload.TryGetProperty("folder", out var fEl) ? fEl.GetString() : null;
+                    var candidates = _scanner.LastCatalog
+                        .SelectMany(g => new[] { g.ExePath, g.InstallDir })
+                        .Where(p => !string.IsNullOrWhiteSpace(p))
+                        .Cast<string>()
+                        .ToList();
+                    if (!string.IsNullOrWhiteSpace(extraPath)) candidates.Add(extraPath);
+                    var gpuName = _sysInfo.LoadCachedOrQuick().Gpu;
+                    var targets = await Task.Run(() => _virtualMemory.ScanRecomps(candidates, gpuName));
+                    result = new { ok = true, targets };
+                    break;
+                }
+
+                case "recomp-opt:pick-folder":
+                {
+                    string? picked = null;
+                    using (var fbd = new FolderBrowserDialog
+                    {
+                        Description = "Selecione a pasta do Recomp (ex.: pasta que contém options.ini e bin\\launch.ps1)",
+                        UseDescriptionForTitle = true
+                    })
+                    {
+                        if (fbd.ShowDialog(this) == DialogResult.OK)
+                            picked = fbd.SelectedPath;
+                    }
+                    if (string.IsNullOrWhiteSpace(picked))
+                    {
+                        result = new { ok = false, canceled = true };
+                        break;
+                    }
+                    var candidates = _scanner.LastCatalog
+                        .SelectMany(g => new[] { g.ExePath, g.InstallDir })
+                        .Where(p => !string.IsNullOrWhiteSpace(p))
+                        .Cast<string>()
+                        .ToList();
+                    candidates.Add(picked);
+                    var gpuName = _sysInfo.LoadCachedOrQuick().Gpu;
+                    var targets = await Task.Run(() => _virtualMemory.ScanRecomps(candidates, gpuName));
+                    var matched = targets.Any(t => t.RootDir.Equals(picked, StringComparison.OrdinalIgnoreCase));
+                    result = new
+                    {
+                        ok = true,
+                        picked,
+                        matched,
+                        message = matched
+                            ? "Pasta de Recomp reconhecida com sucesso!"
+                            : "Pasta selecionada não possui estrutura Larp/VODKA/StivenLVDK (options.ini + bin\\launch.ps1).",
+                        targets
+                    };
+                    break;
+                }
+
+                case "recomp-opt:apply":
+                {
+                    var rootDir = payload.TryGetProperty("rootDir", out var rEl) ? (rEl.GetString() ?? "") : "";
+                    var preset = payload.TryGetProperty("preset", out var pEl) ? (pEl.GetString() ?? "balanced") : "balanced";
+                    var gpuName = _sysInfo.LoadCachedOrQuick().Gpu;
+                    var (rOk, rMsg, updated) = await Task.Run(() => _virtualMemory.OptimizeRecomp(rootDir, preset, gpuName));
+                    result = new { ok = rOk, message = rMsg, target = updated };
+                    break;
+                }
+
+                case "recomp-opt:restore":
+                {
+                    var rootDir = payload.TryGetProperty("rootDir", out var rEl) ? (rEl.GetString() ?? "") : "";
+                    var gpuName = _sysInfo.LoadCachedOrQuick().Gpu;
+                    var (rOk, rMsg, updated) = await Task.Run(() => _virtualMemory.RestoreRecompBackup(rootDir, gpuName));
+                    result = new { ok = rOk, message = rMsg, target = updated };
                     break;
                 }
 

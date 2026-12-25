@@ -103,4 +103,17 @@ Na aba unificada **`Console / Recomp`**:
 
 ---
 
+## 8. 🧠 Memória Virtual (Pagefile) & Otimizador VRAM / FPS de Recomps
+
+Em **`⚙ Sistema → ⚡ Desempenho & FPS`**, o LumeStation traz duas ferramentas essenciais para Recomps pesados (como *Larp / VODKA / StivenLVDK*), emuladores e jogos AAA DirectStorage/UE5:
+
+- **🧠 Gerenciador de Memória Virtual (Pagefile / Commit Charge):**
+  - Exibe ao vivo **Commit Virtual (`Usado / Limite`)**, **Commit Livre**, **Pagefile Ativo** e diagnóstico automático de risco de crash.
+  - Escolha o SSD desejado e aplique em **1 clique** o perfil **⚡ Recomp Seguro (16–32 GB)**, **🚀 Recomp Pesado (24–48 GB)** ou **🪟 Windows Automático** (com validação automática de espaço livre no disco).
+- **🎮 Otimizador de VRAM & FPS para Recomps (`Larp / VODKA / StivenLVDK`):**
+  - Detecta automaticamente instalações de Recomps no seu PC (ou qualquer pasta selecionada em **📂 Escolher Pasta**).
+  - Aplica em 1 clique perfis otimizados (**✨ Otimizar Qualidade + FPS** ou **🚀 Ultra Leve 6–8 GB VRAM**): ajusta `DLSS/FSR Qualidade`, `VRS ON`, `LARP_COPY_SLAB_BUDGET=1`, `LARP_COPY_SLAB_BINS=1` e `stream_budget` ideal para a VRAM da sua GPU — sempre salvando backup original em `backup-lume-antes\` com botão **↩ Restaurar Original**.
+
+---
+
 *LumeStation — Criado por Pegazuswarri0R · https://github.com/Pegazuswarri0R/LumeStation*

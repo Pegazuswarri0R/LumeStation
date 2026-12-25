@@ -5,6 +5,22 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.1] — 2026-12-25
+
+### 🧠 Gerenciador de Memória Virtual (Pagefile) & 🎮 Otimizador Automático de VRAM / FPS para Recomps
+- **🧠 Gerenciador Nativo de Memória Virtual / Commit Charge (`Services/VirtualMemoryService.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Diagnóstico em tempo real de **Commit Virtual (`Usado / Limite`)**, **Commit Livre**, **Pagefile Ativo** e modo atual do `pagefile.sys` via APIs nativas do Windows (`GlobalMemoryStatusEx`, `GetPerformanceInfo` e Registro).
+  - Resolve crashes de "Memória Virtual Insuficiente" (*Commit Limit*) em Recomps pesados (*Larp / VODKA / StivenLVDK*), emuladores e jogos AAA/UE5 com **1 clique** em **`⚙ Sistema → ⚡ Desempenho & FPS`**:
+    - **⚡ Recomp Seguro (16–32 GB)**, **🚀 Recomp Pesado (24–48 GB)** e **🪟 Windows Automático**, com seletor de SSD e trava automática de segurança de espaço livre em disco.
+- **🎮 Otimizador de VRAM & FPS para Recomps Larp / VODKA / StivenLVDK (`Services/VirtualMemoryService.cs`):**
+  - Detecção automática de instalações compatíveis (ou seleção manual de pasta) exibindo resolução, upscaler, `stream_budget`, `VRS`, `Copy-Slab Budget` e GPU/VRAM detectados.
+  - Perfis em 1 clique (**✨ Otimizar Qualidade + FPS** e **🚀 Ultra Leve 6–8 GB VRAM**) que aplicam `DLSS/FSR Qualidade`, `vrs_enabled = on`, `LARP_COPY_SLAB_BUDGET = 1`, `LARP_COPY_SLAB_BINS = 1`, otimização de reflexos de água/cabelo/volumétricos e `stream_budget` calibrado para a VRAM da placa — reduzindo ~1,5 a 2,5 GB de VRAM e elevando o FPS sem perda visível de qualidade.
+  - **Backup automático 100% reversível** em `backup-lume-antes\` (além do script `restaurar-backup-lume.cmd` e botão **↩ Restaurar Original** direto na interface).
+- **📖 Manual Oficial Atualizado (`MANUAL.md`):**
+  - Nova seção 8 documentando Memória Virtual (Pagefile) e Otimizador de Recomps.
+
+---
+
 ## [v4.1.0] — 2026-12-25
 
 ### 🚀 O Maior Salto de um Sistema para PC Windows em Quick Resume + Modo Console OS Real (Estilo Steam Deck) & Manual Oficial

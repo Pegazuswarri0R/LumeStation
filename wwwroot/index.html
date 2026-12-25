@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.1.0 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.1.1 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -1829,6 +1829,60 @@
           </div>
         </div>
 
+        <!-- Full-Width Panel: Virtual Memory (Pagefile / Commit Charge) & Recomp VRAM/FPS Auto-Optimizer -->
+        <div class="panel vmem-panel" data-sys-panel="performance" style="grid-column: 1 / -1;">
+          <div class="cos-head">
+            <div>
+              <span class="tx-rec-tag">🧠 MEMÓRIA VIRTUAL (PAGEFILE) &amp; OTIMIZADOR VRAM / FPS PARA RECOMPS</span>
+              <h3>Memória Virtual do Windows &amp; Otimizador de Recomps</h3>
+              <p class="cos-sub">Evite crashes de memória virtual (<em>Commit Limit</em>) em Recomps (Larp/VODKA/StivenLVDK), emuladores e jogos AAA, e otimize VRAM/FPS automaticamente com backup reversível.</p>
+            </div>
+            <div class="cos-head-actions">
+              <button id="btn-vmem-refresh" class="btn-ghost compact">↻ Atualizar</button>
+            </div>
+          </div>
+
+          <div class="opt-ram-card">
+            <div class="opt-ram-metrics">
+              <div class="tx-metric"><small>COMMIT VIRTUAL</small><strong id="vmem-commit-used">--</strong></div>
+              <div class="tx-metric"><small>COMMIT LIVRE</small><strong id="vmem-commit-free">--</strong></div>
+              <div class="tx-metric"><small>PAGEFILE ATIVO</small><strong id="vmem-pagefile-active">--</strong></div>
+              <div class="tx-metric"><small>MODO ATUAL</small><strong id="vmem-paging-mode">--</strong></div>
+            </div>
+            <div class="disk-bar" style="height:10px; margin:10px 0;"><div id="vmem-bar" class="disk-bar-used" style="width:0%"></div></div>
+            <div id="vmem-health-box" class="vmem-health healthy">
+              <strong id="vmem-headline">Analisando memória virtual...</strong>
+              <small id="vmem-diagnosis">Lendo Commit Charge e pagefile.sys do Windows.</small>
+            </div>
+            <div class="vmem-actions">
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <label style="font-size:0.78rem; color:var(--muted); font-weight:700;">SSD do Pagefile:</label>
+                <select id="vmem-drive-select" class="mm-select" style="width:auto; min-width:170px;"></select>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button class="btn-primary compact" data-vmem-mode="recomp_safe">⚡ Recomp Seguro (16–32 GB)</button>
+                <button class="btn-ghost compact" data-vmem-mode="recomp_heavy">🚀 Recomp Pesado (24–48 GB)</button>
+                <button class="btn-ghost compact" data-vmem-mode="auto">🪟 Windows Automático</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="hk-section-head" style="margin-top:16px;">
+            <div>
+              <h4>🎮 Otimizador de VRAM &amp; FPS para Recomps (Larp / VODKA / StivenLVDK)</h4>
+              <small>Aplica <code>DLSS/FSR Qualidade</code>, <code>VRS ON</code>, <code>LARP_COPY_SLAB_BUDGET=1</code> e <code>stream_budget</code> ideal para sua GPU mantendo backup original em <code>backup-lume-antes\</code>.</small>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button id="btn-recomp-opt-scan" class="btn-ghost compact">🔍 Detectar Recomps</button>
+              <button id="btn-recomp-opt-pick" class="btn-ghost compact">📂 Escolher Pasta</button>
+            </div>
+          </div>
+
+          <div id="recomp-opt-list" class="recomp-opt-list">
+            <div class="empty-state" style="padding:14px;">Clique em <strong>🔍 Detectar Recomps</strong> para localizar instalações Larp / VODKA / StivenLVDK no seu PC.</div>
+          </div>
+        </div>
+
         <!-- Full-Width Panel: Console OS Total Focus + Configurable Global Hotkeys & Top Quick Access Bar -->
         <div class="panel console-os-panel" data-sys-panel="consoleos" style="grid-column: 1 / -1;">
           <div class="cos-head">
@@ -3030,7 +3084,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.1.0</span>
+    <span id="app-credit-ver" class="acb-ver">v4.1.1</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

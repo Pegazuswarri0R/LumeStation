@@ -13,6 +13,7 @@
     'iptv:add-source', 'iptv:load', 'iptv:pick-m3u', 'iptv:series-info',
     'gamemode:enable', 'gamemode:disable', 'store:deals', 'store:deals-br', 'store:deal-detail',
     'optimizer:clean-ram', 'optimizer:scan-cache', 'optimizer:clean-cache',
+    'vmem:apply-pagefile', 'recomp-opt:scan', 'recomp-opt:pick-folder', 'recomp-opt:apply', 'recomp-opt:restore',
     'framegen:install', 'framegen:toggle-motion'
   ]);
 
@@ -10838,6 +10839,165 @@
     showToast('Cache Limpo 🗑', r?.result?.message || 'Arquivos temporários removidos!');
   });
 
+  // ═══════════════════ VIRTUAL MEMORY (PAGEFILE) & RECOMP VRAM/FPS OPTIMIZER ═══════════════════
+  const vmemState = {
+    snapshot: null,
+    recomps: []
+  };
+
+  function renderVirtualMemoryPanel(vm) {
+    if (!vm) return;
+    vmemState.snapshot = vm;
+    if ($('#vmem-commit-used')) $('#vmem-commit-used').textContent = `${fmtMbGb(vm.commitTotalMb)} / ${fmtMbGb(vm.commitLimitMb)}`;
+    if ($('#vmem-commit-free')) $('#vmem-commit-free').textContent = fmtMbGb(vm.commitFreeMb);
+    if ($('#vmem-pagefile-active')) $('#vmem-pagefile-active').textContent = fmtMbGb(vm.pagefileActiveMb);
+    if ($('#vmem-paging-mode')) $('#vmem-paging-mode').textContent = vm.pagingSummary || vm.pagingMode || '--';
+    if ($('#vmem-bar')) $('#vmem-bar').style.width = `${Math.max(0, Math.min(100, vm.commitLoadPercent || 0))}%`;
+
+    const hBox = $('#vmem-health-box');
+    if (hBox) {
+      hBox.className = `vmem-health ${vm.health || 'healthy'}`;
+    }
+    if ($('#vmem-headline')) {
+      $('#vmem-headline').textContent = vm.rebootPending
+        ? '🔄 Alteração salva — reinicie o PC para ativar o novo tamanho do Pagefile!'
+        : (vm.headline || 'Memória Virtual');
+    }
+    if ($('#vmem-diagnosis')) $('#vmem-diagnosis').textContent = vm.diagnosis || '';
+
+    const sel = $('#vmem-drive-select');
+    if (sel && Array.isArray(vm.drives) && vm.drives.length) {
+      const prev = sel.value || vm.recommendedDrive || 'C';
+      sel.innerHTML = vm.drives.map((d) =>
+        `<option value="${escapeHtml(d.drive)}">${escapeHtml(d.drive)}: (${escapeHtml(d.label)}) · ${Number(d.freeGb).toFixed(1)} GB livres${d.hasPagefile ? ' ★' : ''}</option>`
+      ).join('');
+      if (vm.drives.some((d) => d.drive === prev)) sel.value = prev;
+      else if (vm.recommendedDrive) sel.value = vm.recommendedDrive;
+    }
+  }
+
+  function renderRecompOptTargets(targets) {
+    vmemState.recomps = Array.isArray(targets) ? targets : [];
+    const box = $('#recomp-opt-list');
+    if (!box) return;
+    if (!vmemState.recomps.length) {
+      box.innerHTML = `<div class="empty-state" style="padding:14px;">Nenhum Recomp Larp / VODKA / StivenLVDK detectado automaticamente. Clique em <strong>📂 Escolher Pasta</strong> para selecionar manualmente.</div>`;
+      return;
+    }
+    box.innerHTML = vmemState.recomps.map((t) => {
+      const upBad = String(t.upscalerMode || '').toLowerCase() === 'native';
+      return `
+      <div class="recomp-opt-card ${t.isOptimized ? 'optimized' : ''}">
+        <div class="recomp-opt-info">
+          <strong>${t.isOptimized ? '✅' : '🎮'} ${escapeHtml(t.name)} <span style="opacity:.65;font-weight:600;font-size:.76rem;">(${escapeHtml(t.engine)})</span></strong>
+          <span class="recomp-opt-path">${escapeHtml(t.rootDir)}</span>
+          <div class="recomp-opt-badges">
+            <span class="recomp-badge">🖥 ${escapeHtml(t.resolution)}</span>
+            <span class="recomp-badge ${upBad ? 'warn' : 'ok'}">✨ ${escapeHtml(String(t.upscaler).toUpperCase())} · ${escapeHtml(t.upscalerMode)}</span>
+            <span class="recomp-badge">📦 Stream: ${escapeHtml(t.streamBudget)}</span>
+            <span class="recomp-badge ${String(t.vrsEnabled).toLowerCase() === 'on' ? 'ok' : ''}">⚡ VRS: ${escapeHtml(t.vrsEnabled)}</span>
+            <span class="recomp-badge ${t.copySlabOptimized ? 'ok' : ''}">🧠 Copy-Slab: ${t.copySlabOptimized ? 'ON' : 'OFF'}</span>
+            ${t.gpuVramGb ? `<span class="recomp-badge">🎛 ${escapeHtml(t.gpuDetected)} (${t.gpuVramGb} GB)</span>` : ''}
+          </div>
+          <small style="display:block;margin-top:6px;font-size:0.74rem;color:var(--muted);">${escapeHtml(t.statusNote || '')}</small>
+        </div>
+        <div class="recomp-opt-btns">
+          <button class="btn-primary compact" data-recomp-apply="balanced" data-recomp-dir="${escapeHtml(t.rootDir)}">✨ Otimizar (Qualidade + FPS)</button>
+          <button class="btn-ghost compact" data-recomp-apply="ultra_vram" data-recomp-dir="${escapeHtml(t.rootDir)}">🚀 Ultra Leve (6–8 GB)</button>
+          ${t.hasBackup ? `<button class="btn-ghost compact" data-recomp-restore="${escapeHtml(t.rootDir)}">↩ Restaurar Original</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  async function scanRecompOptTargets(silent = false) {
+    const box = $('#recomp-opt-list');
+    if (box && !silent) box.innerHTML = `<div class="empty-state" style="padding:14px;">🔍 Procurando instalações de Recomps (Larp / VODKA / StivenLVDK)...</div>`;
+    const r = await invoke('recomp-opt:scan');
+    if (r?.ok) renderRecompOptTargets(r.targets || []);
+  }
+
+  $('#btn-vmem-refresh')?.addEventListener('click', async () => {
+    const r = await invoke('vmem:status');
+    if (r?.virtualMemory) renderVirtualMemoryPanel(r.virtualMemory);
+    SFX.move();
+  });
+
+  $$('[data-vmem-mode]').forEach((btn) => btn.addEventListener('click', async () => {
+    const mode = btn.dataset.vmemMode;
+    const drive = $('#vmem-drive-select')?.value || 'C';
+    const labelMap = {
+      recomp_safe: `Perfil Recomp Seguro (16–32 GB no disco ${drive}:)`,
+      recomp_heavy: `Perfil Recomp Pesado (24–48 GB no disco ${drive}:)`,
+      auto: 'Gerenciado automaticamente pelo Windows'
+    };
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Aplicando (UAC)...';
+    const r = await invoke('vmem:apply-pagefile', { mode, drive });
+    btn.disabled = false;
+    btn.textContent = origTxt;
+    if (r?.virtualMemory) renderVirtualMemoryPanel(r.virtualMemory);
+    if (r?.ok) {
+      SFX.confirm();
+      showToast('Memória Virtual Atualizada 🧠', r.message || `${labelMap[mode]} aplicado!`);
+    } else {
+      SFX.back();
+      showToast('Memória Virtual', r?.message || 'Não foi possível aplicar a configuração.');
+    }
+  }));
+
+  $('#btn-recomp-opt-scan')?.addEventListener('click', () => {
+    SFX.move();
+    scanRecompOptTargets(false);
+  });
+
+  $('#btn-recomp-opt-pick')?.addEventListener('click', async () => {
+    const r = await invoke('recomp-opt:pick-folder');
+    if (r?.canceled) return;
+    if (r?.targets) renderRecompOptTargets(r.targets);
+    SFX.confirm();
+    if (r?.message) showToast('Otimizador de Recomps', r.message);
+  });
+
+  $('#recomp-opt-list')?.addEventListener('click', async (ev) => {
+    const applyBtn = ev.target.closest('[data-recomp-apply]');
+    if (applyBtn) {
+      const preset = applyBtn.dataset.recompApply;
+      const rootDir = applyBtn.dataset.recompDir;
+      const orig = applyBtn.textContent;
+      applyBtn.disabled = true;
+      applyBtn.textContent = '⏳ Otimizando...';
+      const r = await invoke('recomp-opt:apply', { rootDir, preset });
+      applyBtn.disabled = false;
+      applyBtn.textContent = orig;
+      if (r?.ok) {
+        SFX.confirm();
+        showToast('Recomp Otimizado ✨', r.message || 'Perfil aplicado com backup!');
+        await scanRecompOptTargets(true);
+      } else {
+        SFX.back();
+        showToast('Erro ao otimizar', r?.message || 'Falha ao aplicar perfil.');
+      }
+      return;
+    }
+    const restBtn = ev.target.closest('[data-recomp-restore]');
+    if (restBtn) {
+      const rootDir = restBtn.dataset.recompRestore;
+      restBtn.disabled = true;
+      const r = await invoke('recomp-opt:restore', { rootDir });
+      restBtn.disabled = false;
+      if (r?.ok) {
+        SFX.confirm();
+        showToast('Backup Restaurado ↩', r.message || 'Configurações originais restauradas!');
+        await scanRecompOptTargets(true);
+      } else {
+        SFX.back();
+        showToast('Restauração', r?.message || 'Não foi possível restaurar.');
+      }
+    }
+  });
+
   // ═══════════════════ FRAME GENERATION (MFG SUPER MOTION — v3.1.0 Phase 3) ═══════════════════
   const fgState = {
     status: null
@@ -11041,6 +11201,8 @@
       if (data.quickResume) renderQuickResumeUi(data.quickResume);
       if (data.hotkeys) renderHotkeysList(data.hotkeys);
       if (data.optimizer) renderOptimizerRam(data.optimizer.ram, data.optimizer.config);
+      if (data.virtualMemory) renderVirtualMemoryPanel(data.virtualMemory);
+      setTimeout(() => scanRecompOptTargets(true), 1800);
       if (data.frameGen) renderFrameGenPanel(data.frameGen);
       if (data.cloudSync) renderCloudSyncPanel(data.cloudSync);
       state.portable = !!data.portable;
