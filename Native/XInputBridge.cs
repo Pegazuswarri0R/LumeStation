@@ -43,6 +43,27 @@ public sealed class XInputBridge : IDisposable
     [DllImport("xinput1_4.dll", EntryPoint = "XInputGetBatteryInformation")]
     private static extern uint XInputGetBatteryInformation(uint dwUserIndex, byte devType, out XInputBatteryInformation pBatteryInformation);
 
+    [DllImport("xinput1_4.dll", EntryPoint = "XInputEnable")]
+    private static extern void XInputEnable([MarshalAs(UnmanagedType.Bool)] bool enable);
+
+    [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+    private static extern uint XInputGetState910(uint dwUserIndex, out XInputState pState);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOYINFOEX
+    {
+        public int dwSize;
+        public int dwFlags;
+        public int dwXpos, dwYpos, dwZpos, dwRpos, dwUpos, dwVpos;
+        public int dwButtons;
+        public int dwButtonNumber;
+        public int dwPOV;
+        public int dwReserved1, dwReserved2;
+    }
+
+    [DllImport("winmm.dll")]
+    private static extern uint joyGetPosEx(uint uJoyID, ref JOYINFOEX pji);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MOUSEINPUT
     {
@@ -125,13 +146,32 @@ public sealed class XInputBridge : IDisposable
     private bool _useEx = true;
     private volatile bool _lowPower;
     private volatile bool _overlayNavActive;
+    private volatile bool _forceRescan;
+    private long _wakeFastPollUntil;
 
     public void SetLowPowerMode(bool lowPower) => _lowPower = lowPower;
     public void SetOverlayNavActive(bool active) => _overlayNavActive = active;
 
+    /// <summary>
+    /// Refreshes Windows XInput enumeration after S4 Hibernate / Sleep wake or WM_DEVICECHANGE
+    /// so Bluetooth and USB wireless dongles (Xbox / GameSir / 8BitDo / DualSense) are detected immediately.
+    /// </summary>
+    public void RefreshAfterWake(bool resetConnectedState = false)
+    {
+        try { XInputEnable(true); } catch { }
+        _lowPower = false;
+        _forceRescan = true;
+        if (resetConnectedState)
+        {
+            ConnectedSlot = -1;
+        }
+        _wakeFastPollUntil = Environment.TickCount64 + 60_000;
+    }
+
     public event Action<string>? OnAction;
     public event Action? OnGuidePressed;
     public event Action? OnQuickComboPressed;
+    public event Action? OnQamUpComboPressed;
     public event Action? OnScreenshotComboPressed;
     public event Action? OnRightStickMouseActive;
     public event Action<bool, int, string>? OnConnectionChanged;
@@ -181,6 +221,40 @@ public sealed class XInputBridge : IDisposable
 
     private bool TryRead(out ushort buttons, out XInputGamepad rawPad, out int slot)
     {
+        bool wakeWindow = Environment.TickCount64 < _wakeFastPollUntil;
+        if (_forceRescan || wakeWindow)
+        {
+            if (_forceRescan)
+            {
+                _forceRescan = false;
+                try { XInputEnable(true); } catch { }
+            }
+            for (uint i = 0; i < 4; i++)
+            {
+                if (TryReadSlot(i, out buttons, out rawPad))
+                {
+                    slot = (int)i;
+                    return true;
+                }
+            }
+            // Fallback: probe xinput9_1_0.dll & winmm joyGetPosEx (helps USB/BT GameSir & DInput adapters right after S4 wake!)
+            for (uint i = 0; i < 4; i++)
+            {
+                if (TryReadSlot910(i, out buttons, out rawPad))
+                {
+                    slot = (int)i;
+                    return true;
+                }
+            }
+            if (TryReadWinMmJoystick(out buttons, out rawPad, out slot))
+                return true;
+
+            buttons = 0;
+            rawPad = default;
+            slot = -1;
+            return false;
+        }
+
         // Fast path: if a controller is already connected, poll ONLY its active slot first (avoids 3x USB HID checks)
         if (IsConnected && ConnectedSlot is >= 0 and < 4)
         {
@@ -201,6 +275,70 @@ public sealed class XInputBridge : IDisposable
             }
         }
 
+        buttons = 0;
+        rawPad = default;
+        slot = -1;
+        return false;
+    }
+
+    private bool TryReadSlot910(uint i, out ushort buttons, out XInputGamepad rawPad)
+    {
+        try
+        {
+            if (XInputGetState910(i, out var state) == 0)
+            {
+                rawPad = state.Gamepad;
+                ushort b = state.Gamepad.wButtons;
+                if (!_lowPower)
+                {
+                    if (state.Gamepad.sThumbLY > StickDeadzone) b |= BTN_UP;
+                    if (state.Gamepad.sThumbLY < -StickDeadzone) b |= BTN_DOWN;
+                    if (state.Gamepad.sThumbLX < -StickDeadzone) b |= BTN_LEFT;
+                    if (state.Gamepad.sThumbLX > StickDeadzone) b |= BTN_RIGHT;
+                }
+                buttons = b;
+                return true;
+            }
+        }
+        catch { }
+        buttons = 0;
+        rawPad = default;
+        return false;
+    }
+
+    private bool TryReadWinMmJoystick(out ushort buttons, out XInputGamepad rawPad, out int slot)
+    {
+        try
+        {
+            for (uint id = 0; id < 4; id++)
+            {
+                var info = new JOYINFOEX { dwSize = Marshal.SizeOf<JOYINFOEX>(), dwFlags = 0xFF };
+                if (joyGetPosEx(id, ref info) == 0)
+                {
+                    ushort b = 0;
+                    if ((info.dwButtons & 0x0001) != 0) b |= BTN_A;
+                    if ((info.dwButtons & 0x0002) != 0) b |= BTN_B;
+                    if ((info.dwButtons & 0x0004) != 0) b |= BTN_X;
+                    if ((info.dwButtons & 0x0008) != 0) b |= BTN_Y;
+                    if ((info.dwButtons & 0x0010) != 0) b |= BTN_LB;
+                    if ((info.dwButtons & 0x0020) != 0) b |= BTN_RB;
+                    if ((info.dwButtons & 0x0040) != 0) b |= BTN_BACK;
+                    if ((info.dwButtons & 0x0080) != 0) b |= BTN_START;
+                    if (info.dwPOV != 65535)
+                    {
+                        if (info.dwPOV is >= 31500 or <= 4500) b |= BTN_UP;
+                        else if (info.dwPOV is >= 13500 and <= 22500) b |= BTN_DOWN;
+                        else if (info.dwPOV is > 4500 and < 13500) b |= BTN_RIGHT;
+                        else if (info.dwPOV is > 22500 and < 31500) b |= BTN_LEFT;
+                    }
+                    rawPad = new XInputGamepad { wButtons = b };
+                    buttons = b;
+                    slot = (int)id;
+                    return true;
+                }
+            }
+        }
+        catch { }
         buttons = 0;
         rawPad = default;
         slot = -1;
@@ -272,6 +410,7 @@ public sealed class XInputBridge : IDisposable
         long guideDownAt = 0;
         bool comboFired = false;
         bool quickComboFired = false;
+        bool qamUpComboFired = false;
         bool screenshotComboFired = false;
         var held = new Dictionary<string, (long Since, long LastRepeat)>();
 
@@ -344,6 +483,19 @@ public sealed class XInputBridge : IDisposable
                 else if (!comboNow)
                 {
                     comboFired = false;
+                }
+
+                // Top Quick Access Bar combo: LB + RB + Digital D-Pad Up (strictly uses rawPad.wButtons so left stick never misfires!)
+                const ushort QamUpComboMask = BTN_LB | BTN_RB | BTN_UP;
+                bool qamUpNow = (rawPad.wButtons & QamUpComboMask) == QamUpComboMask;
+                if (qamUpNow && !qamUpComboFired)
+                {
+                    qamUpComboFired = true;
+                    OnQamUpComboPressed?.Invoke();
+                }
+                else if (!qamUpNow)
+                {
+                    qamUpComboFired = false;
                 }
 
                 // Quick combo: LB + RB + Start (works globally even during games!)
@@ -495,8 +647,9 @@ public sealed class XInputBridge : IDisposable
                 // Ignore transient DLL errors and continue polling
             }
 
-            // Adaptive sleep: 650ms disconnected, 180ms gaming/hibernated (28ms if QAM overlay open), 16ms Right Stick mouse, 28ms navigating
-            int sleepMs = !IsConnected ? 650 : (_overlayNavActive ? 28 : (_lowPower ? 180 : (rightStickActive ? 16 : 28)));
+            // Adaptive sleep: 120ms during wake controller reconnect window, 650ms disconnected, 180ms gaming, 28ms QAM/nav, 16ms Right Stick mouse
+            bool wakeFast = Environment.TickCount64 < _wakeFastPollUntil;
+            int sleepMs = !IsConnected ? (wakeFast ? 120 : 650) : (_overlayNavActive ? 28 : (_lowPower ? 180 : (rightStickActive ? 16 : 28)));
             Thread.Sleep(sleepMs);
         }
 

@@ -49,6 +49,11 @@ public sealed class LibraryScanner
     private DateTimeOffset _lastLaunchedAt = DateTimeOffset.MinValue;
 
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint WM_DEVICECHANGE = 0x0219;
+    private const int DBT_DEVNODES_CHANGED = 0x0007;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     private const int SW_RESTORE = 9;
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -56,6 +61,38 @@ public sealed class LibraryScanner
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IApplicationActivationManager
+    {
+        IntPtr ActivateApplication([In] string appUserModelId, [In] string? arguments, [In] uint options, [Out] out uint processId);
+    }
+
+    private static bool TryActivateUwpAppCom(string appUserModelId, out int pid)
+    {
+        pid = 0;
+        try
+        {
+            var t = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"));
+            if (t == null) return false;
+            var mgr = Activator.CreateInstance(t) as IApplicationActivationManager;
+            if (mgr == null) return false;
+            try
+            {
+                mgr.ActivateApplication(appUserModelId, null, 0, out uint rawPid);
+                pid = (int)rawPid;
+                return true;
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(mgr);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
@@ -1101,7 +1138,18 @@ public sealed class LibraryScanner
 
                 if (uri.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                 {
-                    Process.Start(new ProcessStartInfo("explorer.exe", uri) { UseShellExecute = true });
+                    // Launch UWP / Xbox / Microsoft Store apps directly via Windows COM IApplicationActivationManager
+                    // so they work reliably EVEN in True Console OS Shell Mode (when explorer.exe is not running!)
+                    const string prefix = "shell:AppsFolder\\";
+                    bool activated = false;
+                    if (uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var aumid = uri[prefix.Length..].Trim();
+                        if (!string.IsNullOrWhiteSpace(aumid))
+                            activated = TryActivateUwpAppCom(aumid, out var pid);
+                    }
+                    if (!activated)
+                        Process.Start(new ProcessStartInfo("explorer.exe", uri) { UseShellExecute = true });
                 }
                 else
                 {
@@ -1461,7 +1509,7 @@ public sealed class LibraryScanner
             : (false, $"Não foi possível encerrar {running.Name ?? "o jogo"} (execute o LumeStation como Admin se o jogo usar anti-cheat elevado).");
     }
 
-    public bool FocusRunningGame()
+    public bool FocusRunningGame(bool notifyDeviceChange = false)
     {
         var running = GetRunningGame();
         if (!running.Running) return false;
@@ -1480,6 +1528,12 @@ public sealed class LibraryScanner
                     {
                         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
                         SetForegroundWindow(h);
+                        if (notifyDeviceChange)
+                        {
+                            // Prompt DirectInput / SDL2 / XInput / Unity / Unreal inside the resumed game
+                            // to re-enumerate the freshly reconnected controller!
+                            PostMessage(h, WM_DEVICECHANGE, (IntPtr)DBT_DEVNODES_CHANGED, IntPtr.Zero);
+                        }
                         return true;
                     }
                 }

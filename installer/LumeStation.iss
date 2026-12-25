@@ -3,7 +3,7 @@
 ; Supports silent auto-update with automatic restart (/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "4.0.3"
+  #define MyAppVersion "4.1.0"
 #endif
 
 [Setup]
@@ -49,6 +49,7 @@ Name: "startupicon"; Description: "Iniciar LumeStation automaticamente com o Win
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "Data\*,Data,Data.*,*.rar,*.zip,portable.flag"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\LumeStation"; Filename: "{app}\LumeStation.exe"; IconFilename: "{app}\assets\lume.ico"

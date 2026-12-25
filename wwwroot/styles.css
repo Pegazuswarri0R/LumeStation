@@ -8956,6 +8956,289 @@ body[data-aspect="square-4x3"] .hero-title {
   text-align: center;
 }
 
+/* ═══════════ CONSOLE OS REAL SHELL, POWER MENU, BOOT CHOOSER & MANUAL ═══════════ */
+.cos-shell-highlight {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.14), rgba(168, 85, 247, 0.10)) !important;
+  border: 1px solid rgba(96, 165, 250, 0.36) !important;
+  border-radius: 13px;
+  padding: 12px 14px !important;
+}
+
+.help-search-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 0.80rem;
+}
+.help-table th,
+.help-table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.help-table th {
+  color: #7dd3fc;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* Power Menu Modal */
+.pwr-modal-card {
+  width: min(680px, 92vw) !important;
+}
+.pwr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  margin: 12px 0 14px;
+}
+.pwr-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding: 16px 12px;
+  border-radius: 14px;
+  background: rgba(16, 22, 36, 0.85);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.18s ease, background 0.18s ease;
+}
+.pwr-tile:hover,
+.pwr-tile.pad-focus {
+  transform: translateY(-3px);
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.15);
+}
+.pwr-tile.accent {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.10);
+}
+.pwr-tile.warn:hover,
+.pwr-tile.warn.pad-focus {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+}
+.pwr-tile.danger:hover,
+.pwr-tile.danger.pad-focus {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+}
+.pwr-ico { font-size: 1.65rem; line-height: 1; }
+.pwr-tile strong { font-size: 0.90rem; }
+.pwr-tile small { font-size: 0.72rem; color: var(--muted); }
+.pwr-sys-row {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* 5-Second Dual-Choice Boot Chooser Overlay */
+.boot-chooser-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99990;
+  background: radial-gradient(ellipse at 50% 25%, #111c36 0%, #050812 72%, #02040a 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.boot-chooser-card {
+  width: min(820px, 94vw);
+  padding: 28px 30px;
+  border-radius: 22px;
+  background: rgba(12, 17, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.boot-chooser-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.boot-chooser-head h2 {
+  font-size: 1.5rem;
+  margin-top: 2px;
+}
+.boot-chooser-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.boot-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 8px;
+  padding: 22px 20px;
+  border-radius: 16px;
+  background: rgba(20, 27, 46, 0.75);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.boot-opt.active,
+.boot-opt:hover {
+  transform: translateY(-4px);
+  border-color: #38bdf8;
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.28), rgba(14, 22, 42, 0.92));
+  box-shadow: 0 18px 40px rgba(37, 99, 235, 0.32);
+}
+.boot-opt-ico { font-size: 2.2rem; line-height: 1; }
+.boot-opt strong { font-size: 1.1rem; }
+.boot-opt small { font-size: 0.80rem; color: rgba(203, 213, 225, 0.82); line-height: 1.4; }
+.boot-opt-badge {
+  margin-top: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.boot-chooser-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 0.80rem;
+  color: var(--muted);
+}
+
+/* LUMI Step 4 Compact Modes Mini-Guide */
+.ob-modes-mini {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 10px 0 14px;
+  text-align: left;
+}
+.ob-modes-mini > div {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ob-modes-mini strong { font-size: 0.78rem; color: #f8fafc; }
+.ob-modes-mini span { font-size: 0.70rem; color: var(--muted); line-height: 1.35; }
+
+/* Quick Resume Wake Pause Overlay */
+.qr-wake-card {
+  width: min(760px, 94vw);
+  padding: 26px 28px;
+  border-radius: 22px;
+  background: linear-gradient(150deg, rgba(16, 26, 46, 0.96), rgba(8, 12, 22, 0.96));
+  border: 1.5px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.88), 0 0 40px rgba(37, 99, 235, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.qr-wake-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.qr-wake-badge {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  background: rgba(250, 204, 21, 0.16);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.42);
+}
+.qr-wake-pad-pill {
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  transition: all 0.2s ease;
+}
+.qr-wake-pad-pill.waiting {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  animation: qrPulse 1.8s ease-in-out infinite;
+}
+.qr-wake-pad-pill.ready {
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  box-shadow: 0 0 18px rgba(34, 197, 94, 0.28);
+}
+@keyframes qrPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+.qr-wake-hero {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.qr-wake-cover {
+  width: 92px;
+  height: 128px;
+  border-radius: 13px;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  flex-shrink: 0;
+}
+.qr-wake-info h2 {
+  font-size: 1.5rem;
+  font-weight: 900;
+  margin-bottom: 6px;
+}
+.qr-wake-info p {
+  font-size: 0.86rem;
+  color: rgba(226, 232, 240, 0.85);
+  line-height: 1.5;
+}
+.qr-wake-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.qr-wake-primary {
+  flex: 1;
+  min-width: 240px;
+  padding: 12px 18px !important;
+  font-size: 0.92rem !important;
+}
+.qr-wake-primary.ready {
+  background: linear-gradient(135deg, #22c55e, #10b981) !important;
+  color: #04130a !important;
+  box-shadow: 0 10px 28px rgba(34, 197, 94, 0.38);
+}
+
 /* ═══════════════════ SKIN: PS3 / PSP XMB (XROSSMEDIABAR) ═══════════════════ */
 body[data-skin="xmb"] .pad-focus {
   outline: 2px solid #e0f2fe !important;

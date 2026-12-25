@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.0.3 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.1.0 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -1838,7 +1838,8 @@
               <p class="cos-sub">Use o LumeStation como um sistema operacional de console e acione Live, Gravação, Modo Jogo, FPS, Limpeza de RAM e Gerador de Quadros de dentro de qualquer jogo sem dar Alt+Tab!</p>
             </div>
             <div class="cos-head-actions">
-              <button id="btn-cos-test-qam" class="btn-primary compact">🎛 Testar Barra Superior</button>
+              <button id="btn-cos-test-qam" class="btn-primary compact">🎛 Barra Superior</button>
+              <button id="btn-cos-test-bootchooser" class="btn-ghost compact" title="Pré-visualizar a tela de escolha LumeStation / Windows do boot">🧭 Testar Tela Boot</button>
               <button id="btn-cos-desktop" class="btn-ghost compact" title="Atalho de emergência: Ctrl + Alt + Shift + D">🖥 Ir para Windows</button>
             </div>
           </div>
@@ -1853,10 +1854,24 @@
             </div>
             <div class="setting-row">
               <div>
-                <strong>🚀 Iniciar com o Windows</strong>
-                <small>Abre o LumeStation automaticamente ao ligar o PC (em modo Console OS se ativado)</small>
+                <strong>🚀 Iniciar com o Windows (Modo Normal)</strong>
+                <small>Abre o LumeStation automaticamente junto com o Windows (mantém a Área de Trabalho carregada)</small>
               </div>
               <button id="toggle-cos-startup" class="toggle-btn">Desligado</button>
+            </div>
+            <div class="setting-row wide cos-shell-highlight">
+              <div>
+                <strong>🔥 Modo Console OS Real — Substituir Área de Trabalho no Boot (Estilo Steam Deck)</strong>
+                <small id="cos-shell-desc">Inicia o PC <strong>direto no LumeStation sem carregar a Área de Trabalho (explorer.exe)</strong>, liberando mais RAM/CPU. Seguro (apenas na sua conta de usuário) com <strong>proteção anti-tela-preta</strong>: ao fechar ou clicar em <em>Ir para o Windows</em> (<code>Ctrl+Alt+Shift+D</code>), o Windows carrega na hora!</small>
+              </div>
+              <button id="toggle-cos-shell" class="toggle-btn">Desligado</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <strong>🧭 Tela de Escolha no Boot (5s: LumeStation ou Windows)</strong>
+                <small>No Modo Shell Real, exibe por 5 segundos uma tela estilo dual-boot (navegável pelo controle) para escolher entre LumeStation ou Windows Desktop</small>
+              </div>
+              <button id="toggle-cos-bootchooser" class="toggle-btn on">Ligado</button>
             </div>
             <div class="setting-row">
               <div>
@@ -1872,13 +1887,38 @@
               </div>
               <button id="toggle-cos-returngame" class="toggle-btn on">Ligado</button>
             </div>
+            <div class="setting-row wide">
+              <div>
+                <strong>⚡ Quick Resume (Estilo Xbox — Hibernação S4 &amp; Pausa Instantânea 0% CPU)</strong>
+                <small id="qr-hib-desc">Hiberna o PC/Portátil no SSD com <strong>0% de gasto de bateria na mochila</strong> e retoma seu jogo exatamente de onde parou ao ligar, com <strong>proteção automática anti-cheat</strong>.</small>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span id="qr-hib-badge" class="meta-chip">Verificando S4...</span>
+                <button id="btn-qr-enable-hib" class="btn-primary compact hidden" title="Ativa a Hibernação S4 do Windows (powercfg /hibernate on)">⚡ Ativar Hibernação</button>
+                <button id="btn-qr-hib-now" class="btn-ghost compact">⚡ Quick Resume Agora</button>
+              </div>
+            </div>
+            <div class="setting-row wide">
+              <div>
+                <strong>⚙ Controles Rápidos do Sistema &amp; Energia (Sem precisar ir ao Desktop)</strong>
+                <small>Acesse Wi-Fi, Bluetooth (controles), Som, Vídeo e Menu de Energia direto do LumeStation</small>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn-ghost compact" data-win-cfg="wifi">📶 Wi-Fi</button>
+                <button class="btn-ghost compact" data-win-cfg="bluetooth">🦷 Bluetooth</button>
+                <button class="btn-ghost compact" data-win-cfg="sound">🔊 Som</button>
+                <button class="btn-ghost compact" data-win-cfg="display">🖥 Vídeo</button>
+                <button id="btn-cos-open-power" class="btn-primary compact">⏻ Energia</button>
+              </div>
+            </div>
             <div class="setting-row" style="grid-column: 1 / -1;">
               <div>
                 <strong>🎮 Botão no Controle para Barra Superior Rápida (Sobreposta no Jogo)</strong>
-                <small>1 toque no Guide abre a barra sobreposta no jogo (<code>LB+RB+Start</code> traz o LumeStation completo)</small>
+                <small>Padrão: <code>LB + RB + ▲ (Pad Digital)</code> abre a barra sobreposta no jogo (<code>LB+RB+Start</code> traz o LumeStation completo)</small>
               </div>
               <div class="seg-group" id="hk-gamepad-qam-picker">
-                <button data-gp-qam="guide_qam" class="active">🎮 1 Toque no Guide</button>
+                <button data-gp-qam="lb_rb_up" class="active">🎮 LB + RB + ▲ (D-Pad)</button>
+                <button data-gp-qam="guide_qam">1 Toque no Guide</button>
                 <button data-gp-qam="lb_rb_start">LB + RB + Start</button>
                 <button data-gp-qam="disabled">Desativado</button>
               </div>
@@ -2023,7 +2063,9 @@
         <p id="central-running-sub">Inicie qualquer título da sua biblioteca para monitorar aqui.</p>
         <div id="central-running-actions" class="central-btn-row hidden">
           <button id="btn-focus-running" class="btn-primary compact">▶ Voltar ao Jogo</button>
-          <button id="btn-close-running" class="btn-ghost danger compact">⏹ Encerrar Jogo</button>
+          <button id="btn-qr-suspend" class="btn-ghost compact" title="Congela o jogo instantaneamente com 0% CPU (protegido contra anti-cheat)">⏸ Pausar (0% CPU)</button>
+          <button id="btn-qr-hibernate" class="btn-ghost compact" title="Hiberna o PC/Portátil (S4 · 0% bateria) e retoma este jogo ao ligar">⚡ Quick Resume</button>
+          <button id="btn-close-running" class="btn-ghost danger compact">⏹ Encerrar</button>
         </div>
       </div>
 
@@ -2061,13 +2103,18 @@
       </div>
 
       <div class="central-card">
-        <span class="central-label">SISTEMA</span>
+        <span class="central-label">SISTEMA &amp; CONEXÕES</span>
         <div id="central-sys" class="central-sys"></div>
+        <div class="central-btn-row" style="margin-top:8px;">
+          <button class="btn-ghost compact" data-win-cfg="wifi">📶 Wi-Fi</button>
+          <button class="btn-ghost compact" data-win-cfg="bluetooth">🦷 Bluetooth</button>
+          <button class="btn-ghost compact" data-win-cfg="sound">🔊 Som</button>
+        </div>
       </div>
 
       <div class="central-power">
-        <button id="btn-minimize" class="btn-ghost">Minimizar</button>
-        <button id="btn-quit" class="btn-ghost danger">Sair do LumeStation</button>
+        <button id="btn-minimize" class="btn-ghost">🖥 Windows</button>
+        <button id="btn-central-power" class="btn-ghost danger">⏻ Energia / Sair</button>
       </div>
     </div>
   </aside>
@@ -2663,26 +2710,140 @@
     </div>
   </div>
 
-  <!-- Modal: Central de Ajuda Contextual (F1 / Botão ❓) -->
+  <!-- Modal: Manual Oficial & Central de Ajuda Interativa (F1 / Botão ❓) -->
   <div id="help-modal" class="modal-backdrop hidden">
-    <div class="modal-card wide help-modal-card" role="dialog" aria-label="Central de Ajuda do LumeStation">
+    <div class="modal-card wide help-modal-card" role="dialog" aria-label="Manual Oficial do LumeStation">
       <div class="modal-head">
         <div>
-          <h3>❓ Central de Ajuda &amp; Guias do LumeStation</h3>
-          <p>Passo a passo prático de cada aba — incluindo Moonlight na TV LG/Samsung/Xbox, Tela Virtual, Live, HandBrake e Portáteis.</p>
+          <h3>📖 Manual Oficial &amp; Central de Ajuda — LumeStation</h3>
+          <p>Guia completo e interativo de todas as funções: Modo OS Real (estilo Steam Deck), Modo Jogo, FPS Gen, Live Automática, Jogo Remoto, Consoles, Capas e Horas Jogadas.</p>
         </div>
         <button id="btn-help-close" class="icon-btn">✕</button>
       </div>
+      <div class="help-search-bar">
+        <input id="help-search" class="search-input compact" type="search" placeholder="🔍 Pesquisar no manual (ex: modo os, boot, obs, xbox, bios, capas, horas, bluetooth)..." style="flex:1; max-width:none;" />
+      </div>
       <div class="help-layout">
         <nav class="help-nav" id="help-nav">
-          <button class="help-nav-btn active" data-help-sec="transmitir">📡 TV LG/Samsung/Xbox &amp; Tela Virtual</button>
-          <button class="help-nav-btn" data-help-sec="live">🔴 Live, Mixer WASAPI &amp; HandBrake</button>
-          <button class="help-nav-btn" data-help-sec="inicio">🎮 Jogos, Skins &amp; Botão X</button>
-          <button class="help-nav-btn" data-help-sec="lojas">🛒 Lojas BR, Biblioteca &amp; Recomps</button>
-          <button class="help-nav-btn" data-help-sec="multimidia">📺 Multimídia &amp; PIP Sem Bordas</button>
-          <button class="help-nav-btn" data-help-sec="portateis">📱 Portáteis (Legion Go / Ally / Deck)</button>
+          <button class="help-nav-btn active" data-help-sec="modos">🧭 Início &amp; 3 Modos do Topo</button>
+          <button class="help-nav-btn" data-help-sec="consoleos">🎮 Console OS, Boot &amp; Energia</button>
+          <button class="help-nav-btn" data-help-sec="quickresume">⚡ Quick Resume (Portáteis &amp; PC)</button>
+          <button class="help-nav-btn" data-help-sec="atalhos">⌨ Atalhos Controle &amp; Teclado</button>
+          <button class="help-nav-btn" data-help-sec="live">🔴 Live, Multistream &amp; Título Auto</button>
+          <button class="help-nav-btn" data-help-sec="transmitir">📡 Jogo Remoto (TV / Xbox / Moonlight)</button>
+          <button class="help-nav-btn" data-help-sec="consoles">🕹 Consoles, Emuladores &amp; Recomps</button>
+          <button class="help-nav-btn" data-help-sec="lojas">🛒 Lojas, Capas, Horas &amp; Saves</button>
+          <button class="help-nav-btn" data-help-sec="multimidia">📺 Multimídia, IPTV &amp; Portáteis</button>
         </nav>
         <div id="help-content" class="help-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Menu de Energia do Console (⏻ Ir para Windows / Sair / Suspender / Reiniciar / Desligar) -->
+  <div id="power-menu-modal" class="modal-backdrop hidden">
+    <div class="modal-card pwr-modal-card" role="dialog" aria-label="Menu de Energia do Console">
+      <div class="modal-head">
+        <div>
+          <h3>⏻ Menu de Energia &amp; Sistema</h3>
+          <p id="pwr-modal-sub">Escolha para onde ir — no Modo Shell Real, voltar ao Windows carrega a Área de Trabalho na hora.</p>
+        </div>
+        <button id="btn-pwr-close" class="icon-btn">✕</button>
+      </div>
+      <div class="pwr-grid" id="pwr-grid">
+        <button class="pwr-tile accent" data-pwr-act="quickresume">
+          <span class="pwr-ico">⚡</span>
+          <strong>Quick Resume (Hibernar)</strong>
+          <small id="pwr-qr-sub">Salva RAM/jogo no SSD · 0% bateria</small>
+        </button>
+        <button class="pwr-tile accent" data-pwr-act="desktop">
+          <span class="pwr-ico">🖥</span>
+          <strong>Ir para o Windows</strong>
+          <small>Abre a Área de Trabalho (Desktop)</small>
+        </button>
+        <button class="pwr-tile" data-pwr-act="quit">
+          <span class="pwr-ico">🚪</span>
+          <strong>Sair do LumeStation</strong>
+          <small>Encerra o aplicativo com segurança</small>
+        </button>
+        <button class="pwr-tile" data-pwr-act="sleep">
+          <span class="pwr-ico">🌙</span>
+          <strong>Suspender PC</strong>
+          <small>Modo espera de baixo consumo</small>
+        </button>
+        <button class="pwr-tile warn" data-pwr-act="restart">
+          <span class="pwr-ico">↻</span>
+          <strong>Reiniciar PC</strong>
+          <small>Reinicia o computador agora</small>
+        </button>
+        <button class="pwr-tile danger" data-pwr-act="shutdown">
+          <span class="pwr-ico">⏻</span>
+          <strong>Desligar PC</strong>
+          <small>Desliga o computador com segurança</small>
+        </button>
+      </div>
+      <div class="pwr-sys-row">
+        <button class="btn-ghost compact" data-win-cfg="wifi">📶 Wi-Fi</button>
+        <button class="btn-ghost compact" data-win-cfg="bluetooth">🦷 Bluetooth</button>
+        <button class="btn-ghost compact" data-win-cfg="sound">🔊 Som</button>
+        <button class="btn-ghost compact" data-win-cfg="display">🖥 Vídeo</button>
+        <button id="btn-pwr-manual" class="btn-ghost compact">📖 Manual (F1)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Quick Resume Wake Pause Overlay (Waits for Controller Reconnect + Player Confirm!) -->
+  <div id="qr-wake-modal" class="boot-chooser-backdrop hidden" role="dialog" aria-label="Quick Resume — Jogo Pausado">
+    <div class="qr-wake-card">
+      <div class="qr-wake-top">
+        <span class="qr-wake-badge">⚡ QUICK RESUME · JOGO PAUSADO</span>
+        <span id="qr-wake-pad-pill" class="qr-wake-pad-pill waiting">🔴 Aguardando reconexão do controle...</span>
+      </div>
+      <div class="qr-wake-hero">
+        <img id="qr-wake-cover" class="qr-wake-cover" src="./lume-icon.svg" alt="" />
+        <div class="qr-wake-info">
+          <h2 id="qr-wake-title">Seu Jogo</h2>
+          <p id="qr-wake-desc">Seu jogo foi mantido em <strong>PAUSE seguro (0% CPU)</strong> durante a hibernação. Ligue seu controle agora — assim que conectar, aperte <strong>Ⓐ / Start</strong> para despausar e voltar exatamente de onde parou!</p>
+        </div>
+      </div>
+      <div class="qr-wake-actions">
+        <button id="btn-qr-wake-resume" class="btn-primary qr-wake-primary">⏳ Aguardando Controle... (ou clique p/ Teclado)</button>
+        <button id="btn-qr-wake-rescan" class="btn-ghost compact" title="Força nova busca XInput em todos os slots">↻ Re-escanear Controle</button>
+        <button class="btn-ghost compact" data-win-cfg="bluetooth" title="Abrir configurações Bluetooth do Windows">🦷 Bluetooth</button>
+        <button id="btn-qr-wake-close-game" class="btn-ghost danger compact">⏹ Encerrar Jogo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen 5-Second Dual-Choice Boot Overlay (Console OS vs Windows Desktop — Gamepad & Keyboard ready!) -->
+  <div id="shell-boot-chooser" class="boot-chooser-backdrop hidden" role="dialog" aria-label="Escolha de Inicialização do Sistema">
+    <div class="boot-chooser-card">
+      <div class="boot-chooser-head">
+        <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
+        <div>
+          <span class="ob-kicker">CONSOLE OS · ESCOLHA DE INICIALIZAÇÃO</span>
+          <h2>Como deseja iniciar este PC?</h2>
+        </div>
+      </div>
+
+      <div class="boot-chooser-grid">
+        <button id="btn-boot-lume" class="boot-opt active" data-boot-opt="lume">
+          <span class="boot-opt-ico">🎮</span>
+          <strong>LumeStation (Console OS)</strong>
+          <small>Entra direto nos seus jogos em tela cheia, sem carregar o Desktop do Windows</small>
+          <span class="boot-opt-badge">Padrão · Enter / Ⓐ</span>
+        </button>
+        <button id="btn-boot-windows" class="boot-opt" data-boot-opt="windows">
+          <span class="boot-opt-ico">🖥</span>
+          <strong>Windows (Área de Trabalho)</strong>
+          <small>Carrega o Desktop normal do Windows (explorer.exe) e fecha o LumeStation</small>
+          <span class="boot-opt-badge">Modo Desktop</span>
+        </button>
+      </div>
+
+      <div class="boot-chooser-footer">
+        <div class="disk-bar" style="height:6px; flex:1;"><div id="boot-countdown-bar" class="disk-bar-used" style="width:100%"></div></div>
+        <span id="boot-countdown-txt">Entrando no LumeStation em 5s... (← → ou Controle para trocar)</span>
       </div>
     </div>
   </div>
@@ -2829,11 +2990,16 @@
           <div class="ob-ready-ico">🚀</div>
           <h3>Tudo pronto para jogar!</h3>
           <p id="ob-ready-summary" class="ob-desc" style="text-align:center; margin-bottom:10px;">Seu console está configurado e pronto.</p>
+          <div class="ob-modes-mini">
+            <div><strong>🚀 Modo Jogo</strong><span>Pausa processos extras e libera RAM para máximo FPS (reversível).</span></div>
+            <div><strong>🎮 Modo OS</strong><span>Tela cheia foco total + retorno ao fechar jogo (e boot direto opcional).</span></div>
+            <div><strong>⚡ FPS Gen</strong><span>Multiplica FPS (x2/x3/x4) via MFG Super Motion direto do controle.</span></div>
+          </div>
           <div class="ob-tips-row">
-            <span><kbd>Guide</kbd> / <kbd>Ctrl+Shift+G</kbd> Barra Rápida</span>
+            <span><kbd>LB+RB+▲</kbd> / <kbd>Ctrl+Shift+G</kbd> Barra Rápida</span>
             <span><kbd>F8</kbd> Trocar Skin</span>
             <span><kbd>Alt+Enter</kbd> Big Picture</span>
-            <span><kbd>F1</kbd> Ajuda</span>
+            <span><kbd>F1</kbd> Manual Completo</span>
           </div>
         </div>
       </div>
@@ -2864,7 +3030,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.0.3</span>
+    <span id="app-credit-ver" class="acb-ver">v4.1.0</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>

@@ -5,6 +5,29 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.0] — 2026-12-25
+
+### 🚀 O Maior Salto de um Sistema para PC Windows em Quick Resume + Modo Console OS Real (Estilo Steam Deck) & Manual Oficial
+> **Destaque Histórico:** A **v4.1.0** representa **o maior salto já visto em um sistema de console para PC Windows com relação ao Quick Resume** — trazendo pela primeira vez de forma integrada para Desktops e Portáteis Windows (*ROG Ally, Legion Go, MSI Claw, notebooks e PCs gamer*) **Hibernação Real S4 (0% de bateria na mochila) + Pausa Automática 0% CPU + Tela Nativa Sobreposta que aguarda seu controle reconectar antes de despausar o jogo**!
+
+- **⚡ Quick Resume Híbrido para PC & Portáteis Windows (`Services/QuickResumeService.cs`, `Overlay/QuickResumeOverlayForm.cs`, `Native/XInputBridge.cs`, `Program.cs`):**
+  - **Hibernação Real S4 (0% de gasto de bateria):** ao acionar **⚡ Quick Resume** pela Barra Rápida (`LB + RB + ▲`), pela Central LUME ou pelo Menu de Energia (`⏻`), o LumeStation salva o checkpoint das horas jogadas, pausa o jogo com segurança (`NtSuspendProcess`) e grava RAM + estado gráfico no SSD via Hibernação S4 do Windows.
+  - **Retorno Inteligente com Tela Nativa Sobreposta (`TopMost`) Aguardando Controle:** ao ligar o PC/portátil horas ou dias depois, o jogo **continua pausado com segurança** sob um card translúcido exibido por cima de qualquer jogo em tela cheia. O LumeStation re-escaneia automaticamente o controle (`XInput 1.4` + `XInput 9.1.0` + `WinMM` + `WM_DEVICECHANGE`) — assim que seu controle Bluetooth/USB reconectar, o card acende verde e basta apertar **`Ⓐ` ou `Start`** para despausar, focar o jogo e enviar sinal `WM_DEVICECHANGE` para o jogo reconhecer o controle na hora!
+  - **⏸ Pausa Instantânea (0% CPU sem hibernar):** congele qualquer jogo single-player na hora (até jogos sem botão de pausa como *Elden Ring / Dark Souls*) e retome no exato frame.
+  - **🛡️ Proteção Anti-Cheat Automática & Segurança:** detecta anti-cheats de kernel (*EasyAntiCheat, BattlEye, Vanguard, EA AntiCheat, RICOCHET, etc.*) e bloqueia automaticamente o congelamento de processo nesses jogos; também descongela automaticamente qualquer jogo caso o LumeStation seja encerrado, e oferece ativação em 1 clique da Hibernação S4 (`powercfg /hibernate on`).
+- **🔥 Modo Console OS Real — Substituir Área de Trabalho no Boot (Estilo Steam Deck) (`Services/ConsoleOsService.cs`, `Services/LibraryScanner.cs`, `Program.cs`):**
+  - Opção avançada (opt-in, apenas para a conta de usuário atual via `HKCU\...\Winlogon\Shell` — **zero alteração no sistema global nem em dual-boot Win11/Win10**) para ligar o PC **direto no LumeStation sem carregar o `explorer.exe`**, liberando mais RAM e CPU.
+  - **🧭 Tela de Escolha no Boot (5s com Controle):** ao ligar em Modo Shell Real, exibe uma tela estilo dual-boot navegável pelo controle ou teclado para escolher entre **🎮 LumeStation (Console OS)** (padrão) ou **🖥 Windows (Área de Trabalho)** — com botão **🧭 Testar Tela Boot** para pré-visualizar sem reiniciar.
+  - **🛡 Proteção Tripla Anti-Tela-Preta & Compatibilidade Xbox/UWP sem Explorer:** restaura `explorer.exe` automaticamente ao clicar em *Ir para o Windows* (`Ctrl+Alt+Shift+D`), ao fechar o LumeStation ou em qualquer falha fatal; jogos da Xbox Store / Game Pass agora abrem via COM nativa (`IApplicationActivationManager`) mesmo sem `explorer.exe`.
+- **⏻ Menu de Energia Completo & Atalhos de Sistema (`wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`):**
+  - Novo Menu de Energia (`⏻` no topo e Central LUME) 100% navegável pelo controle: **Quick Resume (Hibernar)**, **Ir para o Windows**, **Sair do LumeStation**, **Suspender**, **Reiniciar** e **Desligar PC**, além de atalhos diretos para **📶 Wi-Fi**, **🦷 Bluetooth**, **🔊 Som** e **🖥 Vídeo**.
+- **🎮 Novo Atalho Padrão da Barra Superior Rápida: `LB + RB + ▲ (Pad Digital)` (`Native/XInputBridge.cs`, `Services/GlobalHotkeyService.cs`):**
+  - Atalho dedicado no D-Pad digital (evita acionamentos acidentais pelo analógico esquerdo durante corridas/ação), mantendo também opções alternativas em *Sistema → Console OS & Controle*.
+- **📖 Manual Oficial Interativo (`F1` / `❓`) + Arquivo `MANUAL.md` (`wwwroot/index.html`, `wwwroot/app.js`, `MANUAL.md`, `installer/LumeStation.iss`):**
+  - Central de Ajuda evoluída para um **Manual Oficial completo com 9 capítulos e busca em tempo real**, cobrindo Quick Resume, Modo OS Real, 3 Botões do Topo, Atalhos, Live Automática, Jogo Remoto, Consoles/BIOS, Capas e Horas Jogadas + guia rápido integrado no assistente **LUMI** e arquivo `MANUAL.md` incluso no Instalador e no Portable.
+
+---
+
 ## [v4.0.3] — 2026-12-24
 
 ### Live Inteligente (Título/Jogo/Specs Automáticos), Abas Reorganizadas, Consoles com Logos Oficiais, Capas Web/Google & Horas Jogadas Oficiais

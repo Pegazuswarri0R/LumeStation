@@ -56,6 +56,8 @@ public sealed class LumePrefs
     public string HandheldPowerProfile { get; set; } = "balanced"; // eco | balanced | turbo
     public bool ConsoleOsMode { get; set; } = false;
     public bool StartWithWindows { get; set; } = false;
+    public bool ShellReplaceMode { get; set; } = false;
+    public bool ShellBootChooser { get; set; } = true;
     public bool AutoGameModeOnBoot { get; set; } = false;
     public bool ReturnToLumeOnGameExit { get; set; } = true;
     public string Glyphs { get; set; } = "auto";

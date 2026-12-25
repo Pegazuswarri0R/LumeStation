@@ -42,11 +42,12 @@ public sealed class GlobalHotkeysConfigDto
     public bool GlobalEnabled { get; set; } = true;
     /// <summary>
     /// Controls how the gamepad triggers the Top Quick Access Bar during games:
+    /// "lb_rb_up" (default: LB + RB + Digital D-Pad Up toggles QAM) |
     /// "guide_qam" (1 tap on Guide toggles QAM; LB+RB+Start opens full LumeStation) |
     /// "lb_rb_start" (LB+RB+Start toggles QAM; Guide opens full LumeStation) |
     /// "disabled"
     /// </summary>
-    public string GamepadQamMode { get; set; } = "guide_qam";
+    public string GamepadQamMode { get; set; } = "lb_rb_up";
     public List<HotkeyBindingDto> Bindings { get; set; } = new();
 }
 

@@ -15,12 +15,20 @@ internal static class Program
     private static void Main(string[] args)
     {
         bool startWindowed = args.Contains("--windowed", StringComparer.OrdinalIgnoreCase);
-        bool startConsoleOs = args.Contains("--console-os", StringComparer.OrdinalIgnoreCase);
+        bool startShellMode = args.Contains("--shell-mode", StringComparer.OrdinalIgnoreCase);
+        bool startConsoleOs = startShellMode || args.Contains("--console-os", StringComparer.OrdinalIgnoreCase);
+
+        // Anti-black-screen safety net: if LumeStation was booted as the Windows Shell and encounters
+        // any fatal unhandled exception, immediately restore explorer.exe before exiting.
+        AppDomain.CurrentDomain.UnhandledException += (_, _) =>
+        {
+            if (startShellMode) ConsoleOsService.EnsureExplorerRunningStatic();
+        };
 
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, _) => { /* Prevent transient COM/WebView2 abort dialogs */ };
-        Application.Run(new MainForm(startWindowed, startConsoleOs));
+        Application.Run(new MainForm(startWindowed, startConsoleOs, startShellMode));
     }
 }
 
@@ -58,6 +66,7 @@ internal sealed class MainForm : Form
     private readonly LocalAudioPlayerService _localAudio;
     private readonly GlobalHotkeyService _hotkeys;
     private readonly ConsoleOsService _consoleOs;
+    private readonly QuickResumeService _quickResume;
     private readonly FrameGenService _frameGen;
     private readonly ScreenshotService _screenshots;
     private readonly PlaytimeStatsService _playtime;
@@ -69,6 +78,9 @@ internal sealed class MainForm : Form
     private readonly CloudSyncService _cloudSync;
     private readonly AudioOverlayForm _audioOverlay = new();
     private readonly QuickAccessOverlayForm _qamOverlay = new();
+    private readonly QuickResumeOverlayForm _qrOverlay = new();
+    private string? _qrPendingGameId;
+    private bool _qrPendingGameAlive = true;
     private int _batteryTickCounter;
     private bool _wasGameRunning;
     private readonly ToastOverlayForm _toastOverlay = new();
@@ -89,6 +101,7 @@ internal sealed class MainForm : Form
     private bool _isFullscreen;
     private bool _perfSuspended;
     private bool _lightBgMode;
+    private bool _skipExplorerRestoreOnExit;
     private int _gameForegroundTicks;
     private int _unfocusedTicks;
 
@@ -122,12 +135,17 @@ internal sealed class MainForm : Form
     private static readonly Guid CLSID_TaskbarList = new("56FDF344-FD6D-11d0-958A-006097C9A090");
 
     private const int WM_HOTKEY = 0x0312;
+    private const int WM_POWERBROADCAST = 0x0218;
+    private const int WM_DEVICECHANGE = 0x0219;
+    private const int PBT_APMRESUMESUSPEND = 0x0007;
+    private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+    private long _lastWakeHandledMs;
     private Rectangle _savedBounds = new(100, 60, 1440, 860);
     private FormWindowState _savedWindowState = FormWindowState.Normal;
     private string _lastRunningJson = "";
     private List<GameItem>? _startupGamesCache;
 
-    public MainForm(bool forceWindowed, bool startConsoleOs = false)
+    public MainForm(bool forceWindowed, bool startConsoleOs = false, bool startShellMode = false)
     {
         _store = new SettingsStore(_profiles);
         _scanner = new LibraryScanner(_store);
@@ -162,7 +180,9 @@ internal sealed class MainForm : Form
         _updater = new AutoUpdateService(_profiles);
         _localAudio = new LocalAudioPlayerService(_store);
         _hotkeys = new GlobalHotkeyService(_store);
-        _consoleOs = new ConsoleOsService(startConsoleOs);
+        _consoleOs = new ConsoleOsService(startConsoleOs, startShellMode);
+        _quickResume = new QuickResumeService(_store);
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _frameGen = new FrameGenService(_store);
         _screenshots = new ScreenshotService(_store);
         _playtime = new PlaytimeStatsService(_store);
@@ -345,6 +365,7 @@ internal sealed class MainForm : Form
         {
             _hotkeys.Dispose();
             _qamOverlay.Dispose();
+            _qrOverlay.Dispose();
             _runningTimer.Stop();
             _fpsOverlay.Dispose();
             _audioOverlay.Dispose();
@@ -358,6 +379,10 @@ internal sealed class MainForm : Form
                 _ = _virtualDisplay.RestorePcMonitorAsync();
             _media.Dispose();
             _playtime.RecordSessionEnd();
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _quickResume.ResumeOnExit();
+            if (_consoleOs.LaunchedInShellMode && !_skipExplorerRestoreOnExit)
+                _consoleOs.EnsureExplorerRunningIfNeeded();
             _pipPlayer?.ForceDispose();
             _audioServiceForm?.ForceDispose();
             _storeBrowser?.ForceDispose();
@@ -383,6 +408,19 @@ internal sealed class MainForm : Form
                 _ = ExecuteGlobalActionAsync(actionId, fromQam: false);
                 return;
             }
+        }
+        else if (m.Msg == WM_POWERBROADCAST)
+        {
+            int wp = m.WParam.ToInt32();
+            if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
+            {
+                SchedulePowerResumeHandling();
+            }
+        }
+        else if (m.Msg == WM_DEVICECHANGE)
+        {
+            // Trigger immediate XInput/HID rescan the exact moment any USB/Bluetooth controller reconnects!
+            _xinput.RefreshAfterWake(resetConnectedState: false);
         }
         base.WndProc(ref m);
     }
@@ -532,15 +570,52 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() => SendEvent("gamepad:mouse-active", new { }));
         };
+        _qrOverlay.OnResumeConfirmed += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(async () => await CompleteQuickResumeUnpauseAsync());
+        };
+        _qrOverlay.OnBluetoothClicked += () =>
+        {
+            ConsoleOsService.OpenWindowsSettings("bluetooth");
+        };
+        _qrOverlay.OnCloseGameClicked += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(async () =>
+            {
+                _qrOverlay.HideOverlay();
+                _xinput.SetOverlayNavActive(false);
+                _quickResume.ConfirmUserUnpause();
+                await Task.Delay(220);
+                var (_, msg) = await Task.Run(() => _scanner.CloseRunningGame(false));
+                _toastOverlay.Enqueue("⏹ Jogo Encerrado", msg, "⏹", Color.FromArgb(248, 113, 113));
+                BringLumeStationToFront();
+            });
+        };
+
         _xinput.OnAction += action =>
         {
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() =>
             {
+                if (_qrOverlay.Visible && _qrOverlay.HandleGamepadAction(action))
+                    return;
                 if (_qamOverlay.Visible && _qamOverlay.HandleGamepadNav(action))
                     return;
                 if (ActiveForm == this)
                     SendEvent("gamepad:action", new { action });
+            });
+        };
+
+        _xinput.OnQamUpComboPressed += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                var padMode = _hotkeys.Config.GamepadQamMode ?? "lb_rb_up";
+                if (padMode.Equals("disabled", StringComparison.OrdinalIgnoreCase)) return;
+                ToggleQamOverlay();
             });
         };
 
@@ -550,7 +625,7 @@ internal sealed class MainForm : Form
             BeginInvoke(() =>
             {
                 bool fg = WindowState != FormWindowState.Minimized && IsAppWindowForeground();
-                var padMode = _hotkeys.Config.GamepadQamMode ?? "guide_qam";
+                var padMode = _hotkeys.Config.GamepadQamMode ?? "lb_rb_up";
                 if (padMode.Equals("guide_qam", StringComparison.OrdinalIgnoreCase) && !fg)
                 {
                     ToggleQamOverlay();
@@ -577,7 +652,7 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() =>
             {
-                var padMode = _hotkeys.Config.GamepadQamMode ?? "guide_qam";
+                var padMode = _hotkeys.Config.GamepadQamMode ?? "lb_rb_up";
                 if (padMode.Equals("lb_rb_start", StringComparison.OrdinalIgnoreCase))
                 {
                     ToggleQamOverlay();
@@ -599,6 +674,8 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(() =>
             {
+                if (_qrOverlay.Visible)
+                    _qrOverlay.UpdateGamepadState(connected, slot);
                 SendEvent("gamepad:connection", new { connected, slot, battery });
                 if (_prefs.NativeToastsEnabled)
                 {
@@ -712,13 +789,13 @@ internal sealed class MainForm : Form
             bool inBackground = !isAppForeground || isMinimized;
             _audioOverlay.SetContextState(isAppForeground, _audioServiceForm?.IsRunningInBackground ?? false);
 
-            if (_prefs.AutoPerformanceMode && running.Running && inBackground)
+            if (_prefs.AutoPerformanceMode && running.Running && inBackground && !_quickResume.IsWaitingUserUnpause)
             {
                 _gameForegroundTicks++;
                 if (_gameForegroundTicks >= 2 && !_perfSuspended) // ~6s in game -> minimize + full hibernate
                     await EnterPerformanceModeAsync(running.Name ?? "Jogo", minimizeWindow: true, showToast: true);
             }
-            else if (_prefs.AutoPerformanceMode && isMinimized && !_perfSuspended)
+            else if (_prefs.AutoPerformanceMode && isMinimized && !_perfSuspended && !_quickResume.IsWaitingUserUnpause)
             {
                 await EnterPerformanceModeAsync("Minimizado", minimizeWindow: false, showToast: false);
             }
@@ -818,6 +895,7 @@ internal sealed class MainForm : Form
                         virtualDisplay = _virtualDisplay.GetStatus(),
                         hotkeys = _hotkeys.Config,
                         consoleOs = _consoleOs.BuildStatus(_prefs),
+                        quickResume = _quickResume.GetStatus(),
                         optimizer = new { ram = _optimizer.GetRamSnapshot(), config = _optimizer.Config },
                         frameGen = _frameGen.GetStatus(),
                         streamProxyBase = IptvStreamProxy.EnsureStarted(),
@@ -2902,14 +2980,31 @@ internal sealed class MainForm : Form
                         _prefs.AutoGameModeOnBoot = agEl.GetBoolean();
                     if (payload.TryGetProperty("returnToLumeOnGameExit", out var rtEl))
                         _prefs.ReturnToLumeOnGameExit = rtEl.GetBoolean();
-                    if (payload.TryGetProperty("startWithWindows", out var swEl))
+                    if (payload.TryGetProperty("shellBootChooser", out var bcEl))
+                        _prefs.ShellBootChooser = bcEl.GetBoolean();
+                    if (payload.TryGetProperty("shellReplace", out var shEl))
+                    {
+                        bool wantShell = shEl.GetBoolean();
+                        var (shOk, shMsg) = _consoleOs.SetShellReplacement(wantShell);
+                        startupMsg = shMsg;
+                        if (shOk)
+                        {
+                            _prefs.ShellReplaceMode = wantShell;
+                            if (wantShell)
+                            {
+                                _prefs.ConsoleOsMode = true;
+                                _prefs.StartWithWindows = false;
+                            }
+                        }
+                    }
+                    else if (payload.TryGetProperty("startWithWindows", out var swEl))
                     {
                         bool wantStartup = swEl.GetBoolean();
                         var (sOk, sMsg) = _consoleOs.SetStartWithWindows(wantStartup, _prefs.ConsoleOsMode);
                         startupMsg = sMsg;
                         if (sOk) _prefs.StartWithWindows = wantStartup;
                     }
-                    else if (_prefs.StartWithWindows)
+                    else if (_prefs.StartWithWindows && !_prefs.ShellReplaceMode)
                     {
                         // Keep Registry command line flag in sync when toggling ConsoleOsMode
                         _consoleOs.SetStartWithWindows(true, _prefs.ConsoleOsMode);
@@ -2928,7 +3023,112 @@ internal sealed class MainForm : Form
                 case "console-os:desktop":
                 {
                     ReturnToWindowsDesktop();
-                    result = new { ok = true };
+                    result = new { ok = true, consoleOs = _consoleOs.BuildStatus(_prefs) };
+                    break;
+                }
+
+                case "system:open-settings":
+                {
+                    var page = payload.TryGetProperty("page", out var pgEl) ? pgEl.GetString() ?? "" : "";
+                    var (sOk, sMsg) = ConsoleOsService.OpenWindowsSettings(page);
+                    result = new { ok = sOk, message = sMsg };
+                    break;
+                }
+
+                case "quickresume:status":
+                {
+                    result = new { ok = true, quickResume = _quickResume.GetStatus() };
+                    break;
+                }
+
+                case "quickresume:toggle-suspend":
+                {
+                    var curQr = _quickResume.GetStatus();
+                    if (curQr.GameSuspended)
+                    {
+                        var (rOk, rMsg, st) = _quickResume.ResumeGame();
+                        if (rOk) _scanner.FocusRunningGame();
+                        SendEvent("quickresume:state", st);
+                        result = new { ok = rOk, message = rMsg, quickResume = st };
+                    }
+                    else
+                    {
+                        var run = _scanner.GetRunningGame();
+                        var (sOk, sMsg, st) = _quickResume.SuspendGame(run.Pid, run.GameId, run.Name, run.Platform);
+                        SendEvent("quickresume:state", st);
+                        result = new { ok = sOk, message = sMsg, quickResume = st };
+                    }
+                    break;
+                }
+
+                case "quickresume:hibernate":
+                {
+                    var run = _scanner.GetRunningGame();
+                    var (hOk, needEnable, hMsg, st) = _quickResume.TriggerHibernateQuickResume(run, () => _playtime.TickActiveSession());
+                    SendEvent("quickresume:state", st);
+                    result = new { ok = hOk, needEnableHibernate = needEnable, message = hMsg, quickResume = st };
+                    break;
+                }
+
+                case "quickresume:confirm-resume":
+                {
+                    var (uOk, uMsg, uSt) = await CompleteQuickResumeUnpauseAsync();
+                    result = new { ok = uOk, message = uMsg, quickResume = uSt };
+                    break;
+                }
+
+                case "quickresume:refresh-gamepad":
+                {
+                    _xinput.RefreshAfterWake(resetConnectedState: true);
+                    await Task.Delay(320);
+                    result = new
+                    {
+                        ok = true,
+                        gamepad = new { connected = _xinput.IsConnected, slot = _xinput.ConnectedSlot, battery = _xinput.BatteryStatus },
+                        quickResume = _quickResume.GetStatus()
+                    };
+                    break;
+                }
+
+                case "quickresume:enable-hibernate":
+                {
+                    var (eOk, eMsg) = QuickResumeService.EnableHibernationElevated();
+                    var st = _quickResume.GetStatus();
+                    SendEvent("quickresume:state", st);
+                    result = new { ok = eOk, message = eMsg, quickResume = st };
+                    break;
+                }
+
+                case "system:power":
+                {
+                    var act = payload.TryGetProperty("action", out var actEl) ? (actEl.GetString() ?? "").ToLowerInvariant() : "";
+                    if (act == "desktop")
+                    {
+                        ReturnToWindowsDesktop();
+                        result = new { ok = true, message = "Voltando para a Área de Trabalho do Windows...", consoleOs = _consoleOs.BuildStatus(_prefs) };
+                    }
+                    else if (act == "boot-windows")
+                    {
+                        // Chosen from Boot Chooser: start Windows Desktop immediately and exit LumeStation cleanly
+                        _consoleOs.EnsureExplorerRunningIfNeeded();
+                        result = new { ok = true, message = "Iniciando Área de Trabalho do Windows..." };
+                        BeginInvoke(() => Close());
+                    }
+                    else if (act == "quit")
+                    {
+                        result = new { ok = true, message = "Encerrando LumeStation..." };
+                        BeginInvoke(() => Close());
+                    }
+                    else if (act is "sleep" or "restart" or "shutdown")
+                    {
+                        if (act is "restart" or "shutdown") _skipExplorerRestoreOnExit = true;
+                        var (pOk, pMsg) = ConsoleOsService.ExecuteSystemPower(act);
+                        result = new { ok = pOk, message = pMsg };
+                    }
+                    else
+                    {
+                        result = new { ok = false, message = "Ação de energia inválida." };
+                    }
                     break;
                 }
 
@@ -3659,6 +3859,82 @@ internal sealed class MainForm : Form
         _broadcast.ReloadForActiveProfile();
         _hotkeys.ReloadForActiveProfile();
         _playtime.ReloadForActiveProfile();
+        _quickResume.ReloadForActiveProfile();
+    }
+
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+        SchedulePowerResumeHandling();
+    }
+
+    private async Task<(bool Ok, string Message, QuickResumeStateDto Status)> CompleteQuickResumeUnpauseAsync()
+    {
+        _qrOverlay.HideOverlay();
+        _xinput.SetOverlayNavActive(false);
+        _xinput.RefreshAfterWake(resetConnectedState: false);
+
+        if (!_qrPendingGameAlive && !string.IsNullOrWhiteSpace(_qrPendingGameId))
+        {
+            var st = _quickResume.GetStatus();
+            var (lOk, lMsg) = _scanner.LaunchGame(_qrPendingGameId, _emulators, _mods);
+            _qrPendingGameId = null;
+            _qrPendingGameAlive = true;
+            SendEvent("quickresume:state", st);
+            if (_prefs.NativeToastsEnabled)
+                _toastOverlay.Enqueue("⚡ QUICK RESUME", lMsg, "▶", Color.FromArgb(34, 197, 94));
+            return (lOk, lMsg, st);
+        }
+
+        var (uOk, uMsg, uSt) = _quickResume.ConfirmUserUnpause();
+        SendEvent("quickresume:state", uSt);
+        if (uOk)
+        {
+            await Task.Delay(180);
+            if (_isFullscreen) MarkTaskbarFullscreen(false);
+            _scanner.FocusRunningGame(notifyDeviceChange: true);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(450);
+                _scanner.FocusRunningGame(notifyDeviceChange: true);
+            });
+            if (_prefs.NativeToastsEnabled)
+                _toastOverlay.Enqueue("⚡ QUICK RESUME", uMsg, "▶", Color.FromArgb(34, 197, 94));
+        }
+        return (uOk, uMsg, uSt);
+    }
+
+    private void SchedulePowerResumeHandling()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastWakeHandledMs < 4000) return;
+        _lastWakeHandledMs = now;
+
+        _ = Task.Run(async () =>
+        {
+            // Force Windows XInput + HID stack to reset & re-enumerate controllers immediately after S4 wake
+            _xinput.RefreshAfterWake(resetConnectedState: true);
+            await Task.Delay(800);
+            _xinput.RefreshAfterWake(resetConnectedState: false);
+
+            var (hadQr, alive, stillPaused, gid, gname, msg, st) = _quickResume.HandleSystemWake();
+            if (!hadQr) return;
+
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                _qrPendingGameId = gid;
+                _qrPendingGameAlive = alive;
+
+                // Show our NATIVE TopMost QuickResumeOverlayForm RIGHT ON TOP of the fullscreen game
+                // (never hidden behind Exclusive/Borderless fullscreen games!) and route XInput A/Start directly to it!
+                _xinput.SetOverlayNavActive(true);
+                _qrOverlay.ShowWakeOverlay(gname ?? "Seu Jogo", alive, _xinput.IsConnected, Math.Max(0, _xinput.ConnectedSlot));
+
+                SendEvent("gamepad:connection", new { connected = _xinput.IsConnected, slot = _xinput.ConnectedSlot, battery = _xinput.BatteryStatus });
+                SendEvent("quickresume:state", st);
+            });
+        });
     }
 
     private void BringLumeStationToFront()
@@ -3718,10 +3994,12 @@ internal sealed class MainForm : Form
         }
 
         var fgSt = _frameGen.GetStatus();
+        var qrSt = _quickResume.GetStatus();
         _qamOverlay.UpdateSnapshot(new QuickAccessSnapshot
         {
             HasRunningGame = running.Running,
             RunningGameName = running.Name ?? "",
+            GameSuspended = qrSt.GameSuspended,
             IsLive = bOv.Stats.IsLive,
             LiveTimer = bOv.Stats.IsLive ? FmtSec(bOv.Stats.ElapsedSeconds) : "",
             IsRecording = bOv.Stats.IsRecording,
@@ -3876,6 +4154,51 @@ internal sealed class MainForm : Form
                         msg,
                         "📸",
                         Color.FromArgb(56, 189, 248));
+                    break;
+                }
+
+                case "quickresume_suspend":
+                {
+                    var qr = _quickResume.GetStatus();
+                    if (qr.GameSuspended)
+                    {
+                        var (ok, msg, st) = _quickResume.ResumeGame();
+                        if (ok) _scanner.FocusRunningGame();
+                        SendEvent("quickresume:state", st);
+                        _toastOverlay.Enqueue("▶ Jogo Retomado", msg, "▶", Color.FromArgb(34, 197, 94));
+                    }
+                    else
+                    {
+                        var run = _scanner.GetRunningGame();
+                        var (ok, msg, st) = _quickResume.SuspendGame(run.Pid, run.GameId, run.Name, run.Platform);
+                        SendEvent("quickresume:state", st);
+                        _toastOverlay.Enqueue(
+                            ok ? "⏸ Jogo Pausado (0% CPU)" : "Quick Suspend",
+                            msg,
+                            ok ? "⏸" : "🛡️",
+                            ok ? Color.FromArgb(250, 204, 21) : Color.FromArgb(245, 158, 11));
+                    }
+                    break;
+                }
+
+                case "quickresume_hibernate":
+                {
+                    if (_qamOverlay.Visible)
+                    {
+                        _qamOverlay.HideBar();
+                        _xinput.SetOverlayNavActive(false);
+                    }
+                    var run = _scanner.GetRunningGame();
+                    var (ok, needEnable, msg, st) = _quickResume.TriggerHibernateQuickResume(run, () => _playtime.TickActiveSession());
+                    SendEvent("quickresume:state", st);
+                    if (!ok)
+                    {
+                        _toastOverlay.Enqueue(
+                            needEnable ? "Ative a Hibernação S4" : "Quick Resume",
+                            msg,
+                            "⚠️",
+                            Color.FromArgb(245, 158, 11));
+                    }
                     break;
                 }
 

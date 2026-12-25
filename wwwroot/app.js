@@ -2088,6 +2088,7 @@
       }
       if (typeof syncXmbAmbientAudio === 'function') syncXmbAmbientAudio();
     }
+    if (state.quickResume && typeof renderQuickResumeUi === 'function') renderQuickResumeUi(state.quickResume);
   }
 
   async function stopRunningGameFromUi(force = false) {
@@ -4980,6 +4981,36 @@
   function handleNavAction(action) {
     hideCursorInBigPicture();
 
+    // Quick Resume Wake Overlay takes priority so pressing A / Start on the reconnected gamepad unpauses cleanly!
+    if (typeof qrWakeState !== 'undefined' && qrWakeState.open) {
+      if (action === 'confirm' || action === 'menu') {
+        confirmQuickResumeWake();
+      } else if (action === 'x') {
+        $('#btn-qr-wake-rescan')?.click();
+      }
+      return;
+    }
+
+    // 5-Second Dual-Choice Boot Chooser takes highest priority (works 100% with Gamepad!)
+    if (typeof bootChooserState !== 'undefined' && bootChooserState.open) {
+      if (action === 'left' || action === 'up') { setBootChooserChoice('lume'); SFX.move(); }
+      else if (action === 'right' || action === 'down') { setBootChooserChoice('windows'); SFX.move(); }
+      else if (action === 'confirm') { confirmBootChooserChoice(); }
+      else if (action === 'cancel') { closeBootChooser(true); }
+      return;
+    }
+
+    // Power Menu Modal gamepad navigation
+    if (!$('#power-menu-modal')?.classList.contains('hidden')) {
+      if (action === 'cancel') { closePowerMenu(); SFX.back(); }
+      else if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+        spatialNavigate('#power-menu-modal', action);
+      } else if (action === 'confirm') {
+        activatePadFocus();
+      }
+      return;
+    }
+
     if (state.biosOpen) {
       hideBios();
       return;
@@ -6811,6 +6842,10 @@
   onEvent('hotkey:bigpicture', () => setBigPictureMode(!state.prefs.bigPicture));
   onEvent('gamepad:connection', (d) => {
     renderGamepadStatus(!!d?.connected, d?.slot, d?.battery);
+    if (typeof qrWakeState !== 'undefined' && qrWakeState.open) {
+      updateQrWakePadUi(!!d?.connected, d?.slot);
+      if (d?.connected) SFX.confirm();
+    }
     showToast(d?.connected ? 'Controle conectado' : 'Controle desconectado', d?.connected ? 'XInput direto ativo (incluindo Guide).' : 'Navegação via teclado/mouse.');
   });
   onEvent('sysinfo:update', (info) => renderSysInfo(info));
@@ -6937,133 +6972,204 @@
     }
   };
 
-  // ═══════════════════ CONTEXTUAL HELP CENTER (F1 / ❓) ═══════════════════
+  // ═══════════════════ OFFICIAL INTERACTIVE MANUAL (F1 / ❓) ═══════════════════
   const HELP_SECTIONS = {
+    modos: `
+      <div class="help-block">
+        <h4>🧭 Os 3 Botões do Topo: Modo Jogo, Modo OS e FPS Gen</h4>
+        <table class="help-table">
+          <thead><tr><th>Botão</th><th>O que faz de verdade</th><th>Quando usar</th></tr></thead>
+          <tbody>
+            <tr><td><strong>🚀 Modo Jogo</strong></td><td>Pausa processos/serviços extras do Windows, purga Standby RAM, ativa timer 1ms + energia máxima e prioriza o jogo e o encoder da live. <strong>Restaura tudo automaticamente ao sair.</strong></td><td>Sempre que quiser máximo FPS e estabilidade jogando ou transmitindo.</td></tr>
+            <tr><td><strong>🎮 Modo OS</strong></td><td>Ativa <strong>Big Picture em tela cheia acima da barra do Windows</strong> e traz o LumeStation automaticamente de volta ao fechar qualquer jogo (com opção de boot direto no Windows).</td><td>Quando quiser usar o PC na TV ou com controle como um console real.</td></tr>
+            <tr><td><strong>⚡ FPS Gen</strong></td><td>Controla o <strong>MFG Super Motion</strong> (x2 / x3 / x4) para multiplicar os FPS de jogos sem DLSS/FSR Frame Gen nativo.</td><td>Jogos single-player em <em>Janela Sem Bordas</em> (evite em competitivos com anti-cheat kernel).</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="help-block">
+        <h4>🎨 9 Skins do Console &amp; Botão X</h4>
+        <ul>
+          <li><strong>F8 (ou View/Select no controle):</strong> alterna em tempo real entre <code>PS5</code>, <code>XMB (PS3)</code>, <code>Orbit</code>, <code>LUME Hub</code>, <code>Big Picture</code>, <code>Shelf 3D</code>, <code>Xbox Series</code>, <code>Switch</code> e <code>Sidebar</code> preservando o foco no jogo.</li>
+          <li><strong>Botão X (Controle ou Teclado):</strong> abre a ficha cinematográfica do jogo com sinopse, screenshots HD, horas jogadas, Mods/Parâmetros, Backups de Save e Exportar Atalho p/ Steam.</li>
+          <li><strong>Clique Direito em qualquer jogo:</strong> trocar capa, renomear jogos locais/emuladores, abrir pasta ou inspecionar Estojo 3D.</li>
+        </ul>
+      </div>
+    `,
+    consoleos: `
+      <div class="help-block">
+        <h4>🔥 Modo Console OS Real — Substituir Área de Trabalho no Boot (Estilo Steam Deck)</h4>
+        <p>Em <strong>⚙ Sistema → 🎮 Console OS &amp; Controle</strong>, você pode escolher entre dois modos de inicialização com o Windows:</p>
+        <ul>
+          <li><strong>🚀 Iniciar com o Windows (Modo Normal):</strong> carrega a Área de Trabalho normalmente e abre o LumeStation por cima.</li>
+          <li><strong>🔥 Modo Console OS Real (Shell):</strong> configura apenas a sua conta de usuário (<code>HKCU\\...\\Winlogon\\Shell</code> — sem mexer no sistema global nem no seu dual-boot Win11/Win10) para ligar o PC <strong>direto no LumeStation sem carregar o explorer.exe</strong>, liberando mais RAM e CPU.</li>
+          <li><strong>🧭 Tela de Escolha no Boot (5 segundos):</strong> ativada por padrão! Ao ligar o PC em Modo Shell, aparece uma tela estilo dual-boot navegável pelo <strong>controle ou teclado</strong> para escolher entre <strong>🎮 LumeStation (Console OS)</strong> (entra sozinho em 5s) ou <strong>🖥 Windows (Área de Trabalho)</strong>.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🛡 Proteção Tripla Anti-Tela-Preta &amp; Menu de Energia (⏻)</h4>
+        <ul>
+          <li><strong>Voltar ao Desktop em 1 clique:</strong> clique em <strong>⏻ → 🖥 Ir para o Windows</strong> ou aperte <strong><code>Ctrl + Alt + Shift + D</code></strong> — o LumeStation inicia o <code>explorer.exe</code> na hora e abre sua Área de Trabalho!</li>
+          <li><strong>Proteção automática:</strong> ao sair do LumeStation (ou em qualquer erro inesperado no Modo Shell), o <code>explorer.exe</code> é restaurado automaticamente — você nunca fica em tela preta.</li>
+          <li><strong>Menu de Energia (⏻ no topo):</strong> acesse <em>Quick Resume (Hibernar)</em>, <em>Ir para o Windows</em>, <em>Sair</em>, <em>Suspender</em>, <em>Reiniciar</em>, <em>Desligar PC</em> e atalhos rápidos de <strong>📶 Wi-Fi</strong>, <strong>🦷 Bluetooth</strong>, <strong>🔊 Som</strong> e <strong>🖥 Vídeo</strong> sem sair do console.</li>
+        </ul>
+      </div>
+    `,
+    quickresume: `
+      <div class="help-block">
+        <h4>⚡ Quick Resume Híbrido (Estilo Xbox — Ideal para Portáteis Windows &amp; PCs)</h4>
+        <p>O <strong>Quick Resume</strong> do LumeStation resolve o maior problema dos portáteis Windows (<em>ROG Ally, Legion Go, MSI Claw, notebooks</em>), que gastam bateria na mochila no modo Suspender (S0), trazendo duas funções combinadas:</p>
+        <ul>
+          <li><strong>⚡ Quick Resume — Hibernação Real S4 (0% bateria):</strong> grava o checkpoint das horas jogadas, pausa o jogo automaticamente em segurança e aciona a <strong>Hibernação real do Windows no SSD</strong> (energia zerada!). Ao ligar o PC/portátil horas ou dias depois, o jogo <strong>continua pausado em segurança</strong> numa tela dedicada aguardando você <strong>reconectar o controle</strong> — assim que o controle conecta, basta apertar <strong>Ⓐ / Start</strong> para despausar e voltar exatamente de onde parou com o controle 100% funcionando!</li>
+          <li><strong>⏸ Pausa Instantânea (0% CPU sem hibernar):</strong> congele qualquer jogo single-player (inclusive jogos sem botão de pausa como <em>Elden Ring / Dark Souls</em>!) para zerar uso de CPU e som enquanto você olha o LumeStation ou YouTube — depois clique em <strong>▶ Retomar</strong> para voltar no exato frame!</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🎮 Onde Acionar o Quick Resume</h4>
+        <ul>
+          <li><strong>Dentro do Jogo (<code>LB + RB + ▲</code> no Pad Digital):</strong> na Barra Rápida sobreposta aparecem os botões <strong>⏸ Pausar 0% / ▶ Retomar</strong> e <strong>⚡ Quick Resume (Hibernar S4)</strong>.</li>
+          <li><strong>No Menu de Energia (⏻ no topo):</strong> clique em <strong>⚡ Quick Resume (Hibernar)</strong>.</li>
+          <li><strong>Na Central LUME (Tab / Guide):</strong> no card <em>Sessão Atual</em> ao lado do jogo aberto.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🛡 Segurança Anti-Cheat &amp; Proteção Automática</h4>
+        <ul>
+          <li><strong>Proteção Anti-Cheat Integrada:</strong> se o LumeStation detectar anti-cheat de kernel (<em>EasyAntiCheat, BattlEye, Vanguard, EA AntiCheat, RICOCHET, etc.</em>), ele <strong>bloqueia automaticamente o congelamento de processo</strong> para nunca causar kick ou risco à sua conta — fazendo apenas a hibernação limpa do Windows.</li>
+          <li><strong>Descongelamento Garantido:</strong> se você fechar o LumeStation enquanto um jogo estiver pausado, o jogo é descongelado automaticamente antes de sair.</li>
+          <li><strong>Hibernação desativada?</strong> Em <strong>⚙ Sistema → 🎮 Console OS &amp; Controle</strong>, se o Windows estiver com a Hibernação S4 desligada, o LumeStation mostra o botão <strong>⚡ Ativar Hibernação</strong> em 1 clique!</li>
+        </ul>
+      </div>
+    `,
+    atalhos: `
+      <div class="help-block">
+        <h4>⌨ Atalhos Globais de Teclado &amp; Controle (Funcionam Dentro dos Jogos)</h4>
+        <table class="help-table">
+          <thead><tr><th>Função</th><th>Teclado</th><th>Controle</th></tr></thead>
+          <tbody>
+            <tr><td>Barra Rápida Sobreposta (QAM)</td><td><code>Ctrl + Shift + G</code></td><td><strong>LB + RB + ▲ (D-Pad)</strong></td></tr>
+            <tr><td>Trazer LumeStation p/ Frente</td><td><code>Ctrl + Alt + Shift + L</code></td><td><strong>LB + RB + Start</strong></td></tr>
+            <tr><td>Voltar ao Windows (Emergência)</td><td><code>Ctrl + Alt + Shift + D</code></td><td>Menu ⏻ → Windows</td></tr>
+            <tr><td>Trocar Skin em Tempo Real</td><td><code>F8</code></td><td>View / Select</td></tr>
+            <tr><td>Big Picture / Modo Desktop</td><td><code>Alt + Enter</code></td><td>Botão topo</td></tr>
+            <tr><td>Ficha Completa do Jogo</td><td><code>X</code></td><td><strong>X / □</strong></td></tr>
+            <tr><td>Captura de Tela HD (Galeria)</td><td><code>Ctrl + Shift + S</code></td><td><strong>Guide + RB</strong></td></tr>
+            <tr><td>Overlay de FPS / Benchmarks</td><td><code>F9</code> / <code>Shift + F9</code></td><td>Barra Rápida</td></tr>
+            <tr><td>Gerador de Quadros (FPS Gen)</td><td><code>Ctrl + Shift + F</code></td><td>Barra Rápida</td></tr>
+            <tr><td>Música (Ant / Play / Próx / Player)</td><td><code>F5</code> · <code>F6</code> · <code>F7</code> · <code>F10</code></td><td>Central LUME</td></tr>
+            <tr><td>Mouse no Big Picture</td><td>Mouse normal</td><td><strong>Analógico Dir. + RT/R3</strong></td></tr>
+            <tr><td>Manual Oficial &amp; Ajuda</td><td><code>F1</code></td><td>Botão ❓</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `,
+    live: `
+      <div class="help-block">
+        <h4>🔴 Live Integrada, Motor OBS Zero-Copy &amp; Multistream</h4>
+        <ul>
+          <li><strong>Motor Recomendado:</strong> mantenha o <strong>Motor Estúdio OBS Embutido (Zero-Copy GPU)</strong> selecionado para 60 FPS lisos com zero engasgos.</li>
+          <li><strong>Ultrawide 21:9 → 16:9 Padrão:</strong> ative o botão <strong>📺 Converter para 16:9 Padrão</strong> para transmitir com bordas pretas sem achatar a imagem no YouTube/Twitch.</li>
+          <li><strong>📡 Multistream (0% GPU extra):</strong> marque 2 ou mais plataformas com chave salva (ex.: YouTube + Twitch) para transmitir simultaneamente com 1 único encode GPU.</li>
+          <li><strong>Botões &amp; Topo:</strong> botão <strong>Azul</strong> inicia a transmissão, botão <strong>Vermelho</strong> encerra, e o selo <code>AO VIVO</code> no topo exibe exatamente quais plataformas estão no ar!</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🤖 Título, Jogo &amp; Descrição Automáticos + Specs do PC</h4>
+        <ul>
+          <li>Configure seu modelo de título (ex.: <code>{jogo} | Ao vivo no LumeStation!</code>) em <strong>Transmitir → Live / Broadcast</strong>.</li>
+          <li>Ao iniciar a live ou <strong>trocar de jogo durante a transmissão</strong>, o LumeStation atualiza automaticamente Título, Categoria/Jogo e Descrição no painel integrado da plataforma, incluindo CPU/GPU/RAM/Windows e o link do LumeStation!</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>🎥 Gravação Local (Qualidade Máxima) &amp; 🗜 HandBrake</h4>
+        <ul>
+          <li>Configurações <strong>100% independentes da Live</strong> (resolução nativa 21:9/16:9, FPS, CQP e mixer WASAPI próprio) + compressão acelerada por GPU via <strong>HandBrake</strong> reduzindo até 75% do arquivo!</li>
+        </ul>
+      </div>
+    `,
     transmitir: `
       <div class="help-block">
         <h4>🚀 1. Preparação no PC (LumeStation + Apollo)</h4>
         <ol>
           <li>Na aba <strong>Transmitir → Jogo Remoto</strong>, instale o <strong>Apollo</strong> (recomendado) e clique em <strong>⚡ Auto-Configurar GPU/Rede</strong>.</li>
-          <li>O LumeStation calibra automaticamente o encoder (NVENC/AMF/QSV) e se cadastra no Moonlight como <code>LumeStation (Console Mode)</code> com <strong>Monitor Virtual 16:9 automático</strong> (ideal mesmo em PC Ultrawide 21:9!).</li>
-          <li>Deixe o PC no cabo de rede sempre que possível e confirme que o Windows está em <strong>Rede Privada</strong>.</li>
+          <li>O LumeStation calibra o encoder (NVENC/AMF/QSV) e se cadastra no Moonlight como <code>LumeStation (Console Mode)</code> com <strong>Monitor Virtual 16:9 automático</strong>.</li>
+          <li>Use <strong>🪞 Duplicar Telas</strong> ou <strong>🌙 Desligar Monitor do PC</strong> enquanto joga na sala (o monitor é restaurado automaticamente ao fechar).</li>
         </ol>
       </div>
       <div class="help-block">
-        <h4>🖥 2. Tela Virtual, Duplicar Telas e Desligar Monitor do PC</h4>
+        <h4>📺 2. Smart TV LG (webOS), Samsung (Tizen) &amp; Xbox</h4>
         <ul>
-          <li><strong>🪞 Duplicar Telas (Automático):</strong> configura o Windows em modo <em>Clone</em> instantaneamente entre seu monitor e a TV/Tela Virtual.</li>
-          <li><strong>🌙 Desligar Monitor do PC:</strong> com uma Tela Virtual ativa (Apollo SudoVDA ou Virtual Display Driver), alterna o Windows para <strong>Somente Tela Virtual</strong> apagando fisicamente o monitor do PC enquanto você joga na sala!</li>
-          <li><strong>☀ Restaurar Monitor:</strong> liga e restaura seu monitor físico em 1 clique (e o LumeStation também restaura automaticamente ao fechar).</li>
-        </ul>
-      </div>
-      <div class="help-block">
-        <h4>📺 3. Smart TV LG (webOS 4.x–25) — Moonlight Nativo</h4>
-        <ol>
-          <li>Na TV LG, instale o app <code>Developer Mode</code> na LG Content Store, crie conta gratuita em <code>webostv.developer.lge.com</code> e ative <strong>Dev Mode Status</strong> + <strong>Key Server</strong>.</li>
-          <li>No PC, use o <strong>webOS Dev Manager</strong> (<code>github.com/webosbrew/dev-manager-desktop</code>), conecte no IP da TV com a Passphrase e instale o app <strong>Moonlight</strong> em 1 clique.</li>
-          <li>Pareie o controle Bluetooth nas configurações da TV LG, ative o <strong>Otimizador de Jogos (Game Optimizer)</strong>, abra o Moonlight, digite o IP mostrado no LumeStation e clique em <strong>🔑 Parear PIN</strong> aqui no PC!</li>
-        </ol>
-      </div>
-      <div class="help-block">
-        <h4>📺 4. Smart TV Samsung (Tizen 2019+)</h4>
-        <ol>
-          <li><strong>Opção A (Nativo):</strong> em <em>Apps</em> na TV Samsung, digite <code>12345</code> no controle remoto, ative <strong>Developer Mode</strong>, informe o IP do seu PC e reinicie a TV. Instale <code>moonlight-chrome-tizen</code> via <strong>TizenBrew</strong> ou Docker (<code>ghcr.io/oneliberty/moonlight-chrome-tizen:samsung</code>).</li>
-          <li><strong>Opção B (Plug &amp; Play):</strong> use um Fire TV Stick 4K, Chromecast Google TV, Mi Box, Apple TV ou Xbox ligado no HDMI e baixe o <strong>Moonlight</strong> direto da loja em 30 segundos.</li>
-          <li>Ative o <strong>Modo Jogo</strong> da TV Samsung, pareie o PIN no LumeStation e escolha <code>LumeStation (Console Mode)</code>.</li>
-        </ol>
-      </div>
-      <div class="help-block">
-        <h4>🎮 5. Xbox (Xbox One, Series S e Series X)</h4>
-        <ol>
-          <li>Abra a <strong>Microsoft Store</strong> direto no Xbox e instale gratuitamente o <strong>Moonlight UWP</strong> (não precisa Modo Desenvolvedor!).</li>
-          <li>Abra o Moonlight no Xbox, adicione o <strong>IP local do PC</strong> mostrado no LumeStation e clique em <strong>🔑 Parear PIN</strong> no PC para confirmar os 4 dígitos.</li>
-          <li><strong>Presets recomendados:</strong> <code>1080p60</code> (Xbox One) ou <code>4K60 / 120 FPS</code> (Series S/X), <code>HEVC</code>, <code>40–100 Mbps</code>. Atalho do menu Moonlight no controle: <code>LB + RB + View + Menu</code>.</li>
-        </ol>
-      </div>
-    `,
-    live: `
-      <div class="help-block">
-        <h4>🔴 Modo Console Integrado (FFmpeg + GPU)</h4>
-        <ul>
-          <li>Escolha a plataforma (<strong>Twitch, YouTube, Instagram, Facebook, Kick ou RTMP</strong>) e cole sua <strong>Chave de Transmissão</strong> (salva isoladamente no seu perfil).</li>
-          <li>Selecione <strong>Resolução</strong> (incluindo <code>Nativa do Monitor</code> e ultrawide <code>3440×1440 / 2560×1080</code>), <strong>Formato (16:9 · 21:9 · 9:16 Vertical)</strong>, <strong>Qualidade</strong> e <strong>FPS (30/60 padrão)</strong>.</li>
-          <li><strong>🎛 Mixer de Áudio WASAPI:</strong> captura nativamente o <strong>Áudio do Sistema</strong> sem Stereo Mix ou cabos virtuais + <strong>Microfone</strong> com alturas independentes de <code>0% a 200%</code>.</li>
-        </ul>
-      </div>
-      <div class="help-block">
-        <h4>🎬 Modo Estúdio (OBS Studio WebSocket v5)</h4>
-        <ul>
-          <li>Clique em <strong>⚡ Criar Perfil Otimizado LumeStation</strong> para gerar automaticamente um perfil calibrado para sua GPU/internet e ativar o WebSocket na porta <code>4455</code>.</li>
-          <li>Com o OBS aberto, clique em <strong>🔌 Conectar ao OBS</strong> para iniciar/parar live, gravar, trocar cenas e mutar áudio direto pelo LumeStation.</li>
-        </ul>
-      </div>
-      <div class="help-block">
-        <h4>🎥 Gravação Local (Máxima Qualidade) &amp; 🗜 HandBrake</h4>
-        <ul>
-          <li>A sub-aba <strong>Gravação &amp; HandBrake</strong> tem configurações <strong>100% independentes da Live</strong> (resolução, proporção 21:9/16:9/9:16, FPS, CQP e mixer próprio).</li>
-          <li>Grave na pasta que escolher com máxima nitidez e depois clique em <strong>🗜 Comprimir (HandBrake)</strong> para reduzir até 75% do tamanho usando H.265/HEVC, H.264 ou AV1 na GPU!</li>
+          <li><strong>TV LG:</strong> instale <code>Developer Mode</code> + Moonlight via <em>webOS Dev Manager</em>, pareie o controle Bluetooth e conecte no IP local do LumeStation.</li>
+          <li><strong>TV Samsung:</strong> use <em>TizenBrew</em> (<code>moonlight-chrome-tizen</code>) ou Fire TV / Chromecast / Mi Box / Xbox ligado no HDMI.</li>
+          <li><strong>Xbox One / Series S|X:</strong> baixe o <strong>Moonlight UWP</strong> grátis direto na Microsoft Store do Xbox (não precisa Dev Mode!), digite o IP local e clique em <strong>🔑 Parear PIN</strong> aqui no LumeStation.</li>
         </ul>
       </div>
     `,
-    inicio: `
+    consoles: `
       <div class="help-block">
-        <h4>🎮 Navegação, Skins &amp; Botão X</h4>
+        <h4>🕹 Consoles, Emuladores (Instalador 1-Clique) &amp; BIOS</h4>
         <ul>
-          <li><strong>F8:</strong> alterna entre as 8 skins (<code>PS5</code>, <code>Orbit</code>, <code>LUME Hub</code>, <code>Big Picture</code>, <code>Shelf 3D</code>, <code>Xbox</code>, <code>Switch</code> e <code>Sidebar</code>).</li>
-          <li><strong>Botão X (Controle) ou tecla X:</strong> abre a ficha cinematográfica do jogo selecionado com horas jogadas, troféus, tamanho e <strong>resumo automático (Steam Store BR ou IA para Recomps/Emuladores)</strong>!</li>
-          <li><strong>Clique Direito em qualquer jogo:</strong> trocar capa no SteamGridDB ou do PC, <strong>Renomear</strong> (jogos fora das lojas), abrir pasta e inspecionar Estojo 3D.</li>
-          <li><strong>Tab / Guide:</strong> abre a Central LumeStation (Modo Jogo, FPS/Benchmarks <code>F9</code>, Player de Música <code>F5/F6/F7/F10</code>, Modo Portátil).</li>
+          <li>Na aba <strong>Console / Recomp → 🕹 Consoles &amp; Emuladores</strong>, clique em <strong>⬇ Instalar</strong> para baixar automaticamente a build oficial de 13 emuladores (PS2, PS1, PS3, PSP, Vita, GameCube/Wii, Wii U, 3DS, NDS, Xbox 360, Xbox, Switch e RetroArch).</li>
+          <li>Clique em <strong>📂 ROMs</strong> para apontar sua pasta de jogos e confira o <strong>Verificador de BIOS</strong> integrado.</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>⚡ Recomps &amp; Ports Nativos</h4>
+        <ul>
+          <li>Na sub-aba <strong>⚡ Recomps &amp; Ports Nativos</strong>, navegue pelo catálogo integrado do <em>RecompLauncher</em> (Zelda, Sonic, N64, X360...) para baixar direto do GitHub ou vincular seu <code>.exe</code> local.</li>
         </ul>
       </div>
     `,
     lojas: `
       <div class="help-block">
-        <h4>🛒 Lojas em R$, Biblioteca, Recomps &amp; Emuladores</h4>
+        <h4>🛒 Lojas Integradas, Grátis da Semana &amp; Capas Multi-Fonte</h4>
         <ul>
-          <li><strong>Lojas:</strong> conecte Steam, Xbox PC, Epic, GOG, Prime/Luna e EA; compare descontos em Reais na aba <strong>Melhores Promoções (GG.deals BR)</strong> e compre dentro do app.</li>
-          <li><strong>Recomps:</strong> catálogo oficial integrado do <em>RecompLauncher</em> (Novos e Mais Bem Avaliados) com download e vínculo direto.</li>
-          <li><strong>Consoles / Emuladores:</strong> detecta PCSX2, DuckStation, RPCS3, PPSSPP, Dolphin, Xenia, Switch e RetroArch — basta apontar a pasta de ROMs/ISOs.</li>
+          <li><strong>Lojas:</strong> conecte Steam, XBOX, Epic, GOG, Prime/Luna e EA; acompanhe promoções em Reais e o filtro <strong>🆕 Adquiridos Recentemente</strong>.</li>
+          <li><strong>🎁 Grátis da Semana (Epic):</strong> ao clicar em Resgatar, o selo muda automaticamente para <strong>✓ Resgatado</strong> (e também detecta jogos já presentes na sua conta Epic).</li>
+          <li><strong>🎨 Capas Ausentes (3 Níveis):</strong> busca no <strong>SteamGridDB</strong> → <strong>Loja Original</strong> (Steam, Epic, GOG, XBOX, Libretro) → se ainda faltar, abre automaticamente a <strong>janelinha de miniaturas Web/Google</strong> para você escolher a capa em 1 clique!</li>
+        </ul>
+      </div>
+      <div class="help-block">
+        <h4>⏱ Horas Jogadas, Backups de Save, Nuvem &amp; Crash Doctor</h4>
+        <ul>
+          <li><strong>Perfil → 📊 Meus Números:</strong> importa automaticamente horas oficiais da <strong>Steam (localconfig.vdf)</strong>, emuladores (<strong>PCSX2 / RetroArch</strong>), <strong>saves de Recomps/jogos locais</strong> e grava suas sessões ao vivo com checkpoint automático a cada 45s.</li>
+          <li><strong>⚙ Sistema → ☁ Saves, Nuvem &amp; Saúde:</strong> backups versionados automáticos ao fechar cada jogo, sincronização opcional na nuvem (pasta ou Google Drive) e <strong>Crash Doctor</strong> para diagnosticar runtimes e arquivos.</li>
         </ul>
       </div>
     `,
     multimidia: `
       <div class="help-block">
-        <h4>📺 Streamings Oficiais, IPTV &amp; PIP Sempre por Cima dos Jogos</h4>
+        <h4>📺 Streamings, IPTV, Áudio Sobreposto &amp; Portáteis</h4>
         <ul>
-          <li>Abra <strong>Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Apple TV+, Twitch, YouTube e Pluto TV</strong> em modo <strong>PIP Borda Infinita</strong> — agora com <strong>📌 Sempre no Topo</strong> reforçado continuamente por cima de jogos em tela sem bordas/janela e <strong>👻 Modo Fantasma</strong> (<code>Ctrl+Shift+P</code>) para cliques passarem direto para o jogo!</li>
-          <li>O volume do PIP e do Player de Áudio são <strong>independentes do volume do Windows</strong>, sem alterar o som do jogo.</li>
-          <li>Adicione listas <strong>Xtream Codes</strong> ou <strong>M3U8</strong> em <strong>⚙ Listas IPTV</strong> para assistir TV ao vivo, filmes e séries.</li>
-        </ul>
-      </div>
-      <div class="help-block">
-        <h4>🎵 Nova Aba Áudio &amp; Player Flutuante Transparente</h4>
-        <ul>
-          <li>Integre <strong>Spotify, YouTube Music, Bandcamp, Qobuz</strong> (tocando em segundo plano com login salvo) e suas <strong>pastas de MP3/FLAC/WAV do PC</strong> no player local nativo.</li>
-          <li>O <strong>Player Flutuante Transparente</strong> fica sempre sobreposto nos jogos sem roubar o foco, com transparência ajustável (30%–95%), modo compacto de 1 linha e <code>Ctrl+Shift+F10</code> para mostrar/ocultar durante a partida.</li>
-        </ul>
-      </div>
-    `,
-    portateis: `
-      <div class="help-block">
-        <h4>📱 Otimização para PCs Portáteis (Legion Go, ROG Ally, Steam Deck, MSI Claw)</h4>
-        <ul>
-          <li><strong>Auto-detecção de Hardware:</strong> ao rodar em portáteis Windows, o LumeStation ativa automaticamente o <strong>Modo Portátil</strong> com fontes e botões ampliados para toque e telas de 7"–8.8".</li>
-          <li><strong>Bateria &amp; Economia de Watts:</strong> exibe a porcentagem real da bateria no cabeçalho e desativa efeitos pesados de blur quando fora da tomada para prolongar a autonomia.</li>
-          <li><strong>Perfis de Energia (Sistema):</strong> alterne em 1 clique entre <code>🍃 Eco</code> (máxima bateria), <code>⚖ Equilibrado</code> e <code>⚡ Turbo</code> (máximo FPS), além do <strong>🚀 Modo Jogo reversível</strong> e hibernação de ~60–90 MB / 0% CPU enquanto você joga!</li>
+          <li><strong>Streamings &amp; PIP:</strong> abra Netflix, Disney+, Prime Video, Max, Crunchyroll, Globoplay, Twitch e YouTube em <strong>PIP Sempre no Topo</strong> por cima dos jogos (com <code>Ctrl+Shift+P</code> Modo Fantasma e volume independente).</li>
+          <li><strong>🎵 Aba Áudio:</strong> Spotify, YouTube Music, Bandcamp, Qobuz e MP3 locais com <strong>Player Flutuante Transparente</strong> (<code>F5/F6/F7/F10</code>).</li>
+          <li><strong>📱 Portáteis (Legion Go / ROG Ally / Steam Deck / Claw):</strong> detecção automática de bateria, layout adaptado para toque e perfis <code>🍃 Eco</code>, <code>⚖ Equilibrado</code> e <code>⚡ Turbo</code>.</li>
         </ul>
       </div>
     `
   };
 
+  const HELP_TITLES = {
+    modos: '🧭 Início & 3 Modos do Topo',
+    consoleos: '🎮 Console OS, Boot & Energia',
+    quickresume: '⚡ Quick Resume (Portáteis & PC)',
+    atalhos: '⌨ Atalhos Controle & Teclado',
+    live: '🔴 Live, Multistream & Título Auto',
+    transmitir: '📡 Jogo Remoto (TV / Xbox / Moonlight)',
+    consoles: '🕹 Consoles, Emuladores & Recomps',
+    lojas: '🛒 Lojas, Capas, Horas & Saves',
+    multimidia: '📺 Multimídia, IPTV & Portáteis'
+  };
+
   function openHelpModal(section) {
     const tabMap = {
-      inicio: 'inicio', trofeus: 'inicio',
-      transmitir: txState.subTab === 'live' || txState.subTab === 'record' ? 'live' : 'transmitir',
-      lojas: 'lojas', biblioteca: 'lojas', recomps: 'lojas', consoles: 'lojas',
+      inicio: 'modos', trofeus: 'lojas',
+      transmitir: txState.subTab === 'remote' ? 'transmitir' : 'live',
+      lojas: 'lojas', biblioteca: 'lojas', recomps: 'consoles', consoles: 'consoles',
       multimidia: 'multimidia',
-      sistema: 'portateis'
+      sistema: state.sysSubTab === 'consoleos' ? 'consoleos' : 'modos'
     };
-    const sec = section || tabMap[state.activeTab] || 'transmitir';
+    const sec = section || tabMap[state.activeTab] || 'modos';
+    if ($('#help-search')) $('#help-search').value = '';
     renderHelpSection(sec);
     $('#help-modal')?.classList.remove('hidden');
     SFX.drawer();
@@ -7074,10 +7180,31 @@
   }
 
   function renderHelpSection(sec) {
-    const key = HELP_SECTIONS[sec] ? sec : 'transmitir';
+    const key = HELP_SECTIONS[sec] ? sec : 'modos';
     $$('#help-nav .help-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.helpSec === key));
     const body = $('#help-content');
     if (body) body.innerHTML = HELP_SECTIONS[key];
+  }
+
+  function filterHelpManual(query) {
+    const q = (query || '').trim().toLowerCase();
+    const body = $('#help-content');
+    if (!body) return;
+    if (!q) {
+      const activeKey = $('#help-nav .help-nav-btn.active')?.dataset.helpSec || 'modos';
+      renderHelpSection(activeKey);
+      return;
+    }
+    const matches = [];
+    Object.entries(HELP_SECTIONS).forEach(([k, html]) => {
+      const plain = html.replace(/<[^>]+>/g, ' ').toLowerCase();
+      if (plain.includes(q) || (HELP_TITLES[k] || '').toLowerCase().includes(q)) {
+        matches.push(`<div style="margin-bottom:14px;"><div style="font-size:0.74rem;font-weight:800;color:#7dd3fc;margin-bottom:6px;text-transform:uppercase;">${escapeHtml(HELP_TITLES[k] || k)}</div>${html}</div>`);
+      }
+    });
+    body.innerHTML = matches.length
+      ? matches.join('')
+      : `<div class="empty-state" style="padding:26px;">Nenhum tópico encontrado no manual para "<strong>${escapeHtml(query)}</strong>". Tente termos como <em>modo os</em>, <em>boot</em>, <em>obs</em>, <em>xbox</em>, <em>bios</em>, <em>capas</em> ou <em>horas</em>.</div>`;
   }
 
   function renderVirtualDisplayStatus(st) {
@@ -9942,9 +10069,315 @@
     await invoke('game:focus-running');
   });
   $('#btn-close-running').addEventListener('click', () => stopRunningGameFromUi(false));
-  $('#btn-minimize').addEventListener('click', () => { toggleCentral(false); invoke('window:minimize'); });
-  $('#btn-quit').addEventListener('click', () => invoke('window:quit'));
-  $('#btn-quit-hdr')?.addEventListener('click', () => { SFX.back(); invoke('window:quit'); });
+  $('#btn-minimize')?.addEventListener('click', () => { toggleCentral(false); invoke('console-os:desktop'); });
+  $('#btn-central-power')?.addEventListener('click', () => { toggleCentral(false); openPowerMenu(); });
+  $('#btn-quit-hdr')?.addEventListener('click', () => openPowerMenu());
+  $('#btn-cos-open-power')?.addEventListener('click', () => openPowerMenu());
+  $('#help-search')?.addEventListener('input', (e) => filterHelpManual(e.target.value));
+
+  // ═══════════════════ POWER MENU & WINDOWS SETTINGS SHORTCUTS ═══════════════════
+  function openPowerMenu() {
+    const isShell = !!cosState.consoleOs?.launchedInShellMode || !cosState.consoleOs?.explorerRunning;
+    if ($('#pwr-modal-sub')) {
+      $('#pwr-modal-sub').textContent = isShell
+        ? 'Modo Shell Real ativo — clique em "Ir para o Windows" para carregar o Desktop (explorer.exe) na hora.'
+        : 'Escolha o destino do console ou acesse Wi-Fi, Bluetooth, Som e Vídeo sem sair do LumeStation.';
+    }
+    $('#power-menu-modal')?.classList.remove('hidden');
+    SFX.drawer();
+  }
+  function closePowerMenu() {
+    $('#power-menu-modal')?.classList.add('hidden');
+  }
+  $('#btn-pwr-close')?.addEventListener('click', () => { closePowerMenu(); SFX.back(); });
+  $('#power-menu-modal')?.addEventListener('click', (e) => { if (e.target.id === 'power-menu-modal') { closePowerMenu(); SFX.back(); } });
+  $('#btn-pwr-manual')?.addEventListener('click', () => { closePowerMenu(); openHelpModal('consoleos'); });
+  $$('[data-win-cfg]').forEach((b) => b.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('system:open-settings', { page: b.dataset.winCfg });
+    if (r?.message) showToast('Sistema', r.message);
+  }));
+  $$('#pwr-grid [data-pwr-act]').forEach((b) => b.addEventListener('click', async () => {
+    const act = b.dataset.pwrAct;
+    if (act === 'quickresume') {
+      closePowerMenu();
+      triggerQuickResumeHibernate();
+      return;
+    }
+    if (act === 'restart' && !confirm('Tem certeza que deseja REINICIAR o computador agora?')) return;
+    if (act === 'shutdown' && !confirm('Tem certeza que deseja DESLIGAR o computador agora?')) return;
+    closePowerMenu();
+    SFX.confirm();
+    const r = await invoke('system:power', { action: act });
+    if (r?.consoleOs) renderConsoleOsPanel(r.consoleOs);
+    if (r?.message) showToast('Energia', r.message);
+  }));
+
+  // ═══════════════════ QUICK RESUME (S4 HIBERNATION + 0% CPU INSTANT SUSPEND) ═══════════════════
+  function renderQuickResumeUi(qr) {
+    if (!qr) return;
+    state.quickResume = qr;
+
+    const badge = $('#qr-hib-badge');
+    if (badge) {
+      if (qr.antiCheatDetected) {
+        badge.textContent = `🛡️ Anti-Cheat ativo (${qr.activeAntiCheat})`;
+        badge.style.color = '#fbbf24';
+      } else if (qr.hibernationEnabled) {
+        badge.textContent = qr.gameSuspended ? `⏸ Pausado: ${qr.suspendedGameName || 'Jogo'}` : '✓ Hibernação S4 Pronta (0% bateria)';
+        badge.style.color = qr.gameSuspended ? '#facc15' : '#4ade80';
+      } else {
+        badge.textContent = '⚠ Hibernação S4 Desativada';
+        badge.style.color = '#f87171';
+      }
+    }
+    $('#btn-qr-enable-hib')?.classList.toggle('hidden', !!qr.hibernationEnabled);
+
+    const sBtn = $('#btn-qr-suspend');
+    if (sBtn) {
+      sBtn.textContent = qr.gameSuspended ? '▶ Retomar Jogo' : '⏸ Pausar (0% CPU)';
+      sBtn.classList.toggle('btn-primary', !!qr.gameSuspended);
+      sBtn.classList.toggle('btn-ghost', !qr.gameSuspended);
+    }
+
+    const pSub = $('#pwr-qr-sub');
+    if (pSub) {
+      pSub.textContent = state.running?.running && state.running?.name
+        ? `Salva ${state.running.name} no SSD · 0% bateria`
+        : 'Salva RAM/jogo no SSD · 0% bateria';
+    }
+
+    if (state.running?.running && $('#running-pill-name')) {
+      $('#running-pill-name').textContent = qr.gameSuspended
+        ? `⏸ PAUSADO · ${state.running.name || 'Jogo'}`
+        : (state.running.name || 'Jogando');
+    }
+  }
+
+  async function triggerQuickResumeSuspendToggle() {
+    SFX.confirm();
+    const r = await invoke('quickresume:toggle-suspend');
+    if (r?.quickResume) renderQuickResumeUi(r.quickResume);
+    showToast(r?.ok ? '⚡ Quick Suspend' : 'Aviso Quick Suspend', r?.message || '');
+  }
+
+  async function triggerQuickResumeHibernate() {
+    SFX.confirm();
+    const r = await invoke('quickresume:hibernate');
+    if (r?.quickResume) renderQuickResumeUi(r.quickResume);
+    if (r?.needEnableHibernate) {
+      const want = confirm(
+        'A Hibernação (S4) do Windows está desativada neste PC.\n\n' +
+        'O Quick Resume usa a Hibernação S4 para salvar seu jogo no SSD com 0% de gasto de bateria na mochila!\n\n' +
+        'Deseja ativar a Hibernação agora (executa powercfg /hibernate on)?'
+      );
+      if (want) {
+        const er = await invoke('quickresume:enable-hibernate');
+        if (er?.quickResume) renderQuickResumeUi(er.quickResume);
+        showToast(er?.ok ? '⚡ Hibernação Ativada!' : 'Aviso', er?.message || '');
+      }
+      return;
+    }
+    if (r?.message) showToast('⚡ Quick Resume', r.message);
+  }
+
+  $('#btn-qr-suspend')?.addEventListener('click', triggerQuickResumeSuspendToggle);
+  $('#btn-qr-hibernate')?.addEventListener('click', () => { toggleCentral(false); triggerQuickResumeHibernate(); });
+  $('#btn-qr-hib-now')?.addEventListener('click', triggerQuickResumeHibernate);
+  $('#btn-qr-enable-hib')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('quickresume:enable-hibernate');
+    if (r?.quickResume) renderQuickResumeUi(r.quickResume);
+    showToast(r?.ok ? '⚡ Hibernação S4 Ativada!' : 'Aviso', r?.message || '');
+  });
+
+  // ═══════════════════ QUICK RESUME WAKE PAUSE OVERLAY (WAITS FOR CONTROLLER RECONNECT!) ═══════════════════
+  const qrWakeState = { open: false, gameId: null, gameName: '', gameStillAlive: true, padConnected: false, webPadTimer: null, prevWebBtn: false };
+
+  function stopQrWakeWebGamepadPoll() {
+    if (qrWakeState.webPadTimer) { clearInterval(qrWakeState.webPadTimer); qrWakeState.webPadTimer = null; }
+    qrWakeState.prevWebBtn = false;
+  }
+
+  function startQrWakeWebGamepadPoll() {
+    stopQrWakeWebGamepadPoll();
+    // Dual-layer detection: WebView2 HTML5 Gamepad API (Windows.Gaming.Input + RawInput/HID)
+    // complements native XInputBridge so Bluetooth/GameSir/DualSense/Switch controllers ALWAYS wake the screen!
+    qrWakeState.webPadTimer = setInterval(() => {
+      if (!qrWakeState.open) { stopQrWakeWebGamepadPoll(); return; }
+      try {
+        const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+        if (pads.length > 0) {
+          const p = pads[0];
+          if (!qrWakeState.padConnected) {
+            updateQrWakePadUi(true, p.index || 0);
+            SFX.confirm();
+          }
+          const aOrStart = !!(p.buttons?.[0]?.pressed || p.buttons?.[9]?.pressed);
+          if (aOrStart && !qrWakeState.prevWebBtn) {
+            qrWakeState.prevWebBtn = true;
+            confirmQuickResumeWake();
+            return;
+          }
+          qrWakeState.prevWebBtn = aOrStart;
+        }
+      } catch {}
+    }, 150);
+  }
+
+  function updateQrWakePadUi(connected, slot) {
+    qrWakeState.padConnected = !!connected;
+    const pill = $('#qr-wake-pad-pill');
+    const btn = $('#btn-qr-wake-resume');
+    const desc = $('#qr-wake-desc');
+    if (pill) {
+      pill.classList.toggle('ready', !!connected);
+      pill.classList.toggle('waiting', !connected);
+      pill.textContent = connected
+        ? `🟢 Controle #${(slot ?? 0) + 1} Conectado — Pronto!`
+        : '🔴 Aguardando reconexão do controle...';
+    }
+    if (btn) {
+      btn.classList.toggle('ready', !!connected);
+      if (!qrWakeState.gameStillAlive) {
+        btn.textContent = connected ? '▶ Reabrir Jogo Agora (Ⓐ / Start)' : '▶ Reabrir Jogo (Teclado/Mouse)';
+      } else {
+        btn.textContent = connected
+          ? '▶ Despausar e Voltar ao Jogo (Ⓐ / Start)'
+          : '⏳ Aguardando Controle... (ou clique p/ Teclado)';
+      }
+    }
+    if (desc && qrWakeState.gameStillAlive) {
+      desc.innerHTML = connected
+        ? `<strong>Controle conectado e reconhecido!</strong> Aperte <strong>Ⓐ / Start</strong> no controle (ou clique no botão verde) para despausar e voltar para <strong>${escapeHtml(qrWakeState.gameName)}</strong>.`
+        : `<strong>${escapeHtml(qrWakeState.gameName)}</strong> continua <strong>PAUSADO com segurança (0% CPU)</strong> após a hibernação. Ligue seu controle agora — o jogo só será despausado quando o controle conectar e você confirmar!`;
+    }
+  }
+
+  function openQuickResumeWakeOverlay(info) {
+    qrWakeState.open = true;
+    qrWakeState.gameId = info?.gameId || null;
+    qrWakeState.gameName = info?.gameName || 'Seu Jogo';
+    qrWakeState.gameStillAlive = info?.gameStillAlive !== false;
+
+    const gObj = (state.games || []).find((g) => g.id === qrWakeState.gameId);
+    if ($('#qr-wake-title')) $('#qr-wake-title').textContent = qrWakeState.gameName;
+    if ($('#qr-wake-cover')) $('#qr-wake-cover').src = gObj?.coverUrl || gObj?.headerUrl || './lume-icon.svg';
+    if (!qrWakeState.gameStillAlive && $('#qr-wake-desc')) {
+      $('#qr-wake-desc').innerHTML = `O jogo <strong>${escapeHtml(qrWakeState.gameName)}</strong> foi encerrado pelo Windows durante a hibernação. Conecte seu controle e aperte <strong>Ⓐ / Start</strong> para reabrir imediatamente!`;
+    }
+
+    const webPads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+    const curPadConnected = webPads.length > 0 || (typeof info?.controllerConnected === 'boolean'
+      ? info.controllerConnected
+      : ($('#pad-indicator')?.classList.contains('connected') || false));
+    updateQrWakePadUi(curPadConnected, webPads[0]?.index || 0);
+    $('#qr-wake-modal')?.classList.remove('hidden');
+    startQrWakeWebGamepadPoll();
+    SFX.drawer();
+  }
+
+  function closeQuickResumeWakeOverlay() {
+    stopQrWakeWebGamepadPoll();
+    qrWakeState.open = false;
+    $('#qr-wake-modal')?.classList.add('hidden');
+  }
+
+  async function confirmQuickResumeWake() {
+    if (!qrWakeState.open) return;
+    const alive = qrWakeState.gameStillAlive;
+    const gid = qrWakeState.gameId;
+    closeQuickResumeWakeOverlay();
+    SFX.confirm();
+    if (alive) {
+      const r = await invoke('quickresume:confirm-resume');
+      if (r?.quickResume) renderQuickResumeUi(r.quickResume);
+      showToast('⚡ QUICK RESUME', r?.message || 'Voltando ao jogo!');
+    } else if (gid) {
+      const gObj = (state.games || []).find((g) => g.id === gid);
+      if (gObj) launchGame(gObj);
+    }
+  }
+
+  $('#btn-qr-wake-resume')?.addEventListener('click', confirmQuickResumeWake);
+  $('#btn-qr-wake-rescan')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('quickresume:refresh-gamepad');
+    if (r?.gamepad) {
+      renderGamepadStatus(!!r.gamepad.connected, r.gamepad.slot, r.gamepad.battery);
+      updateQrWakePadUi(!!r.gamepad.connected, r.gamepad.slot);
+      showToast('Controle XInput', r.gamepad.connected ? `🟢 Controle #${(r.gamepad.slot || 0) + 1} detectado!` : 'Nenhum controle XInput encontrado ainda — verifique Bluetooth/USB.');
+    }
+  });
+  $('#btn-qr-wake-close-game')?.addEventListener('click', async () => {
+    closeQuickResumeWakeOverlay();
+    await invoke('quickresume:confirm-resume');
+    setTimeout(() => stopRunningGameFromUi(false), 250);
+  });
+
+  onEvent('quickresume:state', (qr) => renderQuickResumeUi(qr));
+  onEvent('quickresume:woke', (info) => {
+    if (info?.quickResume) renderQuickResumeUi(info.quickResume);
+    openQuickResumeWakeOverlay(info);
+  });
+
+  // ═══════════════════ 5-SECOND DUAL-CHOICE BOOT CHOOSER (SHELL MODE) ═══════════════════
+  const bootChooserState = { open: false, choice: 'lume', timer: null, secsLeft: 5, isPreview: false };
+
+  function setBootChooserChoice(opt) {
+    bootChooserState.choice = opt === 'windows' ? 'windows' : 'lume';
+    $('#btn-boot-lume')?.classList.toggle('active', bootChooserState.choice === 'lume');
+    $('#btn-boot-windows')?.classList.toggle('active', bootChooserState.choice === 'windows');
+  }
+
+  function closeBootChooser(stayInLume = true) {
+    if (bootChooserState.timer) { clearInterval(bootChooserState.timer); bootChooserState.timer = null; }
+    bootChooserState.open = false;
+    $('#shell-boot-chooser')?.classList.add('hidden');
+    if (stayInLume && bootChooserState.isPreview) showToast('Prévia Concluída', 'Entrando no LumeStation (Console OS)!');
+  }
+
+  function confirmBootChooserChoice() {
+    const ch = bootChooserState.choice;
+    const isPrev = bootChooserState.isPreview;
+    closeBootChooser(ch === 'lume');
+    SFX.confirm();
+    if (ch === 'windows') {
+      if (isPrev) {
+        showToast('Prévia — Windows Desktop', 'No boot real, esta opção abre o explorer.exe e fecha o LumeStation automaticamente!');
+      } else {
+        invoke('system:power', { action: 'boot-windows' });
+      }
+    }
+  }
+
+  function openBootChooser(isPreview = false) {
+    bootChooserState.isPreview = !!isPreview;
+    bootChooserState.open = true;
+    bootChooserState.secsLeft = 5;
+    setBootChooserChoice('lume');
+    $('#shell-boot-chooser')?.classList.remove('hidden');
+    const updateBar = () => {
+      const pct = Math.max(0, Math.min(100, (bootChooserState.secsLeft / 5) * 100));
+      if ($('#boot-countdown-bar')) $('#boot-countdown-bar').style.width = `${pct}%`;
+      const targetName = bootChooserState.choice === 'windows' ? 'Windows (Desktop)' : 'LumeStation (Console OS)';
+      if ($('#boot-countdown-txt')) $('#boot-countdown-txt').textContent = `Entrando em ${targetName} em ${bootChooserState.secsLeft}s... (← → ou Controle para trocar)`;
+    };
+    updateBar();
+    if (bootChooserState.timer) clearInterval(bootChooserState.timer);
+    bootChooserState.timer = setInterval(() => {
+      bootChooserState.secsLeft--;
+      if (bootChooserState.secsLeft <= 0) {
+        confirmBootChooserChoice();
+      } else {
+        updateBar();
+      }
+    }, 1000);
+  }
+
+  $('#btn-boot-lume')?.addEventListener('click', () => { setBootChooserChoice('lume'); confirmBootChooserChoice(); });
+  $('#btn-boot-windows')?.addEventListener('click', () => { setBootChooserChoice('windows'); confirmBootChooserChoice(); });
+  $('#btn-cos-test-bootchooser')?.addEventListener('click', () => { SFX.confirm(); openBootChooser(true); });
 
   // ═══════════════════ CONSOLE OS & CONFIGURABLE GLOBAL HOTKEYS (v3.1.0 Phase 1) ═══════════════════
   const cosState = {
@@ -10011,6 +10444,8 @@
     };
     setT('#toggle-cos-enabled', !!c.enabled);
     setT('#toggle-cos-startup', !!c.startWithWindows);
+    setT('#toggle-cos-shell', !!c.shellReplaceEnabled);
+    setT('#toggle-cos-bootchooser', c.shellBootChooser !== false);
     setT('#toggle-cos-autogamemode', !!c.autoGameModeOnBoot);
     setT('#toggle-cos-returngame', c.returnToLumeOnGameExit !== false);
 
@@ -10040,7 +10475,7 @@
     }
 
     $$('#hk-gamepad-qam-picker button').forEach((b) =>
-      b.classList.toggle('active', b.dataset.gpQam === (cfg.gamepadQamMode || 'guide_qam'))
+      b.classList.toggle('active', b.dataset.gpQam === (cfg.gamepadQamMode || 'lb_rb_up'))
     );
 
     const box = $('#hotkeys-list');
@@ -10184,6 +10619,25 @@
   $('#toggle-cos-startup')?.addEventListener('click', () => {
     const next = !(cosState.consoleOs?.startWithWindows);
     updateConsoleOsPatch({ startWithWindows: next }, 'Inicialização do Windows');
+  });
+  $('#toggle-cos-shell')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.shellReplaceEnabled);
+    if (next) {
+      const ok = confirm(
+        'Ativar Modo Console OS Real (Substituir Área de Trabalho no Boot)?\n\n' +
+        '• Ao ligar o PC nesta conta do Windows, o LumeStation abrirá direto em tela cheia (sem carregar o explorer.exe), igual ao Steam Deck.\n' +
+        '• Se a Tela de Escolha (5s) estiver ligada, você poderá escolher pelo controle ou teclado entre LumeStation ou Windows Desktop.\n' +
+        '• A qualquer momento, clique em ⏻ → "Ir para o Windows" ou aperte Ctrl + Alt + Shift + D para carregar o Windows normalmente.\n' +
+        '• Em emergência extrema do Windows: Ctrl + Shift + Esc → Executar → explorer.exe.\n\n' +
+        'Deseja ativar agora? (Reversível em 1 clique!)'
+      );
+      if (!ok) return;
+    }
+    updateConsoleOsPatch({ shellReplace: next }, next ? '🔥 Modo Console OS Real (Shell) Ativo!' : 'Modo Shell Desativado');
+  });
+  $('#toggle-cos-bootchooser')?.addEventListener('click', () => {
+    const next = !(cosState.consoleOs?.shellBootChooser !== false);
+    updateConsoleOsPatch({ shellBootChooser: next }, 'Tela de Escolha no Boot');
   });
   $('#toggle-cos-autogamemode')?.addEventListener('click', () => {
     const next = !(cosState.consoleOs?.autoGameModeOnBoot);
@@ -10584,6 +11038,7 @@
       if (data.handheld) renderHandheldStatus(data.handheld);
       if (data.virtualDisplay) renderVirtualDisplayStatus(data.virtualDisplay);
       if (data.consoleOs) renderConsoleOsPanel(data.consoleOs);
+      if (data.quickResume) renderQuickResumeUi(data.quickResume);
       if (data.hotkeys) renderHotkeysList(data.hotkeys);
       if (data.optimizer) renderOptimizerRam(data.optimizer.ram, data.optimizer.config);
       if (data.frameGen) renderFrameGenPanel(data.frameGen);
@@ -10604,7 +11059,10 @@
         if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
       }), 900);
 
-      if (!state.prefs.bootBios) {
+      if (data.consoleOs?.launchedInShellMode && data.consoleOs?.shellBootChooser !== false) {
+        hideBios();
+        openBootChooser(false);
+      } else if (!state.prefs.bootBios) {
         hideBios();
         if (state.askProfileOnStartup && state.profiles.length > 1) openProfileModal();
         else if (!state.prefs.onboardingCompleted && state.games.length === 0) openOnboardingWizard();

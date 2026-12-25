@@ -19,6 +19,7 @@ public sealed class QuickAccessSnapshot
 {
     public string RunningGameName { get; set; } = "";
     public bool HasRunningGame { get; set; }
+    public bool GameSuspended { get; set; }
     public bool IsLive { get; set; }
     public string LiveTimer { get; set; } = "";
     public bool IsRecording { get; set; }
@@ -319,6 +320,26 @@ public sealed class QuickAccessOverlayForm : Form
 
         if (_snap.HasRunningGame)
         {
+            list.Add(new QuickAccessTileState
+            {
+                ActionId = "quickresume_suspend",
+                Icon = _snap.GameSuspended ? "▶" : "⏸",
+                Title = _snap.GameSuspended ? "Retomar" : "Pausar 0%",
+                SubLabel = _snap.GameSuspended ? "Descongelar" : "Congelar CPU",
+                Shortcut = "",
+                Active = _snap.GameSuspended,
+                Accent = Color.FromArgb(250, 204, 21)
+            });
+            list.Add(new QuickAccessTileState
+            {
+                ActionId = "quickresume_hibernate",
+                Icon = "⚡",
+                Title = "Quick Resume",
+                SubLabel = "Hibernar S4",
+                Shortcut = "",
+                Active = false,
+                Accent = Color.FromArgb(34, 197, 94)
+            });
             list.Add(new QuickAccessTileState
             {
                 ActionId = "close_game",
