@@ -2856,7 +2856,7 @@ body[data-skin="xbox"].custom-home-active .backdrop-vignette { background: linea
 
 .setting-row:last-child { border-bottom: none; }
 
-.setting-row strong {
+.setting-row > div > strong {
   display: block;
   font-size: 0.94rem;
 }
@@ -2864,6 +2864,13 @@ body[data-skin="xbox"].custom-home-active .backdrop-vignette { background: linea
 .setting-row small {
   color: var(--muted);
   font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.setting-row small strong {
+  display: inline;
+  font-size: inherit;
+  color: rgba(241, 245, 249, 0.95);
 }
 
 .seg-group {

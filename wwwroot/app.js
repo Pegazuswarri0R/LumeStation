@@ -10105,6 +10105,7 @@
       triggerQuickResumeHibernate();
       return;
     }
+    if (act === 'reboot-lume-os' && !confirm('Reiniciar o PC direto no LumeStation Console OS (sem explorer.exe) apenas para esta sessão?\n\nNa próxima vez que o PC for ligado, o Windows abrirá normalmente na Área de Trabalho!')) return;
     if (act === 'restart' && !confirm('Tem certeza que deseja REINICIAR o computador agora?')) return;
     if (act === 'shutdown' && !confirm('Tem certeza que deseja DESLIGAR o computador agora?')) return;
     closePowerMenu();
@@ -11221,7 +11222,10 @@
         if (r?.audioOverlay) syncAudioOverlayUi(r.audioOverlay);
       }), 900);
 
-      if (data.consoleOs?.launchedInShellMode && data.consoleOs?.shellBootChooser !== false) {
+      if (data.consoleOs?.launchedOneShotShell) {
+        hideBios();
+        setTimeout(() => showToast('🎮 Modo Console OS (Sessão Única)', 'Iniciado sem explorer.exe para máximo desempenho! No próximo boot o Windows voltará normal para sua família.'), 900);
+      } else if (data.consoleOs?.launchedInShellMode && data.consoleOs?.shellBootChooser !== false) {
         hideBios();
         openBootChooser(false);
       } else if (!state.prefs.bootBios) {

@@ -27,7 +27,8 @@ Em **`⚙ Sistema → 🎮 Console OS & Controle`**, você encontra duas formas 
      1. Clicar em **`⏻ → 🖥 Ir para o Windows`** ou apertar **`Ctrl + Alt + Shift + D`** carrega o `explorer.exe` na hora.
      2. Ao sair do LumeStation, o `explorer.exe` é restaurado automaticamente.
      3. Em qualquer emergência do Windows, **`Ctrl + Shift + Esc`** abre o Gerenciador de Tarefas → *Executar nova tarefa* → `explorer.exe`.
-   - **⚙ Controles sem Desktop:** o botão **`⏻`** no topo (e a Central LUME) reúne **Quick Resume (Hibernar)**, **Ir para o Windows**, **Sair**, **Suspender**, **Reiniciar**, **Desligar PC**, além de atalhos diretos para **Wi-Fi**, **Bluetooth**, **Som** e **Vídeo**.
+   - **⚙ Controles sem Desktop:** o botão **`⏻`** no topo (e a Central LUME) reúne **Quick Resume (Hibernar)**, **🎮 Reiniciar em Modo LS (1 vez)**, **Ir para o Windows**, **Sair**, **Suspender**, **Reiniciar**, **Desligar PC**, além de atalhos diretos para **Wi-Fi**, **Bluetooth**, **Som** e **Vídeo**.
+   - **🎮 Reiniciar em Modo LS (1 vez — Ideal para PC compartilhado com a família):** disponível direto no menu **`⏻`** sem precisar ativar o Modo Shell permanente. Reinicia o PC direto no LumeStation sem `explorer.exe` **somente para aquela sessão** — a chave do Registro é removida automaticamente no primeiro milissegundo do boot, garantindo que no próximo desligamento/reinício o Windows volte 100% normal na Área de Trabalho!
 
 ---
 

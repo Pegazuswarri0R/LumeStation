@@ -5,6 +5,24 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.2] — 2026-12-25
+
+### 🎮 Reiniciar em Modo LS (1 vez — Sessão Única), Live Sem Tela Preta no Modo Console OS & Estabilidade no Boot Shell
+- **🎮 Novo Botão no Menu de Energia (`⏻`): `Reiniciar em Modo LS (1 vez)` (`Services/ConsoleOsService.cs`, `Program.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Ideal para quem compartilha o PC com a família (trabalho/estudos): permite reiniciar o computador **direto no LumeStation sem carregar o `explorer.exe` apenas para aquela sessão de jogo**, sem precisar ativar o Modo Shell permanente.
+  - **Auto-limpeza instantânea (`--one-shot-shell`):** assim que o LumeStation inicia no boot, a chave temporária em `HKCU\...\Winlogon\Shell` é removida imediatamente antes mesmo de abrir a interface — garantindo que no próximo boot (mesmo em caso de queda de energia) o Windows volte 100% normal para a Área de Trabalho.
+- **📡 Correção Definitiva de Live Sem Imagem no Modo Console OS Real (`Services/LiveBroadcastService.cs`):**
+  - Corrigido o erro `CreateForMonitor (0x80070057)` do *Windows Graphics Capture (WGC)* quando o `explorer.exe` não está rodando (que deixava transmissões no YouTube/Twitch com tela preta e causava lag de render).
+  - Agora, no Modo Shell Real (sem `Shell_TrayWnd`), o motor OBS alterna automaticamente para **DXGI Desktop Duplication (`method = 1`)** (e o FFmpeg de `wgc` para `dxgi`), capturando direto da GPU em 60 FPS Zero-Copy sem depender do Explorer, além de desativar `--minimize-to-tray` / SysTray quando não existe bandeja do sistema.
+- **🛡️ Inicialização Mais Estável no Modo Sistema Operacional (`Program.cs`, `Services/ConsoleOsService.cs`, `wwwroot/styles.css`):**
+  - Força o diretório de trabalho correto (`AppContext.BaseDirectory`) no boot via `userinit.exe` (evitando `C:\Windows\System32`).
+  - Retry automático (até 4 tentativas) na inicialização fria do WebView2 durante o login do Windows, com restauração de emergência do `explorer.exe` em caso de falha.
+  - Foco imediato do controle e teclado na Tela de Escolha do Boot (`SetForegroundWindow` + `Activate()` + `_web.Focus()`) sem precisar clicar com o mouse.
+  - Ignora a chamada COM `ITaskbarList2` quando a Barra de Tarefas não existe e restaura o **Desktop + Barra de Tarefas reais (`Shell_TrayWnd`)** (em vez de apenas abrir uma pasta do Explorador) ao clicar em *Ir para o Windows*.
+  - Corrigida a quebra de linha indesejada em trechos em negrito dentro dos cards de configuração.
+
+---
+
 ## [v4.1.1] — 2026-12-25
 
 ### 🧠 Gerenciador de Memória Virtual (Pagefile) & 🎮 Otimizador Automático de VRAM / FPS para Recomps

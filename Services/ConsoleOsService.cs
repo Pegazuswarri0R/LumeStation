@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace LumeConsole.Services;
@@ -13,6 +14,7 @@ public sealed class ConsoleOsStatusDto
     public bool ReturnToLumeOnGameExit { get; set; }
     public bool LaunchedInConsoleOsArg { get; set; }
     public bool LaunchedInShellMode { get; set; }
+    public bool LaunchedOneShotShell { get; set; }
     public bool ExplorerRunning { get; set; }
     public string EmergencyDesktopShortcut { get; set; } = "Ctrl + Alt + Shift + D";
 }
@@ -31,13 +33,72 @@ public sealed class ConsoleOsService
     private const string WinlogonKeyPath = @"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
     private const string ShellValueName = "Shell";
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+
     public bool LaunchedWithConsoleOsFlag { get; }
     public bool LaunchedInShellMode { get; }
+    public bool LaunchedOneShotShell { get; }
 
-    public ConsoleOsService(bool launchedWithConsoleOsFlag, bool launchedInShellMode = false)
+    public ConsoleOsService(bool launchedWithConsoleOsFlag, bool launchedInShellMode = false, bool launchedOneShotShell = false)
     {
         LaunchedWithConsoleOsFlag = launchedWithConsoleOsFlag;
         LaunchedInShellMode = launchedInShellMode;
+        LaunchedOneShotShell = launchedOneShotShell;
+    }
+
+    /// <summary>
+    /// Called immediately at the top of Program.Main when booted via --one-shot-shell.
+    /// Removes the temporary HKCU Winlogon Shell entry on the very first millisecond of boot
+    /// so the current session stays pure Console OS (zero explorer.exe), while the next boot
+    /// is 100% guaranteed to return to the normal Windows Desktop — even after a power outage!
+    /// </summary>
+    public static void ConsumeOneShotShellFlagStatic()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(WinlogonKeyPath, writable: true);
+            var val = key?.GetValue(ShellValueName) as string;
+            if (!string.IsNullOrWhiteSpace(val) &&
+                val.Contains("--one-shot-shell", StringComparison.OrdinalIgnoreCase))
+            {
+                key!.DeleteValue(ShellValueName, throwOnMissingValue: false);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Schedules a single-session Console OS reboot (zero explorer.exe on next login only)
+    /// without permanently changing Windows startup for other family/work sessions.
+    /// </summary>
+    public static (bool Ok, string Message) RebootIntoOneShotConsoleOs()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+                return (false, "Não foi possível localizar o executável do LumeStation.");
+
+            using var key = Registry.CurrentUser.CreateSubKey(WinlogonKeyPath, writable: true);
+            if (key == null)
+                return (false, "Não foi possível acessar a chave Winlogon do usuário.");
+
+            key.SetValue(ShellValueName, $"\"{exe}\" --console-os --shell-mode --one-shot-shell", RegistryValueKind.String);
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "shutdown.exe",
+                Arguments = "/r /t 0",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            return (true, "Reiniciando em Modo Console OS (sessão única)... No próximo boot o Windows voltará normal!");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao reiniciar em Modo Console OS: {ex.Message}");
+        }
     }
 
     public bool IsStartWithWindowsRegistered()
@@ -153,14 +214,26 @@ public sealed class ConsoleOsService
             ReturnToLumeOnGameExit = prefs.ReturnToLumeOnGameExit,
             LaunchedInConsoleOsArg = LaunchedWithConsoleOsFlag,
             LaunchedInShellMode = LaunchedInShellMode,
-            ExplorerRunning = IsExplorerRunning()
+            LaunchedOneShotShell = LaunchedOneShotShell,
+            ExplorerRunning = IsDesktopShellRunning()
         };
+    }
+
+    /// <summary>
+    /// Returns true only when the real Windows Desktop Shell (Taskbar / Shell_TrayWnd) is active,
+    /// not merely a standalone File Explorer window.
+    /// </summary>
+    public static bool IsDesktopShellRunning()
+    {
+        try { return FindWindow("Shell_TrayWnd", null) != IntPtr.Zero; }
+        catch { return IsExplorerRunning(); }
     }
 
     public static bool IsExplorerRunning()
     {
         try
         {
+            if (FindWindow("Shell_TrayWnd", null) != IntPtr.Zero) return true;
             var procs = Process.GetProcessesByName("explorer");
             bool running = procs.Length > 0;
             foreach (var p in procs) p.Dispose();
@@ -173,7 +246,27 @@ public sealed class ConsoleOsService
     {
         try
         {
-            if (!IsExplorerRunning())
+            if (IsDesktopShellRunning()) return;
+
+            // On Windows 10/11, if HKCU\...\Winlogon\Shell points to a custom shell (LumeStation),
+            // launching explorer.exe directly often opens only a File Explorer folder instead of
+            // initializing the Desktop + Taskbar! Temporarily clear HKCU Shell while explorer.exe
+            // boots Shell_TrayWnd, then immediately restore it so the next reboot still enters LumeStation.
+            string? savedShell = null;
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(WinlogonKeyPath, writable: true);
+                var current = key?.GetValue(ShellValueName) as string;
+                if (!string.IsNullOrWhiteSpace(current) &&
+                    current.Contains("LumeStation", StringComparison.OrdinalIgnoreCase))
+                {
+                    savedShell = current;
+                    key!.DeleteValue(ShellValueName, throwOnMissingValue: false);
+                }
+            }
+            catch { }
+
+            try
             {
                 var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 var explorerExe = Path.Combine(winDir, "explorer.exe");
@@ -182,6 +275,25 @@ public sealed class ConsoleOsService
                     FileName = File.Exists(explorerExe) ? explorerExe : "explorer.exe",
                     UseShellExecute = true
                 });
+
+                // Wait briefly for Shell_TrayWnd (Taskbar & Desktop) to register before restoring HKCU Shell
+                for (int i = 0; i < 24; i++)
+                {
+                    Thread.Sleep(150);
+                    if (FindWindow("Shell_TrayWnd", null) != IntPtr.Zero) break;
+                }
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(savedShell))
+                {
+                    try
+                    {
+                        using var key = Registry.CurrentUser.CreateSubKey(WinlogonKeyPath, writable: true);
+                        key?.SetValue(ShellValueName, savedShell, RegistryValueKind.String);
+                    }
+                    catch { }
+                }
             }
         }
         catch { }

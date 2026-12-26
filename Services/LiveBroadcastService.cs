@@ -1120,6 +1120,11 @@ public sealed class LiveBroadcastService : IDisposable
         WgcScreenCapture? wgc = null;
         string actualMode = captureMode;
 
+        // Windows.Graphics.Capture (CreateForMonitor) fails with 0x80070057 in Console OS Shell Mode (no explorer.exe).
+        // Automatically use DXGI Desktop Duplication (ddagrab) which talks directly to the GPU without Explorer!
+        if (actualMode == "wgc" && !ConsoleOsService.IsDesktopShellRunning())
+            actualMode = "dxgi";
+
         if (actualMode == "wgc")
         {
             wgc = new WgcScreenCapture(w, h, fps, cropToFill: cropVertical);
@@ -1299,6 +1304,9 @@ public sealed class LiveBroadcastService : IDisposable
         string videoArgs = BuildMaxQualityRecordEncoderArgs(encChoice, _config.RecordingQuality, gop);
         WgcScreenCapture? wgc = null;
         string actualMode = captureMode;
+
+        if (actualMode == "wgc" && !ConsoleOsService.IsDesktopShellRunning())
+            actualMode = "dxgi";
 
         if (actualMode == "wgc")
         {
@@ -2127,17 +2135,20 @@ public sealed class LiveBroadcastService : IDisposable
         Directory.CreateDirectory(recDir);
 
         // 1. Suppress all first-run wizards, popups & update checks (and disable preview while minimized to save GPU!)
+        // In Console OS Shell Mode (no explorer.exe / Shell_TrayWnd), disable SysTray so Qt never stalls waiting for tray icon.
+        bool desktopShellActive = ConsoleOsService.IsDesktopShellRunning();
+        string trayVal = desktopShellActive ? "true" : "false";
         if (isEmbedded || !File.Exists(Path.Combine(obsRoot, "user.ini")))
         {
-            var userIni = """
+            var userIni = $"""
                 [General]
                 FirstRun=true
                 EnableAutoUpdates=false
                 ConfirmOnExit=false
                 Pre23Defaults=false
-                SysTrayEnabled=true
-                SysTrayWhenStarted=true
-                SysTrayMinimizeToTray=true
+                SysTrayEnabled={trayVal}
+                SysTrayWhenStarted={trayVal}
+                SysTrayMinimizeToTray={trayVal}
 
                 [BasicWindow]
                 PreviewEnabled=false
@@ -2244,9 +2255,13 @@ public sealed class LiveBroadcastService : IDisposable
         }
 
         // 5. Auto-generated Zero-Copy GPU Scene Collection ("LumeStation.json"):
-        //    Layer 1: Windows Graphics Capture (monitor_capture, method=2) with OBS_BOUNDS_SCALE_INNER (clean 16:9 black letterbox on ultrawide!)
+        //    Layer 1: Display Capture (monitor_capture):
+        //      - Shell Mode (no explorer.exe): MUST use method=1 (DXGI Desktop Duplication)! WGC (method=2) fails with
+        //        CreateForMonitor (0x80070057) -> black screen whenever Explorer/Shell Broker is not running!
+        //      - Normal Desktop Mode: method=2 (Windows Graphics Capture Zero-Copy GPU).
         //    Layer 2: Automatic Game Capture (game_capture, any_fullscreen) for Exclusive Fullscreen DirectX/Vulkan games!
         //    Audio:   Native WASAPI System Audio + Microphone (volumes synced live via WebSocket!)
+        int captureMethod = ResolveObsMonitorCaptureMethod();
         int boundsType = cropVertical ? 1 : 2; // 2 = OBS_BOUNDS_SCALE_INNER (letterbox), 1 = OBS_BOUNDS_SCALE_OUTER (9:16 fill)
         var sceneCollection = new
         {
@@ -2264,7 +2279,7 @@ public sealed class LiveBroadcastService : IDisposable
                     enabled = true,
                     settings = new
                     {
-                        method = 2, // Windows Graphics Capture (Zero-Copy GPU!)
+                        method = captureMethod, // 1 = DXGI Desktop Duplication (Shell Mode safe!), 2 = WGC (Desktop)
                         capture_cursor = true,
                         force_sdr = false
                     }
@@ -2367,6 +2382,8 @@ public sealed class LiveBroadcastService : IDisposable
             ct);
     }
 
+    private static int ResolveObsMonitorCaptureMethod() => ConsoleOsService.IsDesktopShellRunning() ? 2 : 1;
+
     private async Task<(bool Ok, string Message)> EnsureManagedObsConnectedAsync(
         int outW, int outH, int fps, int kbps, string? encPref, string? recQuality, bool cropVertical,
         string? audioMode, int sysVolPct, int micVolPct)
@@ -2376,9 +2393,10 @@ public sealed class LiveBroadcastService : IDisposable
             return (false, "OBS_NOT_INSTALLED");
 
         bool isEmbedded = obsExe.StartsWith(EmbeddedObsDir, StringComparison.OrdinalIgnoreCase);
+        bool desktopShellActive = ConsoleOsService.IsDesktopShellRunning();
         int wsPort = GetEffectiveObsWsPort(obsExe);
         string pwd = isEmbedded ? "" : (_config.ObsPassword ?? "");
-        string videoSig = $"{outW}x{outH}@{fps}:{kbps}:{encPref}:{recQuality}:{cropVertical}";
+        string videoSig = $"{outW}x{outH}@{fps}:{kbps}:{encPref}:{recQuality}:{cropVertical}:{(desktopShellActive ? "desk" : "shell")}";
 
         bool needRestart = !_obsState.Connected || _obsWs == null || _obsWs.State != WebSocketState.Open ||
                            (!_liveUsingObs && !_recUsingObs && !string.Equals(_lastObsVideoSig, videoSig, StringComparison.Ordinal));
@@ -2392,11 +2410,12 @@ public sealed class LiveBroadcastService : IDisposable
             await WriteObsFullConfigAsync(outW, outH, fps, kbps, encPref, recQuality, cropVertical, diag, CancellationToken.None);
             _lastObsVideoSig = videoSig;
 
-            // Launch OBS silently in tray (zero popups, isolated portable profile!)
+            // Launch OBS silently in tray (Desktop) or minimized without tray flag (Shell Mode, where no Shell_TrayWnd exists!)
             if (!_obsState.Connected || _managedObsProc == null || _managedObsProc.HasExited)
             {
                 var portFlag = isEmbedded ? "--portable " : "";
-                var args = $"{portFlag}--profile \"LumeStation\" --collection \"LumeStation\" --minimize-to-tray --disable-updater --disable-shutdown-check --multi";
+                var trayFlag = desktopShellActive ? "--minimize-to-tray " : "";
+                var args = $"{portFlag}--profile \"LumeStation\" --collection \"LumeStation\" {trayFlag}--disable-updater --disable-shutdown-check --multi";
                 _managedObsProc = Process.Start(new ProcessStartInfo
                 {
                     FileName = obsExe,
@@ -2472,7 +2491,7 @@ public sealed class LiveBroadcastService : IDisposable
                         inputSettings = new
                         {
                             monitor_id = chosenId,
-                            method = 2,
+                            method = ResolveObsMonitorCaptureMethod(),
                             capture_cursor = true,
                             force_sdr = false
                         },

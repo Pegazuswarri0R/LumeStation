@@ -14,9 +14,19 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // When launched by Windows Winlogon (Shell Mode), CurrentDirectory defaults to C:\Windows\System32.
+        // Force working directory to the LumeStation executable directory immediately!
+        try { Directory.SetCurrentDirectory(AppContext.BaseDirectory); } catch { }
+
         bool startWindowed = args.Contains("--windowed", StringComparer.OrdinalIgnoreCase);
-        bool startShellMode = args.Contains("--shell-mode", StringComparer.OrdinalIgnoreCase);
+        bool startOneShotShell = args.Contains("--one-shot-shell", StringComparer.OrdinalIgnoreCase);
+        bool startShellMode = startOneShotShell || args.Contains("--shell-mode", StringComparer.OrdinalIgnoreCase);
         bool startConsoleOs = startShellMode || args.Contains("--console-os", StringComparer.OrdinalIgnoreCase);
+
+        // One-shot Console OS boot: immediately clear the temporary HKCU Shell override BEFORE
+        // even creating UI/WebView2, guaranteeing the next boot returns to normal Windows Desktop!
+        if (startOneShotShell)
+            ConsoleOsService.ConsumeOneShotShellFlagStatic();
 
         // Anti-black-screen safety net: if LumeStation was booted as the Windows Shell and encounters
         // any fatal unhandled exception, immediately restore explorer.exe before exiting.
@@ -28,7 +38,7 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, _) => { /* Prevent transient COM/WebView2 abort dialogs */ };
-        Application.Run(new MainForm(startWindowed, startConsoleOs, startShellMode));
+        Application.Run(new MainForm(startWindowed, startConsoleOs, startShellMode, startOneShotShell));
     }
 }
 
@@ -110,6 +120,9 @@ internal sealed class MainForm : Form
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -146,7 +159,7 @@ internal sealed class MainForm : Form
     private string _lastRunningJson = "";
     private List<GameItem>? _startupGamesCache;
 
-    public MainForm(bool forceWindowed, bool startConsoleOs = false, bool startShellMode = false)
+    public MainForm(bool forceWindowed, bool startConsoleOs = false, bool startShellMode = false, bool startOneShotShell = false)
     {
         _store = new SettingsStore(_profiles);
         _scanner = new LibraryScanner(_store);
@@ -181,7 +194,7 @@ internal sealed class MainForm : Form
         _updater = new AutoUpdateService(_profiles);
         _localAudio = new LocalAudioPlayerService(_store);
         _hotkeys = new GlobalHotkeyService(_store);
-        _consoleOs = new ConsoleOsService(startConsoleOs, startShellMode);
+        _consoleOs = new ConsoleOsService(startConsoleOs, startShellMode, startOneShotShell);
         _quickResume = new QuickResumeService(_store);
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _frameGen = new FrameGenService(_store);
@@ -347,6 +360,10 @@ internal sealed class MainForm : Form
         {
             if (_isFullscreen)
                 EnforceFullscreenOverTaskbar();
+            if (_consoleOs.LaunchedInShellMode)
+            {
+                try { Activate(); BringToFront(); SetForegroundWindow(Handle); _web.Focus(); } catch { }
+            }
         };
         Activated += (_, _) =>
         {
@@ -491,9 +508,35 @@ internal sealed class MainForm : Form
         var userDataDir = Path.Combine(_store.DataDir, "WebView2");
         Directory.CreateDirectory(userDataDir);
 
-        var env = await CoreWebView2Environment.CreateAsync(null, userDataDir, MemoryOptimizer.CreateLeanWebViewOptions());
-        _profileWebEnvs["__main__"] = env;
-        await _web.EnsureCoreWebView2Async(env);
+        // In Windows Shell Mode (--shell-mode), Winlogon launches LumeStation while DWM/GPU/WebView2
+        // are still initializing. Give a brief settle + retry loop so cold boot never lands on a blank window!
+        if (_consoleOs.LaunchedInShellMode)
+            await Task.Delay(350);
+
+        CoreWebView2Environment? env = null;
+        Exception? lastWebErr = null;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                env = await CoreWebView2Environment.CreateAsync(null, userDataDir, MemoryOptimizer.CreateLeanWebViewOptions());
+                _profileWebEnvs["__main__"] = env;
+                await _web.EnsureCoreWebView2Async(env);
+                lastWebErr = null;
+                break;
+            }
+            catch (Exception ex)
+            {
+                lastWebErr = ex;
+                await Task.Delay(600 * (attempt + 1));
+            }
+        }
+        if (lastWebErr != null || _web.CoreWebView2 == null)
+        {
+            if (_consoleOs.LaunchedInShellMode)
+                _consoleOs.EnsureExplorerRunningIfNeeded();
+            throw lastWebErr ?? new InvalidOperationException("WebView2 não pôde ser inicializado.");
+        }
 
         var core = _web.CoreWebView2;
         core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
@@ -604,7 +647,7 @@ internal sealed class MainForm : Form
                     return;
                 if (_qamOverlay.Visible && _qamOverlay.HandleGamepadNav(action))
                     return;
-                if (ActiveForm == this)
+                if (ActiveForm == this || (_consoleOs.LaunchedInShellMode && WindowState != FormWindowState.Minimized && IsAppWindowForeground()))
                     SendEvent("gamepad:action", new { action });
             });
         };
@@ -829,6 +872,17 @@ internal sealed class MainForm : Form
             }
         };
         _runningTimer.Start();
+
+        core.NavigationCompleted += (_, _) =>
+        {
+            if (_consoleOs.LaunchedInShellMode && !IsDisposed && IsHandleCreated)
+            {
+                BeginInvoke(() =>
+                {
+                    try { Activate(); BringToFront(); SetForegroundWindow(Handle); _web.Focus(); } catch { }
+                });
+            }
+        };
 
         core.Navigate("https://lume.app/index.html");
     }
@@ -3121,6 +3175,12 @@ internal sealed class MainForm : Form
                         result = new { ok = true, message = "Encerrando LumeStation..." };
                         BeginInvoke(() => Close());
                     }
+                    else if (act == "reboot-lume-os")
+                    {
+                        _skipExplorerRestoreOnExit = true;
+                        var (rOk, rMsg) = ConsoleOsService.RebootIntoOneShotConsoleOs();
+                        result = new { ok = rOk, message = rMsg };
+                    }
                     else if (act is "sleep" or "restart" or "shutdown")
                     {
                         if (act is "restart" or "shutdown") _skipExplorerRestoreOnExit = true;
@@ -4451,6 +4511,8 @@ internal sealed class MainForm : Form
     private void MarkTaskbarFullscreen(bool fullscreen)
     {
         if (IsDisposed || !IsHandleCreated) return;
+        // Never invoke Explorer's ITaskbarList2 COM object when the Windows Desktop Shell is not running
+        if (!ConsoleOsService.IsDesktopShellRunning()) return;
         try
         {
             var t = Type.GetTypeFromCLSID(CLSID_TaskbarList);
