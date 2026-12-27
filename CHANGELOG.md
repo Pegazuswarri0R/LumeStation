@@ -5,6 +5,20 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.3] — 2026-12-27
+
+### 🛡️ Zero PowerShell Oculto no Boot (Menos Falsos Positivos), Gravação DX12 Corrigida & CI Open-Source
+- **🛡️ Telemetria de Hardware 100% Nativa em C# (`Services/SystemInfoService.cs`):**
+  - Removido completamente o processo oculto `powershell.exe -ExecutionPolicy Bypass` da inicialização do LumeStation.
+  - Leitura de CPU, núcleos físicos, RAM, GPU, placa-mãe e versão do Windows feita agora **100% via APIs nativas do Windows e Registro** (`GlobalMemoryStatusEx`, `GetLogicalProcessorInformationEx` e `Registry`), reduzindo drasticamente falsos positivos comportamentais em antivírus (como Kaspersky PDM / Windows Defender) e acelerando a abertura do app.
+- **🎬 Correção de Tela Preta em Gravações Locais DirectX 12 / DLSS Frame Gen (`Services/LiveBroadcastService.cs`, `wwwroot/index.html`):**
+  - Perfis antigos salvos com `"recCaptureEngine": "gdi"` (GDI `BitBlt`, que gera tela preta sobre SwapChains DirectX 12 *Independent Flip* / DLSS Frame Gen) agora migram automaticamente para o motor **`OBS Zero-Copy` (DXGI / DirectX 12)** quando o OBS embutido está disponível.
+  - Rótulo da opção GDI atualizado com aviso explícito de que se destina apenas a 2D/Desktop.
+- **📜 Transparência Open-Source & CI (`LICENSE`, `.github/workflows/build.yml`):**
+  - Adicionada licença oficial **MIT** na raiz do repositório e workflow automatizado **GitHub Actions** (`Build LumeStation`) para builds reproduzíveis em `windows-latest`.
+
+---
+
 ## [v4.1.2] — 2026-12-25
 
 ### 🎮 Reiniciar em Modo LS (1 vez — Sessão Única), Live Sem Tela Preta no Modo Console OS & Estabilidade no Boot Shell
