@@ -282,7 +282,9 @@ public sealed class LiveBroadcastService : IDisposable
                     if (loaded.RecFps <= 0) loaded.RecFps = 60;
                     if (string.IsNullOrWhiteSpace(loaded.RecEncoder)) loaded.RecEncoder = "auto";
                     if (string.IsNullOrWhiteSpace(loaded.CaptureEngine) || loaded.CaptureEngine == "wgc") loaded.CaptureEngine = "obs";
-                    if (string.IsNullOrWhiteSpace(loaded.RecCaptureEngine) || loaded.RecCaptureEngine == "wgc") loaded.RecCaptureEngine = "obs";
+                    if (string.IsNullOrWhiteSpace(loaded.RecCaptureEngine) || loaded.RecCaptureEngine == "wgc" ||
+                        (loaded.RecCaptureEngine == "gdi" && FindObsPath() != null))
+                        loaded.RecCaptureEngine = "obs";
                     loaded.PlatformStreamKeys ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.PlatformServerUrls ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.ConnectedPlatforms ??= new List<string>();
