@@ -14,6 +14,8 @@ public sealed class LocalAudioTrack
     public string Title { get; set; } = "";
     public string Artist { get; set; } = "";
     public string Album { get; set; } = "";
+    public string Year { get; set; } = "";
+    public int TrackNumber { get; set; }
     public string Folder { get; set; } = "";
     public string Extension { get; set; } = "";
     public double DurationSec { get; set; }
@@ -155,6 +157,7 @@ public sealed class LocalAudioPlayerService : IDisposable
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = new List<LocalAudioTrack>();
+        var sidecarCache = new Dictionary<string, LocalAlbumSidecar?>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var folder in _cfg.Folders.ToList())
         {
@@ -166,7 +169,7 @@ public sealed class LocalAudioPlayerService : IDisposable
                     var ext = Path.GetExtension(file);
                     if (!SupportedExts.Contains(ext)) continue;
                     if (!seen.Add(file)) continue;
-                    list.Add(BuildTrackEntry(file, folder));
+                    list.Add(BuildTrackEntry(file, folder, sidecarCache));
                     if (list.Count >= 2500) break;
                 }
             }
@@ -179,21 +182,62 @@ public sealed class LocalAudioPlayerService : IDisposable
             var ext = Path.GetExtension(file);
             if (!SupportedExts.Contains(ext)) continue;
             if (!seen.Add(file)) continue;
-            list.Add(BuildTrackEntry(file, Path.GetDirectoryName(file) ?? ""));
+            list.Add(BuildTrackEntry(file, Path.GetDirectoryName(file) ?? "", sidecarCache));
         }
 
-        list.Sort((a, b) => string.Compare(a.Title, b.Title, StringComparison.CurrentCultureIgnoreCase));
+        list.Sort((a, b) =>
+        {
+            int cmp = string.Compare(a.Album, b.Album, StringComparison.CurrentCultureIgnoreCase);
+            if (cmp != 0) return cmp;
+            if (a.TrackNumber > 0 && b.TrackNumber > 0 && a.TrackNumber != b.TrackNumber)
+                return a.TrackNumber.CompareTo(b.TrackNumber);
+            return string.Compare(a.Title, b.Title, StringComparison.CurrentCultureIgnoreCase);
+        });
         _tracks = list;
 
         if (_currentIndex >= _tracks.Count)
             _currentIndex = _tracks.Count > 0 ? 0 : -1;
     }
 
-    private static LocalAudioTrack BuildTrackEntry(string filePath, string rootFolder)
+    public LocalAudioSnapshot RefreshLibrary()
+    {
+        lock (_lock)
+        {
+            RebuildTrackListLocked();
+        }
+        EmitChanged();
+        return GetSnapshot();
+    }
+
+    private static LocalAlbumSidecar? GetSidecarForDir(string dir, Dictionary<string, LocalAlbumSidecar?> cache)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        if (cache.TryGetValue(dir, out var cached)) return cached;
+
+        LocalAlbumSidecar? loaded = null;
+        try
+        {
+            var path = Path.Combine(dir, "lume-album-tags.json");
+            if (File.Exists(path))
+            {
+                loaded = JsonSerializer.Deserialize<LocalAlbumSidecar>(File.ReadAllText(path), JsonOpts);
+            }
+        }
+        catch { }
+
+        cache[dir] = loaded;
+        return loaded;
+    }
+
+    private static LocalAudioTrack BuildTrackEntry(string filePath, string rootFolder, Dictionary<string, LocalAlbumSidecar?> sidecarCache)
     {
         var fileName = Path.GetFileNameWithoutExtension(filePath);
         string title = fileName;
         string artist = "";
+        string album = Path.GetFileName(Path.GetDirectoryName(filePath) ?? "") ?? "";
+        string year = "";
+        int trackNum = 0;
+
         var sepIdx = fileName.IndexOf(" - ", StringComparison.Ordinal);
         if (sepIdx > 1 && sepIdx < fileName.Length - 3)
         {
@@ -202,6 +246,7 @@ public sealed class LocalAudioPlayerService : IDisposable
             // Strip leading track numbers like "01. " or "01 - "
             if (artist.Length <= 3 && artist.All(char.IsDigit))
             {
+                int.TryParse(artist, out trackNum);
                 artist = "";
                 var sep2 = title.IndexOf(" - ", StringComparison.Ordinal);
                 if (sep2 > 1 && sep2 < title.Length - 3)
@@ -209,6 +254,37 @@ public sealed class LocalAudioPlayerService : IDisposable
                     artist = title[..sep2].Trim();
                     title = title[(sep2 + 3)..].Trim();
                 }
+            }
+        }
+
+        // Priority 2: Quick pure-C# ID3v2 header read for MP3 files
+        if (filePath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+        {
+            TryReadMp3Id3v2Quick(filePath, ref title, ref artist, ref album, ref year, ref trackNum);
+        }
+
+        // Priority 1: LumeStation album sidecar (lume-album-tags.json written by 5-Source Auto-Tagger)
+        var dir = Path.GetDirectoryName(filePath) ?? "";
+        var sidecar = GetSidecarForDir(dir, sidecarCache);
+        if (sidecar != null)
+        {
+            var justName = Path.GetFileName(filePath);
+            if (sidecar.Tracks != null && sidecar.Tracks.TryGetValue(justName, out var st))
+            {
+                if (!string.IsNullOrWhiteSpace(st.Title)) title = st.Title.Trim();
+                if (!string.IsNullOrWhiteSpace(st.Artist)) artist = st.Artist.Trim();
+                if (!string.IsNullOrWhiteSpace(st.Album)) album = st.Album.Trim();
+                if (!string.IsNullOrWhiteSpace(st.Year)) year = st.Year.Trim();
+                if (st.TrackNumber > 0) trackNum = st.TrackNumber;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(sidecar.Artist) && string.IsNullOrWhiteSpace(artist))
+                    artist = sidecar.Artist.Trim();
+                if (!string.IsNullOrWhiteSpace(sidecar.Album))
+                    album = sidecar.Album.Trim();
+                if (!string.IsNullOrWhiteSpace(sidecar.Year))
+                    year = sidecar.Year.Trim();
             }
         }
 
@@ -221,11 +297,107 @@ public sealed class LocalAudioPlayerService : IDisposable
             Path = filePath,
             Title = string.IsNullOrWhiteSpace(title) ? fileName : title,
             Artist = artist,
-            Album = Path.GetFileName(Path.GetDirectoryName(filePath) ?? "") ?? "",
+            Album = album,
+            Year = year,
+            TrackNumber = trackNum,
             Folder = rootFolder,
             Extension = Path.GetExtension(filePath).TrimStart('.').ToUpperInvariant(),
             SizeBytes = size
         };
+    }
+
+    private static void TryReadMp3Id3v2Quick(
+        string filePath,
+        ref string title,
+        ref string artist,
+        ref string album,
+        ref string year,
+        ref int trackNum)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            Span<byte> hdr = stackalloc byte[10];
+            if (fs.Read(hdr) < 10) return;
+            if (hdr[0] != (byte)'I' || hdr[1] != (byte)'D' || hdr[2] != (byte)'3') return;
+
+            int ver = hdr[3];
+            if (ver != 3 && ver != 4) return;
+
+            int tagSize = ((hdr[6] & 0x7F) << 21) | ((hdr[7] & 0x7F) << 14) | ((hdr[8] & 0x7F) << 7) | (hdr[9] & 0x7F);
+            int readLen = Math.Min(tagSize, 32 * 1024); // Only inspect first 32 KB (text frames come before APIC)
+            if (readLen <= 10) return;
+
+            var buf = new byte[readLen];
+            int got = fs.Read(buf, 0, readLen);
+            int pos = 0;
+            while (pos + 10 <= got)
+            {
+                if (buf[pos] == 0) break;
+                var frameId = Encoding.ASCII.GetString(buf, pos, 4);
+                int fSize = ver == 4
+                    ? ((buf[pos + 4] & 0x7F) << 21) | ((buf[pos + 5] & 0x7F) << 14) | ((buf[pos + 6] & 0x7F) << 7) | (buf[pos + 7] & 0x7F)
+                    : (buf[pos + 4] << 24) | (buf[pos + 5] << 16) | (buf[pos + 6] << 8) | buf[pos + 7];
+                if (fSize <= 0 || fSize > got - pos - 10) break;
+
+                if (frameId is "TIT2" or "TPE1" or "TALB" or "TRCK" or "TYER" or "TDRC")
+                {
+                    var text = DecodeId3TextFrame(buf, pos + 10, fSize);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        switch (frameId)
+                        {
+                            case "TIT2": title = text; break;
+                            case "TPE1": artist = text; break;
+                            case "TALB": album = text; break;
+                            case "TYER":
+                            case "TDRC":
+                                if (string.IsNullOrWhiteSpace(year))
+                                    year = text.Length >= 4 ? text[..4] : text;
+                                break;
+                            case "TRCK":
+                                var slash = text.IndexOf('/');
+                                var numPart = slash > 0 ? text[..slash] : text;
+                                if (int.TryParse(numPart.Trim(), out var tn) && tn > 0)
+                                    trackNum = tn;
+                                break;
+                        }
+                    }
+                }
+                pos += 10 + fSize;
+            }
+        }
+        catch { }
+    }
+
+    private static string DecodeId3TextFrame(byte[] buf, int offset, int len)
+    {
+        if (len <= 1) return "";
+        byte enc = buf[offset];
+        int dataStart = offset + 1;
+        int dataLen = len - 1;
+        try
+        {
+            string s = enc switch
+            {
+                0 => Encoding.Latin1.GetString(buf, dataStart, dataLen),
+                1 => DecodeUtf16WithBom(buf, dataStart, dataLen),
+                2 => Encoding.BigEndianUnicode.GetString(buf, dataStart, dataLen),
+                3 => Encoding.UTF8.GetString(buf, dataStart, dataLen),
+                _ => Encoding.UTF8.GetString(buf, dataStart, dataLen)
+            };
+            return s.Trim('\0', ' ', '\r', '\n');
+        }
+        catch { return ""; }
+    }
+
+    private static string DecodeUtf16WithBom(byte[] buf, int offset, int len)
+    {
+        if (len >= 2 && buf[offset] == 0xFE && buf[offset + 1] == 0xFF)
+            return Encoding.BigEndianUnicode.GetString(buf, offset + 2, len - 2);
+        if (len >= 2 && buf[offset] == 0xFF && buf[offset + 1] == 0xFE)
+            return Encoding.Unicode.GetString(buf, offset + 2, len - 2);
+        return Encoding.Unicode.GetString(buf, offset, len);
     }
 
     private static string MakeId(string path)

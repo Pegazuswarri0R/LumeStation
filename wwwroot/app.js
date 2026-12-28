@@ -9,12 +9,13 @@
   const LONG_CMDS = new Set([
     'store:login', 'store:sync', 'scan:pc', 'recomp:download', 'recomp:link',
     'trophies:sync', 'game:add-custom', 'covers:pick-local', 'covers:auto-fetch',
-    'fps:install-presentmon', 'emu:pick-exe', 'emu:pick-roms',
+    'fps:install-presentmon', 'fps:grant-etw', 'emu:pick-exe', 'emu:pick-roms',
     'iptv:add-source', 'iptv:load', 'iptv:pick-m3u', 'iptv:series-info',
     'gamemode:enable', 'gamemode:disable', 'store:deals', 'store:deals-br', 'store:deal-detail',
     'optimizer:clean-ram', 'optimizer:scan-cache', 'optimizer:clean-cache',
     'vmem:apply-pagefile', 'recomp-opt:scan', 'recomp-opt:pick-folder', 'recomp-opt:apply', 'recomp-opt:restore',
-    'framegen:install', 'framegen:toggle-motion'
+    'framegen:install', 'framegen:toggle-motion',
+    'audiocd:scan', 'audiocd:rip', 'tagger:search', 'tagger:pick-folder', 'tagger:apply-folder', 'lyrics:fetch'
   ]);
 
   function invoke(cmd, payload = {}) {
@@ -295,6 +296,8 @@
       fpsOverlayEnabled: false,
       fpsOverlayStyle: 'lume',
       fpsOverlayCorner: 'tl',
+      fpsOverlayScale: 1.0,
+      fpsOverlayOpacity: 0.94,
       nativeToastsEnabled: true,
       autoPerformanceMode: true,
       steamGridDbApiKey: '',
@@ -374,6 +377,12 @@
     $$('#cover-picker button').forEach((b) => b.classList.toggle('active', b.dataset.coverOpt === state.prefs.coverStyle));
     $$('#fps-style-picker button').forEach((b) => b.classList.toggle('active', b.dataset.fstyle === (state.prefs.fpsOverlayStyle || 'lume')));
     $$('#fps-corner-picker button').forEach((b) => b.classList.toggle('active', b.dataset.fcorner === (state.prefs.fpsOverlayCorner || 'tl')));
+    const scPct = Math.round((Number(state.prefs.fpsOverlayScale) || 1.0) * 100);
+    const opPct = Math.round((Number(state.prefs.fpsOverlayOpacity) || 0.94) * 100);
+    if ($('#fps-scale-range')) $('#fps-scale-range').value = String(scPct);
+    if ($('#fps-scale-val')) $('#fps-scale-val').textContent = `${scPct}%`;
+    if ($('#fps-opacity-range')) $('#fps-opacity-range').value = String(opPct);
+    if ($('#fps-opacity-val')) $('#fps-opacity-val').textContent = `${opPct}%`;
 
     const setToggle = (id, on, onTxt = 'Ligado', offTxt = 'Desligado') => {
       const btn = $(id);
@@ -403,12 +412,19 @@
 
     if ($('#presentmon-status')) {
       $('#presentmon-status').textContent = state.fps.presentMonInstalled
-        ? '● Intel PresentMon 2.6.0 (ETW) instalado e ativo'
-        : 'Intel PresentMon ETW não baixado (exibindo CPU/RAM; clique para ativar FPS real)';
+        ? (state.fps.hasEtwPermission
+            ? '● Intel PresentMon 2.6.0 (ETW) liberado — mede FPS sem Admin e sem RivaTuner!'
+            : '⚠️ PresentMon instalado — clique em "🔑 Liberar FPS (ETW)" uma única vez para medir FPS sem RivaTuner')
+        : 'Intel PresentMon ETW não baixado (exibindo CPU/RAM; clique para ativar FPS real sem RivaTuner)';
     }
     if ($('#btn-install-presentmon')) {
       $('#btn-install-presentmon').textContent = state.fps.presentMonInstalled ? '✓ PresentMon OK' : '⬇ PresentMon';
       $('#btn-install-presentmon').classList.toggle('on', !!state.fps.presentMonInstalled);
+    }
+    if ($('#btn-grant-etw')) {
+      const hasEtw = !!state.fps.hasEtwPermission;
+      $('#btn-grant-etw').textContent = hasEtw ? '✓ ETW Liberado' : '🔑 Liberar FPS (ETW)';
+      $('#btn-grant-etw').classList.toggle('on', hasEtw);
     }
 
     if ($('#sys-sgdb-key')) $('#sys-sgdb-key').value = state.prefs.steamGridDbApiKey || '';
@@ -4125,7 +4141,9 @@
     const next = {
       enabled: patch.enabled !== undefined ? patch.enabled : state.fps.enabled,
       style: patch.style || state.prefs.fpsOverlayStyle || 'lume',
-      corner: patch.corner || state.prefs.fpsOverlayCorner || 'tl'
+      corner: patch.corner || state.prefs.fpsOverlayCorner || 'tl',
+      scale: patch.scale !== undefined ? patch.scale : (Number(state.prefs.fpsOverlayScale) || 1.0),
+      opacity: patch.opacity !== undefined ? patch.opacity : (Number(state.prefs.fpsOverlayOpacity) || 0.94)
     };
     const res = await invoke('fps:config', next);
     if (res && res.ok) {
@@ -4133,11 +4151,16 @@
         enabled: !!res.enabled,
         style: res.style || next.style,
         corner: res.corner || next.corner,
-        presentMonInstalled: !!res.presentMonInstalled
+        scale: res.scale ?? next.scale,
+        opacity: res.opacity ?? next.opacity,
+        presentMonInstalled: !!res.presentMonInstalled,
+        hasEtwPermission: res.hasEtwPermission !== undefined ? !!res.hasEtwPermission : !!state.fps.hasEtwPermission
       };
       state.prefs.fpsOverlayEnabled = state.fps.enabled;
       state.prefs.fpsOverlayStyle = state.fps.style;
       state.prefs.fpsOverlayCorner = state.fps.corner;
+      state.prefs.fpsOverlayScale = state.fps.scale;
+      state.prefs.fpsOverlayOpacity = state.fps.opacity;
       applyPrefs();
     }
   }
@@ -5079,6 +5102,16 @@
       return;
     }
 
+    if (!$('#tagger-modal')?.classList.contains('hidden')) {
+      if (action === 'cancel') { closeTaggerModal(); SFX.back(); }
+      return;
+    }
+
+    if (!$('#lyrics-modal')?.classList.contains('hidden')) {
+      if (action === 'cancel') { closeLyricsModal(); SFX.back(); }
+      return;
+    }
+
     if (!$('#shot-lightbox')?.classList.contains('hidden')) {
       if (action === 'cancel') { closeShotLightbox(); SFX.back(); }
       return;
@@ -5768,8 +5801,11 @@
 
   const audioState = {
     local: null,
+    cd: null,
     search: '',
-    overlay: { enabled: true, visible: false, opacity: 0.62, compact: false, ghost: false }
+    overlay: { enabled: true, visible: false, opacity: 0.62, compact: false, ghost: false },
+    tagger: { targetMode: 'cd', folder: '', source: 'all', results: [] },
+    lyrics: { lines: [], isSynced: false }
   };
 
   function syncAudioOverlayUi(ov) {
@@ -5885,11 +5921,16 @@
         ? folders.map((f) => `
             <span class="la-folder-chip">
               📁 ${escapeHtml(f)}
+              <button class="la-tag-mini" data-la-tag-folder="${escapeHtml(f)}" title="Buscar tags e capa (5 fontes) para esta pasta">🏷️</button>
               <button data-la-rm-folder="${escapeHtml(f)}" title="Remover pasta">✕</button>
             </span>
           `).join('')
         : `<span class="la-folder-empty">Nenhuma pasta adicionada — clique em <strong>+ Pasta de Músicas</strong> ou <strong>+ Arquivos</strong> para tocar seus MP3/FLAC do PC.</span>`;
 
+      foldersEl.querySelectorAll('[data-la-tag-folder]').forEach((b) => b.addEventListener('click', () => {
+        SFX.confirm();
+        openTaggerForFolderPath(b.dataset.laTagFolder);
+      }));
       foldersEl.querySelectorAll('[data-la-rm-folder]').forEach((b) => b.addEventListener('click', async () => {
         SFX.back();
         const r = await invoke('local-audio:remove-folder', { folder: b.dataset.laRmFolder });
@@ -5946,9 +5987,373 @@
     }));
   }
 
+  function renderAudioCdView(cd) {
+    if (cd) audioState.cd = cd;
+    const st = audioState.cd;
+    const driveSel = $('#cd-drive-select');
+    const titleEl = $('#cd-title');
+    const metaEl = $('#cd-meta');
+    const srcPill = $('#cd-source-pill');
+    const discPill = $('#cd-discid-pill');
+    const noteEl = $('#cd-status-note');
+    const coverImg = $('#cd-cover-img');
+    const coverFallback = $('#cd-cover-fallback');
+    const listEl = $('#cd-track-list');
+    const btnPlay = $('#btn-cd-play');
+    if (!titleEl || !listEl) return;
+
+    const drives = st?.opticalDrives || [];
+    if (driveSel) {
+      const prevVal = driveSel.value;
+      if (drives.length) {
+        driveSel.innerHTML = drives.map((d) => `<option value="${escapeHtml(d)}">💿 Drive ${escapeHtml(d)}</option>`).join('');
+        driveSel.value = st?.activeDrive && drives.includes(st.activeDrive) ? st.activeDrive : (drives.includes(prevVal) ? prevVal : drives[0]);
+      } else {
+        driveSel.innerHTML = `<option value="">Sem drive de CD detectado</option>`;
+      }
+    }
+
+    if (!st || !st.hasDisc) {
+      titleEl.textContent = drives.length
+        ? 'Insira um CD de Áudio no drive e clique em "Ler CD (Auto-Tag)"'
+        : 'Nenhum drive de CD/DVD detectado neste PC (você ainda pode usar o Auto-Tagger 5 Fontes nas pastas de MP3/FLAC abaixo!)';
+      if (metaEl) metaEl.textContent = 'Auto-tag automático: MusicBrainz + Cover Art Archive + GnuDB/FreeDB · Busca manual: + iTunes, Deezer e Discogs';
+      if (srcPill) srcPill.textContent = drives.length ? `Drive ${drives[0]} pronto` : 'Sem drive óptico';
+      if (discPill) discPill.classList.add('hidden');
+      if (noteEl) noteEl.innerHTML = st?.statusNote ? escapeHtml(st.statusNote) : 'Dica: insira um CD original ou gravado e clique em <strong>💿 Ler CD (Auto-Tag)</strong>.';
+      if (coverImg) { coverImg.classList.add('hidden'); coverImg.src = ''; }
+      if (coverFallback) coverFallback.classList.remove('hidden');
+      if (btnPlay) btnPlay.textContent = '▶ Tocar CD';
+      listEl.innerHTML = `<div class="la-empty-list">Nenhuma faixa de CD carregada.</div>`;
+      return;
+    }
+
+    const albumTitle = st.album || 'CD de Áudio';
+    const artistName = st.artist || 'Artista Desconhecido';
+    titleEl.textContent = `${artistName} — ${albumTitle}`;
+    const metaParts = [];
+    if (st.year) metaParts.push(st.year);
+    if (st.genre) metaParts.push(st.genre);
+    metaParts.push(`${st.tracks?.length || 0} faixas`);
+    if (st.isPlaying || st.isPaused) {
+      metaParts.push(`Faixa ${st.currentTrack} (${fmtMediaSec(st.currentPosSec || 0)} / ${fmtMediaSec(st.currentDurSec || 0)})`);
+    }
+    if (metaEl) metaEl.textContent = metaParts.join(' · ');
+
+    if (srcPill) {
+      srcPill.textContent = st.autoTagMatched
+        ? `✅ Tag: ${st.tagSource || 'Auto'}`
+        : '⚠️ Sem Auto-Tag (use 🔍 Buscar Banda/Álbum)';
+    }
+    if (discPill) {
+      if (st.musicBrainzDiscId || st.freeDbDiscId) {
+        discPill.classList.remove('hidden');
+        discPill.textContent = `DiscID: ${(st.musicBrainzDiscId || st.freeDbDiscId).slice(0, 14)}`;
+        discPill.title = `MusicBrainz: ${st.musicBrainzDiscId || '-'} | FreeDB: ${st.freeDbDiscId || '-'}`;
+      } else {
+        discPill.classList.add('hidden');
+      }
+    }
+    if (noteEl) {
+      noteEl.innerHTML = st.statusNote
+        ? escapeHtml(st.statusNote)
+        : (st.autoTagMatched
+            ? 'CD identificado! Se preferir outra edição/capa, clique em <strong>🔍 Buscar Banda / Álbum</strong>.'
+            : 'DiscID não encontrado automaticamente — clique em <strong>🔍 Buscar Banda / Álbum</strong> para escolher em 5 fontes!');
+    }
+
+    if (coverImg && coverFallback) {
+      if (st.coverUrl) {
+        coverImg.src = st.coverUrl;
+        coverImg.classList.remove('hidden');
+        coverFallback.classList.add('hidden');
+        coverImg.onerror = () => { coverImg.classList.add('hidden'); coverFallback.classList.remove('hidden'); };
+      } else {
+        coverImg.classList.add('hidden');
+        coverImg.src = '';
+        coverFallback.classList.remove('hidden');
+      }
+    }
+
+    if (btnPlay) {
+      btnPlay.textContent = st.isPlaying ? '⏸ Pausar CD' : (st.isPaused ? '▶ Retomar CD' : '▶ Tocar CD');
+    }
+
+    const tracks = st.tracks || [];
+    listEl.innerHTML = tracks.map((t) => {
+      const active = (st.isPlaying || st.isPaused) && st.currentTrack === t.trackNumber;
+      const durTxt = t.durationSec > 0 ? fmtMediaSec(t.durationSec) : '--:--';
+      return `
+        <button class="la-track-row ${active ? 'active' : ''} ${active && st.isPlaying ? 'playing' : ''}" data-cd-track="${t.trackNumber}">
+          <span class="la-tr-num">${active ? (st.isPlaying ? '⏸' : '▶') : String(t.trackNumber).padStart(2, '0')}</span>
+          <span class="la-tr-main">
+            <strong>${escapeHtml(t.title || `Faixa ${t.trackNumber}`)}</strong>
+            <small>${escapeHtml(t.artist || st.artist || 'CD de Áudio')} · ${escapeHtml(st.album || 'CD-DA')}</small>
+          </span>
+          <span class="la-tr-ext">CD-DA</span>
+          <span class="la-tr-dur">${escapeHtml(durTxt)}</span>
+        </button>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-cd-track]').forEach((row) => row.addEventListener('click', async () => {
+      const num = Number(row.dataset.cdTrack || 1);
+      SFX.confirm();
+      const r = await invoke('audiocd:play-track', { trackNumber: num });
+      if (r?.audioCd) renderAudioCdView(r.audioCd);
+      if (r?.media) renderMusicPlayer(r.media);
+    }));
+
+    // Update synced lyrics highlight if lyrics modal is open for CD
+    if (!$('#lyrics-modal')?.classList.contains('hidden') && st.isPlaying && audioState.lyrics.isSynced) {
+      updateActiveLyricLine(st.currentPosSec || 0);
+    }
+  }
+
+  function updateCdRipProgress(p) {
+    const wrap = $('#cd-rip-progress');
+    const fill = $('#cd-rip-fill');
+    const txt = $('#cd-rip-text');
+    if (!wrap || !p) return;
+    wrap.classList.remove('hidden');
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(p.percent || 0)))}%`;
+    if (txt) txt.textContent = p.statusText || `${p.percent || 0}%`;
+    if (p.done) {
+      setTimeout(() => {
+        if (!p.running) wrap.classList.add('hidden');
+      }, 6500);
+    }
+  }
+
+  function openTaggerModal(mode = 'cd', folderPath = '', presetArtist = '', presetAlbum = '') {
+    audioState.tagger.targetMode = mode;
+    audioState.tagger.folder = folderPath || '';
+    const badge = $('#tagger-target-badge');
+    const artIn = $('#tagger-artist');
+    const albIn = $('#tagger-album');
+    const status = $('#tagger-status');
+    const resEl = $('#tagger-results');
+    if (badge) {
+      badge.textContent = mode === 'cd'
+        ? `💿 Alvo: CD de Áudio Ativo${audioState.cd?.activeDrive ? ` (${audioState.cd.activeDrive})` : ''}`
+        : `📁 Alvo: Pasta Local — ${folderPath || '(selecione uma pasta)'}`;
+    }
+    if (artIn) artIn.value = presetArtist || (mode === 'cd' && audioState.cd?.artist && audioState.cd.artist !== 'Artista Desconhecido' ? audioState.cd.artist : '');
+    if (albIn) albIn.value = presetAlbum || (mode === 'cd' && audioState.cd?.album && !audioState.cd.album.startsWith('CD de Áudio') ? audioState.cd.album : '');
+    if (status) status.textContent = 'Digite o nome da banda/artista e/ou álbum e clique em Pesquisar (5 fontes simultâneas).';
+    if (resEl) resEl.innerHTML = '';
+    $('#tagger-modal')?.classList.remove('hidden');
+    setTimeout(() => artIn?.focus(), 60);
+    if ((artIn?.value || '').trim() || (albIn?.value || '').trim()) {
+      runTaggerSearch();
+    }
+  }
+
+  function openTaggerForFolderPath(folderPath) {
+    const clean = (folderPath || '').replace(/[\\\/]+$/, '');
+    const parts = clean.split(/[\\\/]/);
+    const leaf = parts[parts.length - 1] || '';
+    const parent = parts.length > 1 ? parts[parts.length - 2] : '';
+    let artist = '', album = leaf;
+    const idx = leaf.indexOf(' - ');
+    if (idx > 1 && idx < leaf.length - 3) {
+      artist = leaf.slice(0, idx).trim();
+      album = leaf.slice(idx + 3).trim();
+    } else if (parent && !/^(music|músicas|musicas|mp3|flac)$/i.test(parent)) {
+      artist = parent;
+    }
+    openTaggerModal('folder', clean, artist, album);
+  }
+
+  function closeTaggerModal() {
+    $('#tagger-modal')?.classList.add('hidden');
+  }
+
+  async function runTaggerSearch() {
+    const artist = ($('#tagger-artist')?.value || '').trim();
+    const album = ($('#tagger-album')?.value || '').trim();
+    const status = $('#tagger-status');
+    const resEl = $('#tagger-results');
+    if (!artist && !album) {
+      if (status) status.textContent = '⚠️ Informe ao menos o nome da banda/artista ou do álbum.';
+      return;
+    }
+    if (status) status.textContent = `🔎 Pesquisando "${[artist, album].filter(Boolean).join(' — ')}" nas fontes selecionadas (aceita nome parcial)...`;
+    if (resEl) resEl.innerHTML = `<div class="la-empty-list">Consultando iTunes, Deezer, MusicBrainz, AudioDB e GnuDB...</div>`;
+
+    const expectedTracks = audioState.tagger.targetMode === 'cd' ? (audioState.cd?.tracks?.length || 0) : 0;
+    const r = await invoke('tagger:search', { artist, album, source: audioState.tagger.source || 'all', expectedTracks });
+    const matches = r?.matches || [];
+    audioState.tagger.results = matches;
+
+    if (!matches.length) {
+      if (status) status.textContent = 'Nenhum álbum encontrado. Tente uma palavra-chave do álbum (ex: "MacBeth") ou só o nome da banda.';
+      if (resEl) resEl.innerHTML = `<div class="la-empty-list">Sem resultados para essa busca.</div>`;
+      return;
+    }
+
+    if (status) status.textContent = `✅ ${matches.length} resultados encontrados! Escolha a edição/capa correta e clique em Aplicar.`;
+    if (resEl) {
+      resEl.innerHTML = matches.map((m, idx) => {
+        const exactCdMatch = expectedTracks > 0 && Number(m.trackCount || 0) === expectedTracks;
+        const tracksPreview = (m.tracks || []).length
+          ? m.tracks.slice(0, 12).map((t, i) => `${String(i + 1).padStart(2, '0')}. ${escapeHtml(t)}`).join('<br>')
+            + (m.tracks.length > 12 ? `<br>... (+${m.tracks.length - 12} faixas)` : '')
+          : `<span style="opacity:.7;">Capa + metadados de álbum (${m.trackCount || '?'} faixas)</span>`;
+        const coverHtml = m.coverUrl
+          ? `<img class="tagger-card-cover" src="${escapeHtml(m.coverUrl)}" alt="" onerror="this.style.display='none'" />`
+          : `<div class="tagger-card-cover">💿</div>`;
+        return `
+          <div class="tagger-card" ${exactCdMatch ? 'style="border-color: rgba(52, 211, 153, 0.72);"' : ''}>
+            <div class="tagger-card-top">
+              ${coverHtml}
+              <div class="tagger-card-meta">
+                <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                  <span class="tagger-src-badge">${escapeHtml(m.source || 'Fonte')}</span>
+                  ${exactCdMatch ? `<span class="tagger-src-badge" style="background:rgba(16,185,129,0.22);border-color:rgba(52,211,153,0.65);color:#a7f3d0;">⭐ ${expectedTracks} faixas (CD)</span>` : ''}
+                </div>
+                <strong title="${escapeHtml(m.album)}">${escapeHtml(m.album || 'Álbum')}</strong>
+                <small title="${escapeHtml(m.artist)}">${escapeHtml(m.artist || 'Artista')}</small>
+                <small>${escapeHtml([m.year, m.genre, m.trackCount ? `${m.trackCount} faixas` : ''].filter(Boolean).join(' · '))}</small>
+              </div>
+            </div>
+            <div class="tagger-tracks-preview">${tracksPreview}</div>
+            <button class="btn-primary compact" data-tag-apply="${idx}">✅ Aplicar Tags &amp; Capa</button>
+          </div>
+        `;
+      }).join('');
+
+      resEl.querySelectorAll('[data-tag-apply]').forEach((btn) => btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.tagApply);
+        const match = audioState.tagger.results[idx];
+        if (!match) return;
+        SFX.confirm();
+        btn.disabled = true;
+        btn.textContent = '⏳ Aplicando...';
+        if (audioState.tagger.targetMode === 'cd') {
+          const res = await invoke('tagger:apply-cd', { match });
+          if (res?.ok && res.audioCd) {
+            renderAudioCdView(res.audioCd);
+            showToast('💿 CD Tagueado!', `${match.artist} — ${match.album} (${match.source}) salvo no cache!`);
+            closeTaggerModal();
+          } else {
+            showToast('Auto-Tagger', res?.message || 'Não foi possível aplicar ao CD.');
+          }
+        } else {
+          if (!audioState.tagger.folder) {
+            const pick = await invoke('tagger:pick-folder');
+            if (!pick?.ok || !pick.folder) {
+              btn.disabled = false;
+              btn.textContent = '✅ Aplicar Tags & Capa';
+              return;
+            }
+            audioState.tagger.folder = pick.folder;
+          }
+          const res = await invoke('tagger:apply-folder', { folder: audioState.tagger.folder, match });
+          if (res?.localAudio) renderLocalAudioView(res.localAudio);
+          if (res?.ok) {
+            showToast('🏷️ Tags & Capa Aplicadas!', res.message || `${res.taggedCount || 0} faixas atualizadas!`);
+            closeTaggerModal();
+          } else {
+            showToast('Auto-Tagger', res?.message || 'Erro ao gravar tags na pasta.');
+          }
+        }
+        btn.disabled = false;
+        btn.textContent = '✅ Aplicar Tags & Capa';
+      }));
+    }
+  }
+
+  function parseSyncedLrc(lrcText) {
+    const lines = [];
+    for (const raw of (lrcText || '').split(/\r?\n/)) {
+      const m = raw.match(/^\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]\s*(.*)$/);
+      if (m) {
+        const sec = Number(m[1]) * 60 + Number(m[2]);
+        lines.push({ sec, text: m[3] || '♪' });
+      }
+    }
+    return lines;
+  }
+
+  function updateActiveLyricLine(posSec) {
+    if (!audioState.lyrics.isSynced || !audioState.lyrics.lines.length) return;
+    let activeIdx = -1;
+    for (let i = 0; i < audioState.lyrics.lines.length; i++) {
+      if (posSec >= audioState.lyrics.lines[i].sec - 0.35) activeIdx = i;
+      else break;
+    }
+    const nodes = document.querySelectorAll('#lyrics-body .lyrics-line');
+    nodes.forEach((n, idx) => {
+      const on = idx === activeIdx;
+      n.classList.toggle('active', on);
+      if (on && n.dataset.scrolled !== '1') {
+        n.dataset.scrolled = '1';
+        n.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (!on) {
+        n.dataset.scrolled = '0';
+      }
+    });
+  }
+
+  async function openLyricsModal(artist, title, album = '', durationSec = 0) {
+    const modal = $('#lyrics-modal');
+    const headTitle = $('#lyrics-head-title');
+    const headSub = $('#lyrics-head-sub');
+    const artIn = $('#lyrics-artist-in');
+    const titIn = $('#lyrics-title-in');
+    const body = $('#lyrics-body');
+    if (!modal || !body) return;
+
+    if (artIn) artIn.value = artist || '';
+    if (titIn) titIn.value = title || '';
+    if (headTitle) headTitle.textContent = `🎤 ${title || 'Letra da Música'}`;
+    if (headSub) headSub.textContent = [artist, album].filter(Boolean).join(' · ') || 'LRCLIB (Letras Sincronizadas)';
+    body.textContent = '🔎 Buscando letra na LRCLIB...';
+    audioState.lyrics = { lines: [], isSynced: false };
+    modal.classList.remove('hidden');
+
+    if (!title) {
+      body.textContent = 'Digite o artista e o nome da música acima e clique em 🔍 Buscar.';
+      return;
+    }
+
+    const r = await invoke('lyrics:fetch', { artist: artist || '', title, album: album || '', durationSec: durationSec || 0 });
+    const lyr = r?.lyrics;
+    if (!r?.ok || !lyr?.found) {
+      body.textContent = `Letra não encontrada automaticamente para "${artist ? `${artist} - ` : ''}${title}".\n\nDica: remova parênteses como "(Remastered)" ou "(Live)" no campo acima e clique em 🔍 Buscar.`;
+      return;
+    }
+
+    if (headTitle) headTitle.textContent = `🎤 ${lyr.title || title}`;
+    if (headSub) headSub.textContent = `${lyr.artist || artist || ''}${lyr.album ? ` · ${lyr.album}` : ''} · Fonte: ${lyr.source || 'LRCLIB'}`;
+    if (lyr.instrumental) {
+      body.textContent = '🎼 Faixa Instrumental (sem vocal).';
+      return;
+    }
+    if (lyr.syncedLyrics) {
+      const parsed = parseSyncedLrc(lyr.syncedLyrics);
+      if (parsed.length) {
+        audioState.lyrics = { lines: parsed, isSynced: true };
+        body.innerHTML = parsed.map((ln) => `<div class="lyrics-line">${escapeHtml(ln.text)}</div>`).join('');
+        return;
+      }
+    }
+    body.textContent = lyr.plainLyrics || 'Letra indisponível.';
+  }
+
+  function closeLyricsModal() {
+    $('#lyrics-modal')?.classList.add('hidden');
+  }
+
   async function renderAudioTabView() {
     renderAudioServicesGrid();
     syncAudioOverlayUi();
+    if (!audioState.cd) {
+      const rc = await invoke('audiocd:state');
+      if (rc?.audioCd) audioState.cd = rc.audioCd;
+    }
+    renderAudioCdView();
     if (!audioState.local) {
       const r = await invoke('local-audio:state');
       if (r?.localAudio) audioState.local = r.localAudio;
@@ -6802,7 +7207,14 @@
   onEvent('hotkey:player', () => toggleMusicPlayerMinimized());
   onEvent('hotkey:media', (d) => d?.action && triggerMediaHotkey(d.action, true));
   onEvent('media:update', (snap) => renderMusicPlayer(snap));
-  onEvent('local-audio:update', (snap) => renderLocalAudioView(snap));
+  onEvent('local-audio:update', (snap) => {
+    renderLocalAudioView(snap);
+    if (!$('#lyrics-modal')?.classList.contains('hidden') && snap?.isPlaying && audioState.lyrics.isSynced) {
+      updateActiveLyricLine(snap.positionSec || 0);
+    }
+  });
+  onEvent('audiocd:state', (cd) => renderAudioCdView(cd));
+  onEvent('audiocd:rip-progress', (p) => updateCdRipProgress(p));
   onEvent('audio-overlay:state', (ov) => syncAudioOverlayUi(ov));
   onEvent('streaming:login-status', (ev) => {
     if (ev?.serviceId && ev.loggedIn) setServiceLoggedIn(ev.serviceId, true);
@@ -9182,9 +9594,136 @@
     if (r?.media) renderMusicPlayer(r.media);
     showToast('Músicas do PC', 'Lista local limpa.');
   });
+  $('#btn-la-tagger')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const pick = await invoke('tagger:pick-folder');
+    if (pick?.ok && pick.folder) {
+      openTaggerModal('folder', pick.folder, pick.guessArtist || '', pick.guessAlbum || '');
+    }
+  });
+  $('#btn-la-lyrics')?.addEventListener('click', () => {
+    SFX.confirm();
+    const la = audioState.local;
+    openLyricsModal(la?.artist || '', la?.title || '', la?.album || '', la?.durationSec || 0);
+  });
   $('#la-search')?.addEventListener('input', (e) => {
     audioState.search = e.target.value || '';
     renderLocalAudioView();
+  });
+
+  // ── Audio CD (CD-DA) + 5-Source Tagger + Lyrics Listeners ──
+  $('#btn-cd-scan')?.addEventListener('click', async () => {
+    const btn = $('#btn-cd-scan');
+    const drive = $('#cd-drive-select')?.value || '';
+    SFX.confirm();
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Lendo CD...'; }
+    const r = await invoke('audiocd:scan', { drive, forceOnline: true });
+    if (btn) { btn.disabled = false; btn.textContent = '💿 Ler CD (Auto-Tag)'; }
+    if (r?.audioCd) {
+      renderAudioCdView(r.audioCd);
+      if (r.audioCd.hasDisc) {
+        showToast('💿 CD de Áudio', r.audioCd.autoTagMatched
+          ? `${r.audioCd.artist} — ${r.audioCd.album} (${r.audioCd.tagSource})`
+          : `${r.audioCd.tracks?.length || 0} faixas lidas! Use "🔍 Buscar Banda / Álbum" se quiser taguear manualmente.`);
+      } else {
+        showToast('💿 Drive de CD', r.audioCd.statusNote || 'Nenhum CD de áudio inserido.');
+      }
+    }
+  });
+  $('#btn-cd-manual-tag')?.addEventListener('click', () => {
+    SFX.confirm();
+    openTaggerModal('cd');
+  });
+  $('#btn-cd-eject')?.addEventListener('click', async () => {
+    SFX.back();
+    const r = await invoke('audiocd:cmd', { action: 'eject' });
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    showToast('💿 Drive de CD', 'Bandeja ejetada.');
+  });
+  $('#btn-cd-play')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const r = await invoke('audiocd:cmd', { action: 'playpause' });
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    if (r?.media) renderMusicPlayer(r.media);
+  });
+  $('#btn-cd-prev')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audiocd:cmd', { action: 'prev' });
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    if (r?.media) renderMusicPlayer(r.media);
+  });
+  $('#btn-cd-next')?.addEventListener('click', async () => {
+    SFX.move();
+    const r = await invoke('audiocd:cmd', { action: 'next' });
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    if (r?.media) renderMusicPlayer(r.media);
+  });
+  $('#btn-cd-stop')?.addEventListener('click', async () => {
+    SFX.back();
+    const r = await invoke('audiocd:cmd', { action: 'stop' });
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    if (r?.media) renderMusicPlayer(r.media);
+  });
+  $('#btn-cd-lyrics')?.addEventListener('click', () => {
+    SFX.confirm();
+    const cd = audioState.cd;
+    const curTr = (cd?.tracks || []).find((t) => t.trackNumber === cd?.currentTrack) || (cd?.tracks || [])[0];
+    openLyricsModal(curTr?.artist || cd?.artist || '', curTr?.title || '', cd?.album || '', curTr?.durationSec || 0);
+  });
+
+  async function triggerCdRip(format) {
+    if (!audioState.cd?.hasDisc) {
+      showToast('💿 Ripar CD', 'Leia um CD de Áudio primeiro clicando em "Ler CD (Auto-Tag)".');
+      return;
+    }
+    SFX.confirm();
+    showToast('💾 Ripando CD', `Iniciando ripagem digital em ${format.toUpperCase()} com tags e capa...`);
+    const r = await invoke('audiocd:rip', { format });
+    if (r?.localAudio) renderLocalAudioView(r.localAudio);
+    if (r?.audioCd) renderAudioCdView(r.audioCd);
+    showToast(r?.ok ? '✅ Ripagem Concluída!' : '⚠️ Ripagem de CD', r?.message || 'Processo finalizado.');
+  }
+  $('#btn-cd-rip-flac')?.addEventListener('click', () => triggerCdRip('flac'));
+  $('#btn-cd-rip-mp3')?.addEventListener('click', () => triggerCdRip('mp3'));
+  $('#btn-cd-rip-wav')?.addEventListener('click', () => triggerCdRip('wav'));
+
+  // Tagger Modal events
+  $('#btn-tagger-close')?.addEventListener('click', () => { SFX.back(); closeTaggerModal(); });
+  $('#tagger-modal')?.addEventListener('click', (e) => { if (e.target.id === 'tagger-modal') closeTaggerModal(); });
+  $('#btn-tagger-search')?.addEventListener('click', () => { SFX.confirm(); runTaggerSearch(); });
+  $('#tagger-artist')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runTaggerSearch(); });
+  $('#tagger-album')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runTaggerSearch(); });
+  $('#tagger-sources')?.querySelectorAll('[data-tag-src]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      SFX.move();
+      audioState.tagger.source = btn.dataset.tagSrc || 'all';
+      $('#tagger-sources')?.querySelectorAll('[data-tag-src]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (($('#tagger-artist')?.value || '').trim() || ($('#tagger-album')?.value || '').trim()) {
+        runTaggerSearch();
+      }
+    });
+  });
+  $('#btn-tagger-pick-folder')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const pick = await invoke('tagger:pick-folder');
+    if (pick?.ok && pick.folder) {
+      audioState.tagger.targetMode = 'folder';
+      audioState.tagger.folder = pick.folder;
+      if ($('#tagger-target-badge')) $('#tagger-target-badge').textContent = `📁 Alvo: Pasta Local — ${pick.folder}`;
+      if ($('#tagger-artist') && pick.guessArtist) $('#tagger-artist').value = pick.guessArtist;
+      if ($('#tagger-album') && pick.guessAlbum) $('#tagger-album').value = pick.guessAlbum;
+    }
+  });
+
+  // Lyrics Modal events
+  $('#btn-lyrics-close')?.addEventListener('click', () => { SFX.back(); closeLyricsModal(); });
+  $('#lyrics-modal')?.addEventListener('click', (e) => { if (e.target.id === 'lyrics-modal') closeLyricsModal(); });
+  $('#btn-lyrics-retry')?.addEventListener('click', () => {
+    SFX.confirm();
+    openLyricsModal($('#lyrics-artist-in')?.value || '', $('#lyrics-title-in')?.value || '');
+  });
+  $('#lyrics-title-in')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') openLyricsModal($('#lyrics-artist-in')?.value || '', $('#lyrics-title-in')?.value || '');
   });
 
   // Music Player Seek Bar & Real Windows Volume Controls
@@ -9497,7 +10036,34 @@
     applyFpsConfig({ corner: b.dataset.fcorner });
   }));
 
+  let _fpsVisualDebounce = null;
+  function queueFpsVisualUpdate() {
+    const scPct = Math.max(60, Math.min(160, Number($('#fps-scale-range')?.value || 100)));
+    const opPct = Math.max(30, Math.min(100, Number($('#fps-opacity-range')?.value || 94)));
+    if ($('#fps-scale-val')) $('#fps-scale-val').textContent = `${scPct}%`;
+    if ($('#fps-opacity-val')) $('#fps-opacity-val').textContent = `${opPct}%`;
+    clearTimeout(_fpsVisualDebounce);
+    _fpsVisualDebounce = setTimeout(() => {
+      applyFpsConfig({ scale: scPct / 100, opacity: opPct / 100 });
+    }, 60);
+  }
+  $('#fps-scale-range')?.addEventListener('input', queueFpsVisualUpdate);
+  $('#fps-opacity-range')?.addEventListener('input', queueFpsVisualUpdate);
+  $('#btn-fps-reset-visual')?.addEventListener('click', () => {
+    SFX.move();
+    applyFpsConfig({ scale: 1.0, opacity: 0.94 });
+  });
+
   $('#btn-install-presentmon')?.addEventListener('click', installPresentMon);
+  $('#btn-grant-etw')?.addEventListener('click', async () => {
+    SFX.confirm();
+    const res = await invoke('fps:grant-etw');
+    if (res) {
+      if (res.hasEtwPermission !== undefined) state.fps.hasEtwPermission = !!res.hasEtwPermission;
+      applyPrefs();
+      showToast(res.ok ? 'ETW Liberado 🔑' : 'Permissão ETW', res.message || '');
+    }
+  });
   $('#btn-test-toast')?.addEventListener('click', () => { SFX.confirm(); invoke('toast:test'); });
   $('#toggle-native-toasts')?.addEventListener('click', () => {
     state.prefs.nativeToastsEnabled = !(state.prefs.nativeToastsEnabled !== false);
@@ -11216,6 +11782,7 @@
       }
       if (data.media) renderMusicPlayer(data.media);
       if (data.localAudio) audioState.local = data.localAudio;
+      if (data.audioCd) audioState.cd = data.audioCd;
       if (data.audioOverlay) syncAudioOverlayUi(data.audioOverlay);
       setTimeout(() => invoke('media:state').then((r) => {
         if (r?.media) renderMusicPlayer(r.media);

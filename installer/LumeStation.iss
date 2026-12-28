@@ -3,7 +3,7 @@
 ; Supports silent auto-update with automatic restart (/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "4.1.3"
+  #define MyAppVersion "4.1.4"
 #endif
 
 [Setup]
@@ -50,6 +50,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "Data\*,Data,Data.*,*.rar,
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\LumeStation"; Filename: "{app}\LumeStation.exe"; IconFilename: "{app}\assets\lume.ico"

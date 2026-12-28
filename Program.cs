@@ -74,6 +74,7 @@ internal sealed class MainForm : Form
     private readonly AutoUpdateService _updater;
     private readonly MediaControlService _media = new();
     private readonly LocalAudioPlayerService _localAudio;
+    private readonly AudioCdAndTaggerService _audioCd;
     private readonly GlobalHotkeyService _hotkeys;
     private readonly ConsoleOsService _consoleOs;
     private readonly QuickResumeService _quickResume;
@@ -193,6 +194,7 @@ internal sealed class MainForm : Form
         _handheld = new HandheldOptimizerService(_sysInfo);
         _updater = new AutoUpdateService(_profiles);
         _localAudio = new LocalAudioPlayerService(_store);
+        _audioCd = new AudioCdAndTaggerService(_store);
         _hotkeys = new GlobalHotkeyService(_store);
         _consoleOs = new ConsoleOsService(startConsoleOs, startShellMode, startOneShotShell);
         _quickResume = new QuickResumeService(_store);
@@ -388,6 +390,7 @@ internal sealed class MainForm : Form
             _fpsOverlay.Dispose();
             _audioOverlay.Dispose();
             _localAudio.Dispose();
+            _audioCd.Dispose();
             _gameMode.RestoreOnExit();
             _gameMode.Dispose();
             _optimizer.Dispose();
@@ -748,6 +751,21 @@ internal sealed class MainForm : Form
             if (IsDisposed || !IsHandleCreated) return;
             BeginInvoke(PublishUnifiedMediaUpdate);
         };
+        _audioCd.OnCdStateChanged += cdState =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => SendEvent("audiocd:state", cdState));
+        };
+        _audioCd.OnMediaSnapshotChanged += _ =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(PublishUnifiedMediaUpdate);
+        };
+        _audioCd.OnRipProgress += ripProg =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() => SendEvent("audiocd:rip-progress", ripProg));
+        };
         _ = _media.StartAsync();
 
         // Configure & show Always-On-Top Transparent Audio Overlay if enabled
@@ -761,7 +779,7 @@ internal sealed class MainForm : Form
             _audioOverlay.ShowOverlay();
 
         // Apply saved FPS overlay state
-        _fpsOverlay.ApplySettings(_prefs.FpsOverlayEnabled, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner);
+        _fpsOverlay.ApplySettings(_prefs.FpsOverlayEnabled, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner, _prefs.FpsOverlayScale, _prefs.FpsOverlayOpacity);
 
         _runningTimer.Tick += async (_, _) =>
         {
@@ -935,7 +953,11 @@ internal sealed class MainForm : Form
                             enabled = _fpsOverlay.IsEnabled,
                             style = _prefs.FpsOverlayStyle,
                             corner = _prefs.FpsOverlayCorner,
-                            presentMonInstalled = _fpsOverlay.IsPresentMonInstalled
+                            scale = _prefs.FpsOverlayScale,
+                            opacity = _prefs.FpsOverlayOpacity,
+                            presentMonInstalled = _fpsOverlay.IsPresentMonInstalled,
+                            hasEtwPermission = FpsOverlayService.HasEtwPermission(),
+                            etwAccessDenied = _fpsOverlay.EtwAccessDenied
                         },
                         sysinfo = sysCached,
                         artColors = _artColors.GetCachedSnapshot(),
@@ -943,6 +965,7 @@ internal sealed class MainForm : Form
                         gamepad = new { connected = _xinput.IsConnected, slot = _xinput.ConnectedSlot, battery = _xinput.BatteryStatus },
                         media = GetEffectiveMediaSnapshot(),
                         localAudio = _localAudio.GetSnapshot(),
+                        audioCd = _audioCd.GetCdState(),
                         audioOverlay = BuildAudioOverlayState(),
                         gameMode = _gameMode.GetStatusPayload(),
                         portable = _profiles.IsPortableMode,
@@ -1471,12 +1494,20 @@ internal sealed class MainForm : Form
                     bool enabled = payload.TryGetProperty("enabled", out var en) ? en.GetBoolean() : _prefs.FpsOverlayEnabled;
                     var style = payload.TryGetProperty("style", out var st) ? st.GetString() ?? _prefs.FpsOverlayStyle : _prefs.FpsOverlayStyle;
                     var corner = payload.TryGetProperty("corner", out var co) ? co.GetString() ?? _prefs.FpsOverlayCorner : _prefs.FpsOverlayCorner;
+                    double scale = payload.TryGetProperty("scale", out var sc) && sc.TryGetDouble(out var scVal)
+                        ? Math.Clamp(scVal, 0.60, 1.60)
+                        : _prefs.FpsOverlayScale;
+                    double opacity = payload.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var opVal)
+                        ? Math.Clamp(opVal, 0.30, 1.00)
+                        : _prefs.FpsOverlayOpacity;
 
                     _prefs.FpsOverlayEnabled = enabled;
                     _prefs.FpsOverlayStyle = style;
                     _prefs.FpsOverlayCorner = corner;
+                    _prefs.FpsOverlayScale = scale;
+                    _prefs.FpsOverlayOpacity = opacity;
                     _store.SavePrefs(_prefs);
-                    _fpsOverlay.ApplySettings(enabled, style, corner);
+                    _fpsOverlay.ApplySettings(enabled, style, corner, scale, opacity);
 
                     result = new
                     {
@@ -1484,7 +1515,11 @@ internal sealed class MainForm : Form
                         enabled = _fpsOverlay.IsEnabled,
                         style,
                         corner,
-                        presentMonInstalled = _fpsOverlay.IsPresentMonInstalled
+                        scale,
+                        opacity,
+                        presentMonInstalled = _fpsOverlay.IsPresentMonInstalled,
+                        hasEtwPermission = FpsOverlayService.HasEtwPermission(),
+                        etwAccessDenied = _fpsOverlay.EtwAccessDenied
                     };
                     break;
                 }
@@ -1492,7 +1527,25 @@ internal sealed class MainForm : Form
                 case "fps:install-presentmon":
                 {
                     var (ok, msg) = await _fpsOverlay.InstallPresentMonAsync();
-                    result = new { ok, message = msg, presentMonInstalled = _fpsOverlay.IsPresentMonInstalled };
+                    result = new
+                    {
+                        ok,
+                        message = msg,
+                        presentMonInstalled = _fpsOverlay.IsPresentMonInstalled,
+                        hasEtwPermission = FpsOverlayService.HasEtwPermission()
+                    };
+                    break;
+                }
+
+                case "fps:grant-etw":
+                {
+                    var (ok, msg) = await Task.Run(() => FpsOverlayService.GrantEtwPermissionElevated());
+                    result = new
+                    {
+                        ok,
+                        message = msg,
+                        hasEtwPermission = FpsOverlayService.HasEtwPermission()
+                    };
                     break;
                 }
 
@@ -1819,6 +1872,7 @@ internal sealed class MainForm : Form
                 case "local-audio:play":
                 {
                     var trackId = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    if (_audioCd.IsPlaying) _audioCd.CdCommand("stop");
                     var snap = string.IsNullOrWhiteSpace(trackId) ? _localAudio.TogglePlayPause() : _localAudio.PlayById(trackId);
                     PublishUnifiedMediaUpdate();
                     result = new { ok = true, localAudio = snap, media = GetEffectiveMediaSnapshot() };
@@ -1851,6 +1905,156 @@ internal sealed class MainForm : Form
                     var snap = _localAudio.SetVolume(pct);
                     PublishUnifiedMediaUpdate();
                     result = new { ok = true, localAudio = snap };
+                    break;
+                }
+
+                case "audiocd:state":
+                {
+                    result = new { ok = true, audioCd = _audioCd.GetCdState() };
+                    break;
+                }
+
+                case "audiocd:scan":
+                {
+                    var drive = payload.TryGetProperty("drive", out var dEl) ? dEl.GetString() : null;
+                    var forceOnline = payload.TryGetProperty("forceOnline", out var fEl) && fEl.ValueKind == JsonValueKind.True;
+                    var st = await _audioCd.ScanAndAutoTagCdAsync(drive, forceOnline);
+                    result = new { ok = true, audioCd = st };
+                    break;
+                }
+
+                case "audiocd:play-track":
+                {
+                    int trackNum = payload.TryGetProperty("trackNumber", out var tEl) && tEl.TryGetInt32(out var tn) ? tn : 1;
+                    // Pause local audio if playing so CD doesn't overlap
+                    if (_localAudio.IsPlaying) _localAudio.TogglePlayPause();
+                    var st = _audioCd.PlayCdTrack(trackNum);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, audioCd = st, media = GetEffectiveMediaSnapshot() };
+                    break;
+                }
+
+                case "audiocd:cmd":
+                {
+                    var act = payload.TryGetProperty("action", out var aEl) ? aEl.GetString() ?? "" : "";
+                    if (act.Equals("playpause", StringComparison.OrdinalIgnoreCase) && !_audioCd.IsPlaying && _localAudio.IsPlaying)
+                        _localAudio.TogglePlayPause();
+                    var st = _audioCd.CdCommand(act);
+                    PublishUnifiedMediaUpdate();
+                    result = new { ok = true, audioCd = st, media = GetEffectiveMediaSnapshot() };
+                    break;
+                }
+
+                case "audiocd:rip":
+                {
+                    var format = payload.TryGetProperty("format", out var fEl) ? fEl.GetString() ?? "flac" : "flac";
+                    string? targetBase = payload.TryGetProperty("targetDir", out var tdEl) ? tdEl.GetString() : null;
+                    var ffmpeg = _broadcast.FindFfmpegPath();
+                    var (ok, msg, outDir) = await _audioCd.RipAudioCdAsync(format, targetBase, ffmpeg);
+                    LocalAudioSnapshot? laSnap = null;
+                    if (ok && !string.IsNullOrWhiteSpace(outDir) && Directory.Exists(outDir))
+                    {
+                        laSnap = _localAudio.AddFolder(outDir);
+                    }
+                    result = new { ok, message = msg, outputDir = outDir, localAudio = laSnap, audioCd = _audioCd.GetCdState() };
+                    break;
+                }
+
+                case "tagger:search":
+                {
+                    var artist = payload.TryGetProperty("artist", out var arEl) ? arEl.GetString() ?? "" : "";
+                    var album = payload.TryGetProperty("album", out var alEl) ? alEl.GetString() ?? "" : "";
+                    var source = payload.TryGetProperty("source", out var sEl) ? sEl.GetString() ?? "all" : "all";
+                    int expectedTracks = payload.TryGetProperty("expectedTracks", out var etEl) && etEl.TryGetInt32(out var et) ? et : 0;
+                    var matches = await _audioCd.SearchAlbumMultiSourceAsync(artist, album, source, expectedTracks);
+                    result = new { ok = true, matches };
+                    break;
+                }
+
+                case "tagger:apply-cd":
+                {
+                    if (!payload.TryGetProperty("match", out var mEl))
+                    {
+                        result = new { ok = false, message = "Álbum não informado." };
+                        break;
+                    }
+                    var match = JsonSerializer.Deserialize<AlbumSearchResultDto>(mEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (match == null)
+                    {
+                        result = new { ok = false, message = "Dados inválidos do álbum." };
+                        break;
+                    }
+                    var st = _audioCd.ApplyAlbumMatchToCd(match);
+                    result = new { ok = true, audioCd = st };
+                    break;
+                }
+
+                case "tagger:pick-folder":
+                {
+                    string? chosen = null;
+                    using (var fbd = new FolderBrowserDialog
+                    {
+                        Description = "Selecione a pasta de um álbum (MP3/FLAC/WAV/M4A/OGG) para aplicar Tags e Capa",
+                        UseDescriptionForTitle = true
+                    })
+                    {
+                        if (fbd.ShowDialog(this) == DialogResult.OK)
+                            chosen = fbd.SelectedPath;
+                    }
+                    string guessArtist = "", guessAlbum = "";
+                    if (!string.IsNullOrWhiteSpace(chosen))
+                    {
+                        var leaf = Path.GetFileName(chosen.TrimEnd('\\')) ?? "";
+                        var parent = Path.GetFileName(Path.GetDirectoryName(chosen.TrimEnd('\\')) ?? "") ?? "";
+                        var dashIdx = leaf.IndexOf(" - ", StringComparison.Ordinal);
+                        if (dashIdx > 1 && dashIdx < leaf.Length - 3)
+                        {
+                            guessArtist = leaf[..dashIdx].Trim();
+                            guessAlbum = leaf[(dashIdx + 3)..].Trim();
+                        }
+                        else
+                        {
+                            guessAlbum = leaf;
+                            if (!string.IsNullOrWhiteSpace(parent) && parent.Length <= 48 &&
+                                !parent.Equals("Music", StringComparison.OrdinalIgnoreCase) &&
+                                !parent.Equals("Músicas", StringComparison.OrdinalIgnoreCase))
+                            {
+                                guessArtist = parent;
+                            }
+                        }
+                    }
+                    result = new { ok = !string.IsNullOrWhiteSpace(chosen), folder = chosen ?? "", guessArtist, guessAlbum };
+                    break;
+                }
+
+                case "tagger:apply-folder":
+                {
+                    var folder = payload.TryGetProperty("folder", out var fEl) ? fEl.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(folder) || !payload.TryGetProperty("match", out var mEl))
+                    {
+                        result = new { ok = false, message = "Pasta ou álbum não informados." };
+                        break;
+                    }
+                    var match = JsonSerializer.Deserialize<AlbumSearchResultDto>(mEl.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (match == null)
+                    {
+                        result = new { ok = false, message = "Dados inválidos do álbum." };
+                        break;
+                    }
+                    var (ok, msg, count) = await _audioCd.ApplyAlbumMatchToLocalFolderAsync(folder, match);
+                    var laSnap = ok ? _localAudio.RefreshLibrary() : _localAudio.GetSnapshot();
+                    result = new { ok, message = msg, taggedCount = count, localAudio = laSnap };
+                    break;
+                }
+
+                case "lyrics:fetch":
+                {
+                    var artist = payload.TryGetProperty("artist", out var arEl) ? arEl.GetString() ?? "" : "";
+                    var title = payload.TryGetProperty("title", out var tiEl) ? tiEl.GetString() ?? "" : "";
+                    var album = payload.TryGetProperty("album", out var alEl) ? alEl.GetString() ?? "" : "";
+                    double dur = payload.TryGetProperty("durationSec", out var dEl) && dEl.TryGetDouble(out var dv) ? dv : 0;
+                    var lyr = await _audioCd.FetchLyricsAsync(artist, title, album, dur);
+                    result = new { ok = lyr.Found, lyrics = lyr };
                     break;
                 }
 
@@ -3574,12 +3778,18 @@ internal sealed class MainForm : Form
 
     private MediaSessionSnapshot GetEffectiveMediaSnapshot()
     {
+        if (_audioCd.IsPlaying)
+            return _audioCd.ToMediaSessionSnapshot();
+
         if (_localAudio.IsPlaying)
             return _localAudio.ToMediaSessionSnapshot();
 
         var smtc = _media.CurrentSnapshot;
         if (smtc.HasSession && smtc.IsPlaying)
             return smtc;
+
+        if (_audioCd.IsActivePlayback)
+            return _audioCd.ToMediaSessionSnapshot();
 
         if (_localAudio.IsActivePlayback)
             return _localAudio.ToMediaSessionSnapshot();
@@ -3597,8 +3807,18 @@ internal sealed class MainForm : Form
     private async Task<bool> HandleUnifiedMediaCommandAsync(string action)
     {
         var act = (action ?? "").ToLowerInvariant();
+        bool smtcPlaying = _media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying;
+
+        bool useCd = _audioCd.IsPlaying ||
+            (_audioCd.IsActivePlayback && !_localAudio.IsPlaying && !smtcPlaying);
+        if (useCd)
+        {
+            _audioCd.CdCommand(act);
+            return true;
+        }
+
         bool useLocal = _localAudio.IsPlaying ||
-            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+            (_localAudio.IsActivePlayback && !smtcPlaying);
 
         if (useLocal)
         {
@@ -3616,8 +3836,16 @@ internal sealed class MainForm : Form
 
     private async Task<bool> HandleUnifiedSeekAsync(double posSec)
     {
+        bool smtcPlaying = _media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying;
+
+        if (_audioCd.IsPlaying || (_audioCd.IsActivePlayback && !_localAudio.IsPlaying && !smtcPlaying))
+        {
+            _audioCd.SeekCd(posSec);
+            return true;
+        }
+
         bool useLocal = _localAudio.IsPlaying ||
-            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+            (_localAudio.IsActivePlayback && !smtcPlaying);
 
         if (useLocal)
         {
@@ -3629,8 +3857,16 @@ internal sealed class MainForm : Form
 
     private void HandleUnifiedVolume(int pct)
     {
+        bool smtcPlaying = _media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying;
+
+        if (_audioCd.IsPlaying || (_audioCd.IsActivePlayback && !_localAudio.IsPlaying && !smtcPlaying))
+        {
+            _audioCd.SetVolume(pct);
+            return;
+        }
+
         bool useLocal = _localAudio.IsPlaying ||
-            (_localAudio.IsActivePlayback && !(_media.CurrentSnapshot.HasSession && _media.CurrentSnapshot.IsPlaying));
+            (_localAudio.IsActivePlayback && !smtcPlaying);
 
         if (useLocal)
             _localAudio.SetVolume(pct);
@@ -4246,8 +4482,8 @@ internal sealed class MainForm : Form
                     bool next = !_fpsOverlay.IsEnabled;
                     _prefs.FpsOverlayEnabled = next;
                     _store.SavePrefs(_prefs);
-                    _fpsOverlay.ApplySettings(next, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner);
-                    SendEvent("fps:state", new { enabled = next, style = _prefs.FpsOverlayStyle, corner = _prefs.FpsOverlayCorner });
+                    _fpsOverlay.ApplySettings(next, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner, _prefs.FpsOverlayScale, _prefs.FpsOverlayOpacity);
+                    SendEvent("fps:state", new { enabled = next, style = _prefs.FpsOverlayStyle, corner = _prefs.FpsOverlayCorner, scale = _prefs.FpsOverlayScale, opacity = _prefs.FpsOverlayOpacity });
                     _toastOverlay.Enqueue("Overlay de FPS", next ? $"Ativado ({_prefs.FpsOverlayStyle.ToUpperInvariant()})" : "Desativado", "📊", Color.FromArgb(56, 189, 248));
                     break;
                 }

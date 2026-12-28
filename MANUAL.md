@@ -117,4 +117,16 @@ Em **`⚙ Sistema → ⚡ Desempenho & FPS`**, o LumeStation traz duas ferrament
 
 ---
 
+## 9. 📊 Overlay FPS Zero-Injeção & 💿 Leitor Digital de CDs / Auto-Tagger 5 Fontes
+
+- **📊 Overlay de FPS sem MSI Afterburner / RivaTuner (`⚙ Sistema → ⚡ Desempenho & FPS`):**
+  - Clique uma única vez em **`🔑 Liberar FPS (ETW)`** para autorizar sua conta Windows no grupo *Performance Log Users* e ativar a medição de FPS / Frametime via **Intel PresentMon (ETW — zero injeção)** sem precisar rodar como Administrador e sem conflitar com Recomps ou anti-cheats.
+  - Ajuste em tempo real o **Tamanho (`60%–160%`)** e a **Transparência (`30%–100%`)** do overlay, com detecção automática de GPU (NVIDIA/AMD/Intel) e **RAM Usada / Total GB**.
+- **💿 Leitor Digital de CDs de Áudio (`CD-DA`), Auto-Tagger 5 Fontes & Letras (`Multimídia → 🎵 Áudio`):**
+  - Insira um CD no drive (interno ou USB) e clique em **`💿 Ler CD (Auto-Tag)`**: o LumeStation identifica automaticamente artista, álbum, faixas e capa via **MusicBrainz (DiscID + TOC)** e **GnuDB / FreeDB (CDDBP 8880)** e toca o áudio digital PCM direto no nosso **Player Flutuante / Overlay Transparente**!
+  - Clique em **`🔍 Buscar Banda / Álbum`** (para CDs) ou **`🏷️ Auto-Tagger (5 Fontes)`** (para pastas de MP3/FLAC/WAV/M4A/OGG) para pesquisar — **inclusive por nome parcial do álbum** — em **iTunes, Deezer, MusicBrainz, AudioDB e GnuDB**, gravando tags **ID3v2.3 + capa HD**.
+  - Use **`💾 Ripar FLAC / MP3 / WAV`** para digitalizar seus CDs em 1 clique e **`🎤 Letra`** para acompanhar letras sincronizadas via **LRCLIB**.
+
+---
+
 *LumeStation — Criado por Pegazuswarri0R · https://github.com/Pegazuswarri0R/LumeStation*

@@ -42,8 +42,10 @@ public sealed class LumePrefs
     public bool DynamicCoverGlow { get; set; } = true;
     public bool Clock24h { get; set; } = true;
     public bool FpsOverlayEnabled { get; set; } = false;
-    public string FpsOverlayStyle { get; set; } = "lume"; // lume | bar | classic | minimal
+    public string FpsOverlayStyle { get; set; } = "lume"; // lume | benchmarks | bar | classic | minimal
     public string FpsOverlayCorner { get; set; } = "tl"; // tl | tr | bl | br
+    public double FpsOverlayScale { get; set; } = 1.0; // 0.60 .. 1.60
+    public double FpsOverlayOpacity { get; set; } = 0.94; // 0.30 .. 1.00
     public bool NativeToastsEnabled { get; set; } = true;
     public bool AutoPerformanceMode { get; set; } = true;
     public bool AudioOverlayEnabled { get; set; } = true;

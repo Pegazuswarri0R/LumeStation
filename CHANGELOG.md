@@ -5,6 +5,38 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.4] — 2026-12-28
+
+### 📊 Overlay FPS Zero-Injeção (Sem MSI/RivaTuner + Escala & Opacidade) & 💿 Motor Audiófilo Nativo (CD Digital PCM + Auto-Tagger 5 Fontes + Letras LRCLIB)
+
+#### 📊 Overlay de FPS & Telemetria (Etapa 1)
+- **🔑 FPS Real Sem MSI Afterburner / RivaTuner (`Services/FpsOverlayService.cs`):**
+  - Novo botão em 1 clique **`🔑 Liberar FPS (ETW)`** que adiciona o usuário ao grupo nativo do Windows *Performance Log Users* (SID `S-1-5-32-559`), liberando a leitura de FPS / Frametime via **Intel PresentMon (ETW — zero injeção de DLL)** permanentemente sem precisar abrir como Administrador e sem conflitar com Recomps (GTA VI / Larp / VODKA), DLSS Frame Gen ou anti-cheats!
+  - Filtro automático por `ProcessID` da janela em primeiro plano no CSV do PresentMon (evitando capturar o `dwm.exe` da área de trabalho em vez do jogo) + detecção automática de `ETW🔒` no HUD caso a permissão ainda não tenha sido liberada.
+- **🖥️ Auto-Detecção Completa de GPU & RAM Total (`Services/FpsOverlayService.cs`, `Overlay/FpsOverlayForm.cs`):**
+  - Fallback automático via Registro do Windows (`DetectShortGpuNameFromRegistry()`) para identificar o modelo real de placas **NVIDIA, AMD Radeon e Intel Arc** em qualquer PC.
+  - Exibição de **RAM Usada / Total em GB** em todos os layouts do HUD.
+- **🎚️ Controle ao Vivo de Tamanho & Transparência (`Overlay/FpsOverlayForm.cs`, `Services/SettingsStore.cs`, `wwwroot/index.html`, `wwwroot/app.js`):**
+  - Sliders em tempo real de **Escala (`60%–160%` com renderização vetorial nítida)** e **Opacidade (`30%–100%`)**, com botão **Restaurar Padrão** e persistência automática no perfil.
+
+#### 💿 Motor Audiófilo 100% Nativo em C# — CDs de Áudio, Auto-Tagger 5 Fontes & Letras (Etapa 2)
+- **💿 Leitor Digital de CDs de Áudio (`CD-DA`) Bit-Perfect (`Services/AudioCdAndTaggerService.cs`):**
+  - Lê a tabela de faixas real via Win32 (`IOCTL_CDROM_READ_TOC`) e reproduz o CD por **streaming digital PCM puro (44.1 kHz / 16-bit / Estéreo)** via `IOCTL_CDROM_RAW_READ` → `winmm.dll waveOut` com buffer circular de 4 estágios — funciona com som cristalino até em **drives de CD/DVD USB** no Windows 10/11 (onde o antigo MCI analógico fica mudo!).
+  - Controle completo: **Play, Pause, Próxima, Anterior, Stop, Ejetar, Seek (barra de tempo), Volume real e avanço automático de faixa**.
+  - **Integração total com o Player Flutuante & Overlay Transparente sobre Jogos (`Program.cs`):** ao tocar um CD, o overlay flutuante exibe automaticamente **`CD DE ÁUDIO`**, **capa do álbum**, **nome da faixa**, **banda**, **barra de progresso clicável**, **volume** e controles de mídia!
+  - **💾 Ripper Digital em 1 Clique:** ripe seus CDs para **FLAC** (sem perdas), **MP3 320 kbps** ou **WAV PCM** já com tags, capa embutida e adição automática na biblioteca local.
+- **🏷️ Auto-Tag Automático de CDs & Busca Manual Multi-Fonte (5 Fontes — Aceita Nome Parcial!):**
+  - **Auto-Tag instantâneo de CDs:** consulta simultaneamente **MusicBrainz (DiscID + Fuzzy TOC)** e **GnuDB / FreeDB via protocolo nativo CDDBP TCP porta `8880`** (com fallback automático no espelho `freedb.dbpoweramp.com`) + busca automática de capa HD e cache local em `Data\cd-tags-cache.json`.
+  - **Busca por Nome Parcial de Álbum/Banda em 5 Fontes:** funciona para **CDs de Áudio** e para **qualquer pasta local de MP3 / FLAC / WAV / M4A / OGG**, pesquisando em **iTunes**, **Deezer**, **MusicBrainz**, **AudioDB** e **GnuDB (CD)** mesmo digitando apenas parte do nome do álbum (artista opcional!), com destaque verde **`⭐ X faixas (CD)`** quando a quantidade de faixas coincide com o CD inserido.
+  - **Gravador Nativo ID3v2.3 + Capa HD em C# Puro:** grava `TIT2`, `TPE1`, `TALB`, `TRCK`, `TYER`, `TCON` e capa `APIC` sem perdas diretamente nos `.mp3` + `cover.jpg` e `lume-album-tags.json` para FLAC/WAV/M4A/OGG.
+- **📂 Player Local com Leitura Rápida de ID3v2 (`Services/LocalAudioPlayerService.cs`):**
+  - Lê tags ID3v2 e sidecars imediatamente ao escanear pastas, ordena por álbum e número de faixa, e inclui atalho rápido `🏷️` em cada pasta adicionada.
+- **🎤 Letras Sincronizadas & Texto via LRCLIB:**
+  - Botão **`🎤 Letra`** no Leitor de CD e em Músicas do PC, com destaque ao vivo da linha cantada para letras sincronizadas (`.lrc`) e busca ajustável.
+- **🪶 Zero Bloat & 100% MIT Open-Source:** implementado integralmente em C# nativo sem dependências externas pesadas (mantendo o executável em ~56 MB).
+
+---
+
 ## [v4.1.3] — 2026-12-27
 
 ### 🛡️ Zero PowerShell Oculto no Boot (Menos Falsos Positivos), Gravação DX12 Corrigida & CI Open-Source

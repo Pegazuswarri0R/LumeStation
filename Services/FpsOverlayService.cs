@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using LumeConsole.Overlay;
 using Microsoft.Win32;
@@ -62,6 +63,12 @@ public sealed class FpsOverlayService : IDisposable
         int InformationLevel, IntPtr InputBuffer, uint InputBufferLength,
         IntPtr OutputBuffer, uint OutputBufferLength);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(45) };
 
     private readonly SettingsStore _store;
@@ -78,7 +85,12 @@ public sealed class FpsOverlayService : IDisposable
     private double _latestFps;
     private double _latestMs;
     private long _lastFpsAt;
+    private long _lastFgMatchAt;
+    private uint _foregroundPid;
     private int _msColIdx = -1;
+    private int _pidColIdx = -1;
+    private int _appColIdx = -1;
+    private volatile bool _etwAccessDenied;
     private readonly string _cpuShortName;
     private readonly string _gpuShortNameFallback;
 
@@ -86,19 +98,95 @@ public sealed class FpsOverlayService : IDisposable
     public string CurrentStyle => _form.CurrentStyle;
     public string PresentMonPath => Path.Combine(_store.ToolsDir, PresentMonFileName);
     public bool IsPresentMonInstalled => File.Exists(PresentMonPath);
+    public bool EtwAccessDenied => _etwAccessDenied;
+
+    /// <summary>
+    /// Returns true if the current process can start Windows ETW GPU trace sessions without UAC
+    /// (either elevated Administrator or member of built-in "Performance Log Users" SID S-1-5-32-559).
+    /// </summary>
+    public static bool HasEtwPermission()
+    {
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            var p = new WindowsPrincipal(id);
+            if (p.IsInRole(WindowsBuiltInRole.Administrator)) return true;
+            var perfLogSid = new SecurityIdentifier("S-1-5-32-559");
+            return p.IsInRole(perfLogSid);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// One-time UAC helper that adds the current Windows user to built-in group S-1-5-32-559
+    /// ("Performance Log Users" / "Usuários de log de desempenho") so Intel PresentMon ETW
+    /// measures FPS in every game forever WITHOUT running as Admin and WITHOUT RivaTuner/Afterburner!
+    /// </summary>
+    public static (bool Ok, string Message) GrantEtwPermissionElevated()
+    {
+        if (HasEtwPermission())
+            return (true, "Permissão ETW já está ativa nesta sessão! O FPS funcionará sem Admin e sem RivaTuner.");
+
+        var userSpec = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        var psBody = $@"
+$ErrorActionPreference = 'Stop'
+$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-559')
+$grp = $sid.Translate([System.Security.Principal.NTAccount]).Value.Split('\')[-1]
+try {{
+    Add-LocalGroupMember -Group $grp -Member '{userSpec.Replace("'", "''")}' -ErrorAction Stop
+}} catch {{
+    if ($_.Exception.Message -notmatch 'already a member|já é membro|1378') {{
+        & net localgroup ""$grp"" ""{Environment.UserName}"" /add
+    }}
+}}
+";
+        var tmp = Path.Combine(Path.GetTempPath(), $"lumestation_etw_{Guid.NewGuid():N}.ps1");
+        try
+        {
+            File.WriteAllText(tmp, psBody, new UTF8Encoding(false));
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{tmp}\"",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return (false, "Não foi possível abrir a solicitação de permissão.");
+            proc.WaitForExit(15000);
+            if (proc.ExitCode != 0)
+                return (false, $"Windows retornou código {proc.ExitCode} ao adicionar o usuário ao grupo de desempenho.");
+            return (true, "✅ Permissão ETW liberada para sua conta! Faça Logoff ou reinicie o PC uma única vez para o Windows ativar o FPS sem Admin e sem RivaTuner.");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return (false, "Permissão cancelada no aviso de Administrador (UAC).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao liberar permissão ETW: {ex.Message}");
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
 
     public FpsOverlayService(SettingsStore store)
     {
         _store = store;
         _cpuShortName = DetectShortCpuName();
-        _gpuShortNameFallback = _nvml.GpuShortName;
+        _gpuShortNameFallback = !string.IsNullOrWhiteSpace(_nvml.GpuShortName) && _nvml.GpuShortName != "GPU"
+            ? _nvml.GpuShortName
+            : DetectShortGpuNameFromRegistry();
         ReadCpuPercent(); // prime baseline
         _pollTimer.Tick += (_, _) => OnPollTick();
     }
 
-    public void ApplySettings(bool enabled, string style, string corner)
+    public void ApplySettings(bool enabled, string style, string corner, double scale = 1.0, double opacity = 0.94)
     {
-        _form.Configure(style, corner);
+        _form.Configure(style, corner, scale, opacity);
         if (enabled && !IsEnabled)
         {
             IsEnabled = true;
@@ -154,6 +242,9 @@ public sealed class FpsOverlayService : IDisposable
         try
         {
             _msColIdx = -1;
+            _pidColIdx = -1;
+            _appColIdx = -1;
+            _etwAccessDenied = !HasEtwPermission();
             var psi = new ProcessStartInfo
             {
                 FileName = PresentMonPath,
@@ -167,7 +258,19 @@ public sealed class FpsOverlayService : IDisposable
             if (_pmProc != null)
             {
                 _pmProc.OutputDataReceived += (_, e) => ParsePresentMonLine(e.Data);
+                _pmProc.ErrorDataReceived += (_, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data) &&
+                        (e.Data.Contains("access denied", StringComparison.OrdinalIgnoreCase) ||
+                         e.Data.Contains("privilege", StringComparison.OrdinalIgnoreCase) ||
+                         e.Data.Contains("administrator", StringComparison.OrdinalIgnoreCase) ||
+                         e.Data.Contains("Performance Log Users", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _etwAccessDenied = true;
+                    }
+                };
                 _pmProc.BeginOutputReadLine();
+                _pmProc.BeginErrorReadLine();
             }
         }
         catch { }
@@ -203,18 +306,49 @@ public sealed class FpsOverlayService : IDisposable
                 var h = cols[i].Trim();
                 if (h.Equals("MsBetweenPresents", StringComparison.OrdinalIgnoreCase) ||
                     h.Equals("FrameTime", StringComparison.OrdinalIgnoreCase))
-                {
                     _msColIdx = i;
-                    break;
-                }
+                else if (h.Equals("ProcessID", StringComparison.OrdinalIgnoreCase))
+                    _pidColIdx = i;
+                else if (h.Equals("Application", StringComparison.OrdinalIgnoreCase))
+                    _appColIdx = i;
             }
             return;
+        }
+
+        // Prioritize the foreground window's ProcessID so FPS always reflects the active game
+        // instead of mixing Desktop/DWM/LumeStation frames!
+        uint fgPid = _foregroundPid;
+        uint rowPid = 0;
+        if (_pidColIdx >= 0 && _pidColIdx < cols.Length)
+            uint.TryParse(cols[_pidColIdx].Trim(), out rowPid);
+
+        if (fgPid != 0 && rowPid != 0)
+        {
+            if (rowPid == fgPid)
+            {
+                _lastFgMatchAt = Environment.TickCount64;
+            }
+            else
+            {
+                // Ignore background system processes when foreground is actively presenting
+                if ((Environment.TickCount64 - _lastFgMatchAt) < 2000) return;
+                if (_appColIdx >= 0 && _appColIdx < cols.Length)
+                {
+                    var app = cols[_appColIdx].Trim();
+                    if (app.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("LumeStation.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("obs64.exe", StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+            }
         }
 
         if (_msColIdx < cols.Length &&
             double.TryParse(cols[_msColIdx].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out var ms) &&
             ms > 0.5 && ms < 1000)
         {
+            _etwAccessDenied = false;
             RecordFrameTimeMs(ms);
         }
     }
@@ -236,13 +370,28 @@ public sealed class FpsOverlayService : IDisposable
     {
         if (!IsEnabled) return;
 
+        try
+        {
+            var fgHwnd = GetForegroundWindow();
+            if (fgHwnd != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(fgHwnd, out uint fgPid);
+                if (fgPid != 0 && fgPid != (uint)Environment.ProcessId)
+                    _foregroundPid = fgPid;
+                else if (fgPid != 0 && _foregroundPid == 0)
+                    _foregroundPid = fgPid;
+            }
+        }
+        catch { }
+
         var snap = new FpsTelemetrySnapshot
         {
             CpuName = _cpuShortName,
             GpuName = _gpuShortNameFallback,
             CpuPercent = ReadCpuPercent(),
             CpuClockMhz = ReadCpuClockMhz(),
-            PresentMonActive = _pmProc != null && !_pmProc.HasExited
+            PresentMonActive = _pmProc != null && !_pmProc.HasExited,
+            EtwAccessDenied = _etwAccessDenied && (_pmProc == null || _pmProc.HasExited)
         };
 
         var (usedGb, totalGb, usedMb, memPct) = ReadMemoryStats();
@@ -494,6 +643,70 @@ public sealed class FpsOverlayService : IDisposable
         }
         catch { }
         return "CPU";
+    }
+
+    /// <summary>
+    /// Reads the primary GPU name directly from Windows Registry Display Class (works for AMD Radeon,
+    /// Intel Arc/Iris and NVIDIA even when NVML or MSI Afterburner are not active).
+    /// </summary>
+    private static string DetectShortGpuNameFromRegistry()
+    {
+        const string displayClassPath = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        string best = "";
+        int bestPrio = -1;
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(displayClassPath, writable: false);
+            if (root != null)
+            {
+                foreach (var subName in root.GetSubKeyNames())
+                {
+                    if (subName.Length != 4 || !subName.All(char.IsDigit)) continue;
+                    try
+                    {
+                        using var sub = root.OpenSubKey(subName, writable: false);
+                        var raw = (sub?.GetValue("DriverDesc") as string
+                                   ?? sub?.GetValue("HardwareInformation.AdapterString") as string
+                                   ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(raw)) continue;
+                        if (raw.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)
+                            || raw.Contains("Virtual Display", StringComparison.OrdinalIgnoreCase)
+                            || raw.Contains("Parsec", StringComparison.OrdinalIgnoreCase)
+                            || raw.Contains("SudoMaker", StringComparison.OrdinalIgnoreCase)
+                            || raw.Contains("Indirect Display", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        int prio = 1;
+                        if (raw.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || raw.Contains("RTX", StringComparison.OrdinalIgnoreCase) || raw.Contains("GTX", StringComparison.OrdinalIgnoreCase))
+                            prio = 3;
+                        else if (raw.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || raw.Contains("AMD", StringComparison.OrdinalIgnoreCase) || raw.Contains("Arc", StringComparison.OrdinalIgnoreCase))
+                            prio = 2;
+
+                        if (prio > bestPrio)
+                        {
+                            bestPrio = prio;
+                            best = raw;
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        if (string.IsNullOrWhiteSpace(best)) return "GPU";
+        var clean = best
+            .Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("NVIDIA ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("GeForce ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("AMD Radeon(TM) ", "RX ", StringComparison.OrdinalIgnoreCase)
+            .Replace("AMD Radeon ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("AMD ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("Intel(R) ", "", StringComparison.OrdinalIgnoreCase)
+            .Replace(" Graphics", "", StringComparison.OrdinalIgnoreCase)
+            .Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(clean)) return "GPU";
+        return clean.Length > 18 ? clean[..18] : clean;
     }
 
     private static (double UsedGb, double TotalGb, double UsedMb, double Pct) ReadMemoryStats()

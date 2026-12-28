@@ -33,6 +33,7 @@ public sealed class FpsTelemetrySnapshot
 
     public string ActiveApp { get; set; } = "";
     public bool PresentMonActive { get; set; }
+    public bool EtwAccessDenied { get; set; }
     public bool RtssActive { get; set; }
     public bool NvmlActive { get; set; }
 }
@@ -58,6 +59,10 @@ public sealed class FpsOverlayForm : Form
     private FpsTelemetrySnapshot _snap = new();
     private string _style = "lume"; // lume | benchmarks | bar | classic | minimal
     private string _corner = "tl";  // tl | tr | bl | br
+    private float _scale = 1.0f;    // 0.60 .. 1.60
+    private double _opacity = 0.94; // 0.30 .. 1.00
+    private int _baseW = 340;
+    private int _baseH = 56;
 
     public string CurrentStyle => _style;
 
@@ -89,10 +94,13 @@ public sealed class FpsOverlayForm : Form
         }
     }
 
-    public void Configure(string style, string corner)
+    public void Configure(string style, string corner, double scale = 1.0, double opacity = 0.94)
     {
         _style = string.IsNullOrWhiteSpace(style) ? "lume" : style.ToLowerInvariant();
         _corner = string.IsNullOrWhiteSpace(corner) ? "tl" : corner.ToLowerInvariant();
+        _scale = (float)Math.Clamp(scale <= 0.05 ? 1.0 : scale, 0.60, 1.60);
+        _opacity = Math.Clamp(opacity <= 0.05 ? 0.94 : opacity, 0.30, 1.00);
+        Opacity = _opacity;
         ApplyLayout();
         Invalidate();
     }
@@ -119,14 +127,18 @@ public sealed class FpsOverlayForm : Form
     private void ApplyLayout()
     {
         var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-        Size = _style switch
+        (_baseW, _baseH) = _style switch
         {
-            "benchmarks" => new Size(376, 446),
-            "minimal" => new Size(148, 44),
-            "bar" => new Size(440, 42),
-            "classic" => new Size(218, 104),
-            _ => new Size(340, 56) // lume
+            "benchmarks" => (376, 446),
+            "minimal" => (156, 44),
+            "bar" => (476, 42),
+            "classic" => (236, 104),
+            _ => (376, 56) // lume
         };
+
+        int scaledW = Math.Max(80, (int)Math.Round(_baseW * _scale));
+        int scaledH = Math.Max(28, (int)Math.Round(_baseH * _scale));
+        Size = new Size(scaledW, scaledH);
 
         const int margin = 18;
         int x = _corner.EndsWith('r') ? bounds.Right - Width - margin : bounds.Left + margin;
@@ -139,6 +151,8 @@ public sealed class FpsOverlayForm : Form
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        if (Math.Abs(_scale - 1.0f) > 0.005f)
+            g.ScaleTransform(_scale, _scale);
 
         if (_style == "benchmarks")
         {
@@ -146,7 +160,7 @@ public sealed class FpsOverlayForm : Form
             return;
         }
 
-        var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+        var rect = new Rectangle(1, 1, _baseW - 3, _baseH - 3);
         int radius = _style == "classic" ? 10 : 14;
         using var path = RoundedRect(rect, radius);
 
@@ -163,9 +177,11 @@ public sealed class FpsOverlayForm : Form
         g.DrawPath(border, path);
 
         string fpsText = _snap.Fps > 0.5 ? $"{Math.Round(_snap.Fps)}" : "--";
-        string msText = _snap.FrameTimeMs > 0.1 ? $"{_snap.FrameTimeMs:F1}ms" : "ETW";
+        string msText = _snap.FrameTimeMs > 0.1
+            ? $"{_snap.FrameTimeMs:F1}ms"
+            : (_snap.EtwAccessDenied ? "ETW🔒" : "ETW");
         string cpuText = $"{Math.Round(_snap.CpuPercent)}%";
-        string ramText = $"{_snap.RamUsedGb:F1}GB";
+        string ramText = _snap.RamTotalGb > 0.5 ? $"{_snap.RamUsedGb:F1}/{Math.Round(_snap.RamTotalGb):0}GB" : $"{_snap.RamUsedGb:F1}GB";
 
         Color fpsColor = _snap.Fps >= 58 ? Color.FromArgb(74, 222, 128)
             : _snap.Fps >= 30 ? Color.FromArgb(251, 191, 36)
@@ -193,7 +209,7 @@ public sealed class FpsOverlayForm : Form
             g.DrawString("CPU", lblFont, mutedBrush, 14, 40);
             g.DrawString(cpuText, valFont, Brushes.White, 72, 36);
             g.DrawString("RAM", lblFont, mutedBrush, 14, 68);
-            g.DrawString($"{ramText} / {_snap.RamTotalGb:F0}GB", valFont, accentBrush, 72, 64);
+            g.DrawString(ramText, valFont, accentBrush, 72, 64);
             return;
         }
 
@@ -207,7 +223,7 @@ public sealed class FpsOverlayForm : Form
             g.DrawString($"FT {msText}", lblFont, mutedBrush, 104, 13);
             g.DrawString($"CPU {cpuText}", valFont, Brushes.White, 178, 9);
             g.DrawString($"RAM {ramText}", valFont, accentBrush, 266, 9);
-            g.DrawString(DateTime.Now.ToString("HH:mm"), lblFont, mutedBrush, 384, 13);
+            g.DrawString(DateTime.Now.ToString("HH:mm"), lblFont, mutedBrush, 418, 13);
         }
         else
         {
@@ -232,7 +248,7 @@ public sealed class FpsOverlayForm : Form
     /// </summary>
     private void PaintBenchmarksOverlay(Graphics g)
     {
-        var panelRect = new Rectangle(1, 1, Width - 3, Height - 3);
+        var panelRect = new Rectangle(1, 1, _baseW - 3, _baseH - 3);
         using var panelPath = RoundedRect(panelRect, 12);
         using var bgBrush = new SolidBrush(Color.FromArgb(204, 6, 8, 12));
         using var borderPen = new Pen(Color.FromArgb(55, 255, 255, 255), 1f);
@@ -281,10 +297,10 @@ public sealed class FpsOverlayForm : Form
 
         int leftColW = 148;
         int rightX = leftColW + 10;
-        int rightW = Width - rightX - 12;
+        int rightW = _baseW - rightX - 12;
 
         // Subtle column divider
-        g.DrawLine(divPen, leftColW + 4, 12, leftColW + 4, Height - 12);
+        g.DrawLine(divPen, leftColW + 4, 12, leftColW + 4, _baseH - 12);
 
         // ── LEFT COLUMN: 3 Segmented 11-block Arc Gauges + Giant FPS ──
         DrawArcGauge(g, new RectangleF(14, 16, 124, 92), _snap.GpuUsage, cGpuGreen, cTrackDark,

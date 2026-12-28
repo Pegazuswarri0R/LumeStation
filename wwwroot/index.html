@@ -28,7 +28,7 @@
           <img class="lume-logo" src="./lume-icon.svg" alt="LumeStation" />
           <span class="lume-word">Lume<strong>Station</strong></span>
         </div>
-        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.1.3 · CONSOLE OS EDITION</span>
+        <span id="bios-ver-tag" class="bios-tag">FIRMWARE v4.1.4 · CONSOLE OS EDITION</span>
       </div>
       <div class="bios-grid" id="bios-specs">
         <div class="bios-row"><span>PROCESSADOR</span><strong id="bios-cpu">Inicializando...</strong></div>
@@ -510,16 +510,74 @@
         </div>
         <div id="mm-audio-services-grid" class="mm-streamings-grid audio-svc-grid"></div>
 
+        <!-- Leitor de CDs de Áudio (CD-DA) + Auto-Tagger 5 Fontes + Ripper FLAC/MP3 -->
+        <div class="audiocd-panel">
+          <div class="la-head">
+            <div>
+              <h3>💿 Leitor de CDs de Áudio (CD-DA) &amp; Auto-Tag</h3>
+              <p id="cd-sub">Lê o CD físico direto do drive, identifica automaticamente via MusicBrainz &amp; GnuDB/FreeDB e permite buscar em 5 fontes ou ripar para FLAC/MP3.</p>
+            </div>
+            <div class="la-head-actions">
+              <select id="cd-drive-select" class="mm-select compact" title="Drive de CD/DVD">
+                <option value="">Sem drive óptico</option>
+              </select>
+              <button id="btn-cd-scan" class="btn-primary compact">💿 Ler CD (Auto-Tag)</button>
+              <button id="btn-cd-manual-tag" class="btn-ghost compact" title="Se o auto-tag falhar ou errar, pesquise banda e álbum em 5 fontes">🔍 Buscar Banda / Álbum</button>
+              <button id="btn-cd-eject" class="btn-ghost compact" title="Abrir bandeja do drive de CD">⏏ Ejetar</button>
+            </div>
+          </div>
+
+          <div id="cd-hero-card" class="cd-hero-card">
+            <div id="cd-cover-wrap" class="cd-cover-wrap">
+              <img id="cd-cover-img" class="hidden" src="" alt="Capa do CD" />
+              <div id="cd-cover-fallback" class="cd-cover-fallback">💿</div>
+            </div>
+            <div class="cd-hero-info">
+              <div class="cd-badges-row">
+                <span id="cd-source-pill" class="meta-chip">Aguardando CD</span>
+                <span id="cd-discid-pill" class="meta-chip hidden">DiscID</span>
+              </div>
+              <strong id="cd-title" class="cd-album-title">Insira um CD de Áudio no drive e clique em "Ler CD"</strong>
+              <div id="cd-meta" class="cd-album-meta">Auto-tag automático: MusicBrainz + Cover Art Archive + GnuDB/FreeDB · Busca manual: + iTunes, Deezer e Discogs</div>
+              <div id="cd-status-note" class="cd-status-note">Dica: se algum CD raro não for identificado automaticamente pelo DiscID, clique em <strong>🔍 Buscar Banda / Álbum</strong> para escolher entre 5 fontes!</div>
+
+              <div class="cd-transport-bar">
+                <div class="cd-play-group">
+                  <button id="btn-cd-prev" class="btn-ghost compact" title="Faixa anterior">⏮</button>
+                  <button id="btn-cd-play" class="btn-primary compact" title="Tocar / Pausar CD">▶ Tocar CD</button>
+                  <button id="btn-cd-next" class="btn-ghost compact" title="Próxima faixa">⏭</button>
+                  <button id="btn-cd-stop" class="btn-ghost compact" title="Parar CD">⏹</button>
+                  <button id="btn-cd-lyrics" class="btn-ghost compact" title="Ver letra da faixa atual (LRCLIB)">🎤 Letra</button>
+                </div>
+                <div class="cd-rip-group">
+                  <button id="btn-cd-rip-flac" class="btn-ghost compact" title="Ripar CD para FLAC sem perdas com tags e capa">💾 Ripar FLAC</button>
+                  <button id="btn-cd-rip-mp3" class="btn-ghost compact" title="Ripar CD para MP3 320 kbps com tags ID3v2 e capa embutida">💾 Ripar MP3</button>
+                  <button id="btn-cd-rip-wav" class="btn-ghost compact" title="Ripar CD para WAV PCM 16-bit/44.1kHz puro">💾 WAV</button>
+                </div>
+              </div>
+
+              <div id="cd-rip-progress" class="cd-rip-progress hidden">
+                <div class="cd-rip-track"><div id="cd-rip-fill" class="cd-rip-fill" style="width:0%"></div></div>
+                <small id="cd-rip-text">Preparando ripagem...</small>
+              </div>
+            </div>
+          </div>
+
+          <div id="cd-track-list" class="la-track-list cd-track-list"></div>
+        </div>
+
         <!-- Player Local de MP3 / FLAC / WAV do PC -->
         <div class="local-audio-panel">
           <div class="la-head">
             <div>
               <h3>📂 Músicas do PC (MP3 / FLAC / WAV / M4A / OGG)</h3>
-              <p id="la-sub">Reprodutor nativo em segundo plano — continua tocando mesmo com o LumeStation hibernado no jogo!</p>
+              <p id="la-sub">Reprodutor nativo em segundo plano — lê tags ID3v2 automaticamente e continua tocando mesmo com o LumeStation hibernado no jogo!</p>
             </div>
             <div class="la-head-actions">
               <button id="btn-la-add-folder" class="btn-primary compact">📁 + Pasta de Músicas</button>
               <button id="btn-la-add-files" class="btn-ghost compact">🎵 + Arquivos</button>
+              <button id="btn-la-tagger" class="btn-ghost compact" title="Buscar tags e capa em 5 fontes (MusicBrainz, iTunes, Deezer, Discogs, GnuDB) para uma pasta de álbum">🏷️ Auto-Tagger (5 Fontes)</button>
+              <button id="btn-la-lyrics" class="btn-ghost compact" title="Ver letra sincronizada da música atual via LRCLIB">🎤 Letra</button>
               <button id="btn-la-shuffle" class="btn-ghost compact" title="Alternar reprodução aleatória">🔀 Aleatório</button>
               <button id="btn-la-repeat" class="btn-ghost compact" title="Alternar modo de repetição">🔁 Repetir: Tudo</button>
               <button id="btn-la-stop" class="btn-ghost compact" title="Parar reprodução local">⏹ Parar</button>
@@ -1577,6 +1635,27 @@
                 <button data-fcorner="br">↘</button>
               </div>
               <button id="btn-install-presentmon" class="toggle-btn">⬇ PresentMon</button>
+              <button id="btn-grant-etw" class="toggle-btn" title="Libera medição de FPS via Windows ETW sem precisar de Admin nem RivaTuner (1 clique único)">🔑 Liberar FPS (ETW)</button>
+            </div>
+          </div>
+
+          <div class="setting-row" data-sys-row="performance">
+            <div>
+              <strong>📏 Tamanho &amp; Transparência do Overlay FPS</strong>
+              <small>Ajuste ao vivo a escala (60%–160%) e a opacidade (30%–100%) do HUD de desempenho</small>
+            </div>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+              <label style="display:flex; align-items:center; gap:7px; font-size:0.78rem; color:var(--text);">
+                <span>Tamanho:</span>
+                <input id="fps-scale-range" type="range" min="60" max="160" step="5" value="100" style="width:105px; accent-color:var(--accent);" />
+                <strong id="fps-scale-val" style="min-width:38px; text-align:right;">100%</strong>
+              </label>
+              <label style="display:flex; align-items:center; gap:7px; font-size:0.78rem; color:var(--text);">
+                <span>Opacidade:</span>
+                <input id="fps-opacity-range" type="range" min="30" max="100" step="2" value="94" style="width:105px; accent-color:var(--accent);" />
+                <strong id="fps-opacity-val" style="min-width:38px; text-align:right;">94%</strong>
+              </label>
+              <button id="btn-fps-reset-visual" class="btn-ghost compact" title="Voltar para 100% tamanho e 94% opacidade">↺ Padrão</button>
             </div>
           </div>
 
@@ -3072,6 +3151,66 @@
     </div>
   </div>
 
+  <!-- Modal: Auto-Tagger Multi-Fonte (5 Fontes: MusicBrainz, iTunes, Deezer, Discogs, GnuDB) -->
+  <div id="tagger-modal" class="modal-backdrop hidden" role="dialog" aria-label="Auto-Tagger Multi-Fonte">
+    <div class="modal-card tagger-modal-card">
+      <div class="modal-head">
+        <div>
+          <h3>🏷️ Auto-Tagger Multi-Fonte — Banda &amp; Álbum</h3>
+          <small style="color:var(--muted);">MusicBrainz · iTunes · Deezer · AudioDB · GnuDB/FreeDB — Aceita nome parcial do álbum! Grava ID3v2.3 + Capa HD</small>
+        </div>
+        <button id="btn-tagger-close" class="icon-btn">✕</button>
+      </div>
+
+      <div class="tagger-target-bar">
+        <span id="tagger-target-badge" class="meta-chip">💿 Alvo: CD de Áudio</span>
+        <button id="btn-tagger-pick-folder" class="btn-ghost compact">📂 Escolher Pasta de Álbum no PC</button>
+      </div>
+
+      <div class="tagger-search-row">
+        <input id="tagger-artist" class="search-input compact" type="text" placeholder="Banda / Artista (opcional — aceita parcial)" />
+        <input id="tagger-album" class="search-input compact" type="text" placeholder="Álbum (aceita nome parcial! ex: MacBeth, Power, Dark Side...)" />
+        <button id="btn-tagger-search" class="btn-primary compact">🔍 Pesquisar</button>
+      </div>
+
+      <div id="tagger-sources" class="tagger-sources">
+        <button class="tag-src-pill active" data-tag-src="all">🌐 Todas (5 Fontes)</button>
+        <button class="tag-src-pill" data-tag-src="itunes">🍎 iTunes</button>
+        <button class="tag-src-pill" data-tag-src="deezer">🎧 Deezer</button>
+        <button class="tag-src-pill" data-tag-src="musicbrainz">🎵 MusicBrainz</button>
+        <button class="tag-src-pill" data-tag-src="audiodb">🎸 AudioDB</button>
+        <button class="tag-src-pill" data-tag-src="gnudb">📀 GnuDB (CD)</button>
+      </div>
+
+      <div id="tagger-status" class="tagger-status">Digite apenas parte do nome do álbum (ou banda + álbum parcial) e clique em Pesquisar!</div>
+      <div id="tagger-results" class="tagger-results-grid"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Letras Sincronizadas (LRCLIB) -->
+  <div id="lyrics-modal" class="modal-backdrop hidden" role="dialog" aria-label="Letras da Música">
+    <div class="modal-card lyrics-modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="lyrics-head-title">🎤 Letra da Música</h3>
+          <small id="lyrics-head-sub" style="color:var(--muted);">Fonte aberta LRCLIB (Sincronizada e Texto)</small>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span id="lyrics-source-pill" class="meta-chip">LRCLIB</span>
+          <button id="btn-lyrics-close" class="icon-btn">✕</button>
+        </div>
+      </div>
+
+      <div class="lyrics-search-bar">
+        <input id="lyrics-artist-in" class="search-input compact" type="text" placeholder="Artista..." />
+        <input id="lyrics-title-in" class="search-input compact" type="text" placeholder="Nome da música..." />
+        <button id="btn-lyrics-retry" class="btn-primary compact">🔍 Buscar</button>
+      </div>
+
+      <div id="lyrics-body" class="lyrics-body">Carregando letra...</div>
+    </div>
+  </div>
+
   <!-- Fullscreen Lightbox for Gallery & Game Details HD Screenshots -->
   <div id="shot-lightbox" class="modal-backdrop hidden" role="dialog" aria-label="Visualizar Imagem">
     <div class="shot-lb-shell">
@@ -3089,7 +3228,7 @@
   <!-- Discreet Version & Author Credit Badge -->
   <div id="app-credit-badge" class="app-credit-badge" aria-label="Versão e autoria do aplicativo">
     <span class="acb-name">LumeStation</span>
-    <span id="app-credit-ver" class="acb-ver">v4.1.3</span>
+    <span id="app-credit-ver" class="acb-ver">v4.1.4</span>
     <span class="acb-dot">·</span>
     <span>Criado por <strong class="acb-author">Pegazuswarri0R</strong></span>
   </div>
