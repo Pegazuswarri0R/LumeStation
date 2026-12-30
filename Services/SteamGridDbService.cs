@@ -1099,24 +1099,25 @@ public sealed class SteamGridDbService
                 {
                     unresolvedBag.Add(new UnresolvedCoverGameDto
                     {
-                        Id = game.Id,
-                        Name = game.Name,
-                        Platform = game.Platform,
-                        PlatformLabel = game.PlatformLabel
+                        Id = game.Id ?? "",
+                        Name = game.Name ?? "",
+                        Platform = game.Platform ?? "",
+                        PlatformLabel = game.PlatformLabel ?? ""
                     });
                 }
 
-                if (savedCoverUrl != null || savedHeroUrl != null)
+                if ((savedCoverUrl != null || savedHeroUrl != null) && !string.IsNullOrWhiteSpace(game.Id))
                 {
                     var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    var gid = game.Id!;
                     lock (_overrideLock)
                     {
-                        if (!overrides.TryGetValue(game.Id, out var entry))
+                        if (!overrides.TryGetValue(gid, out var entry))
                             entry = new ArtOverrideEntry();
                         if (savedCoverUrl != null) entry.CoverUrl = savedCoverUrl;
                         if (savedHeroUrl != null) entry.HeroUrl = savedHeroUrl;
                         entry.UpdatedAt = ts;
-                        overrides[game.Id] = entry;
+                        overrides[gid] = entry;
                         unsaved++;
                         if (unsaved >= 5)
                         {

@@ -29,10 +29,24 @@ internal static class Program
             ConsoleOsService.ConsumeOneShotShellFlagStatic();
 
         // Anti-black-screen safety net: if LumeStation was booted as the Windows Shell and encounters
-        // any fatal unhandled exception, immediately restore explorer.exe before exiting.
-        AppDomain.CurrentDomain.UnhandledException += (_, _) =>
+        // any fatal unhandled exception, log it safely and immediately restore explorer.exe before exiting.
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
         {
+            try
+            {
+                var logDir = Path.Combine(AppContext.BaseDirectory, "Data");
+                Directory.CreateDirectory(logDir);
+                File.AppendAllText(Path.Combine(logDir, "crash.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] FATAL: {ev.ExceptionObject}\r\n\r\n");
+            }
+            catch { }
             if (startShellMode) ConsoleOsService.EnsureExplorerRunningStatic();
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, ev) =>
+        {
+            // Prevent unobserved background Task exceptions from crashing the process on GC finalization
+            ev.SetObserved();
         };
 
         ApplicationConfiguration.Initialize();
@@ -91,6 +105,9 @@ internal sealed class MainForm : Form
     private readonly AudioOverlayForm _audioOverlay = new();
     private readonly QuickAccessOverlayForm _qamOverlay = new();
     private readonly QuickResumeOverlayForm _qrOverlay = new();
+    private readonly AltTabOverlayForm _altTabOverlay = new();
+    private AltTabHookService? _altTabHook;
+    private IntPtr _lastNonLumeHwnd = IntPtr.Zero;
     private string? _qrPendingGameId;
     private bool _qrPendingGameAlive = true;
     private int _batteryTickCounter;
@@ -176,15 +193,12 @@ internal sealed class MainForm : Form
         _gameMode = new GameModeService(_store, _optimizer);
         _optimizer.OnAutoRamCleaned += res =>
         {
-            if (!IsDisposed && IsHandleCreated)
+            SafeBeginInvoke(() =>
             {
-                BeginInvoke(() =>
-                {
-                    SendEvent("optimizer:ram-update", new { ram = res.Snapshot, config = _optimizer.Config });
-                    if (_prefs.NativeToastsEnabled)
-                        _toastOverlay.Enqueue("Auto-Otimizador RAM 🧹", res.Message, "🧹", Color.FromArgb(20, 184, 166));
-                });
-            }
+                SendEvent("optimizer:ram-update", new { ram = res.Snapshot, config = _optimizer.Config });
+                if (_prefs?.NativeToastsEnabled == true)
+                    _toastOverlay.Enqueue("Auto-Otimizador RAM 🧹", res.Message, "🧹", Color.FromArgb(20, 184, 166));
+            });
         };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _gameMode.RestoreOnExit();
         _iptv = new IptvService(_store);
@@ -248,29 +262,47 @@ internal sealed class MainForm : Form
 
         _audioOverlay.OnMediaCommand += act =>
         {
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(async () => { await HandleUnifiedMediaCommandAsync(act); PublishUnifiedMediaUpdate(); });
+            SafeBeginInvoke(async () =>
+            {
+                try { await HandleUnifiedMediaCommandAsync(act); PublishUnifiedMediaUpdate(); } catch { }
+            });
         };
         _audioOverlay.OnSeekRequested += pos =>
         {
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(async () => { await HandleUnifiedSeekAsync(pos); PublishUnifiedMediaUpdate(); });
+            SafeBeginInvoke(async () =>
+            {
+                try { await HandleUnifiedSeekAsync(pos); PublishUnifiedMediaUpdate(); } catch { }
+            });
         };
         _audioOverlay.OnVolumeRequested += pct =>
         {
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(() => { HandleUnifiedVolume(pct); PublishUnifiedMediaUpdate(); });
+            SafeBeginInvoke(() =>
+            {
+                try { HandleUnifiedVolume(pct); PublishUnifiedMediaUpdate(); } catch { }
+            });
         };
         _audioOverlay.OnCycleSessionRequested += () =>
         {
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(async () => { await _media.CycleSessionAsync(); PublishUnifiedMediaUpdate(); });
+            SafeBeginInvoke(async () =>
+            {
+                try { await _media.CycleSessionAsync(); PublishUnifiedMediaUpdate(); } catch { }
+            });
         };
-        _audioOverlay.OnRestoreAudioServiceRequested += () =>
+        _audioOverlay.OnRestoreAudioServiceRequested += () => SafeBeginInvoke(RestoreAudioServiceWindow);
+
+        // Native Console OS Alt+Tab Task Switcher (works EVEN in Shell Mode without explorer.exe!)
+        _altTabHook = new AltTabHookService(() =>
+            !ConsoleOsService.IsExplorerRunning() || _wasGameRunning || (_prefs?.ConsoleOsMode == true));
+        _altTabHook.OnAltTabStep += backward => SafeBeginInvoke(() => HandleAltTabStep(backward));
+        _altTabHook.OnAltReleased += () => SafeBeginInvoke(() => _altTabOverlay.CommitAndHide());
+        _altTabHook.OnCancelRequested += () => SafeBeginInvoke(() => _altTabOverlay.CancelAndHide());
+        _altTabOverlay.OnCommitSelection += chosen =>
         {
-            if (!IsDisposed && IsHandleCreated)
-                BeginInvoke(RestoreAudioServiceWindow);
+            _altTabHook?.MarkSessionEnded();
+            SwitchToAltTabTarget(chosen);
         };
+        _altTabOverlay.OnCancelled += () => _altTabHook?.MarkSessionEnded();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { _altTabHook?.Dispose(); } catch { } };
         _audioOverlay.OnPositionChanged += (x, y) =>
         {
             _prefs.AudioOverlayX = x;
@@ -357,7 +389,7 @@ internal sealed class MainForm : Form
 
         ApplyFullscreen(!forceWindowed && _prefs.Fullscreen, persist: false);
 
-        Load += async (_, _) => await InitAsync();
+        Load += async (_, _) => { try { await InitAsync(); } catch { } };
         Shown += (_, _) =>
         {
             if (_isFullscreen)
@@ -376,40 +408,53 @@ internal sealed class MainForm : Form
         MouseDown += (_, _) => ResumeFromPerformanceMode();
         Resize += async (_, _) =>
         {
-            if (WindowState == FormWindowState.Minimized && _prefs.AutoPerformanceMode && !_perfSuspended)
-                await EnterPerformanceModeAsync("Minimizado", minimizeWindow: false, showToast: false);
-            else if (WindowState != FormWindowState.Minimized && (_perfSuspended || _lightBgMode || !_web.Visible))
-                ResumeFromPerformanceMode();
+            try
+            {
+                if (WindowState == FormWindowState.Minimized && _prefs.AutoPerformanceMode && !_perfSuspended)
+                    await EnterPerformanceModeAsync("Minimizado", minimizeWindow: false, showToast: false);
+                else if (WindowState != FormWindowState.Minimized && (_perfSuspended || _lightBgMode || !_web.Visible))
+                    ResumeFromPerformanceMode();
+            }
+            catch { }
         };
         FormClosing += (_, _) =>
         {
-            _hotkeys.Dispose();
-            _qamOverlay.Dispose();
-            _qrOverlay.Dispose();
-            _runningTimer.Stop();
-            _fpsOverlay.Dispose();
-            _audioOverlay.Dispose();
-            _localAudio.Dispose();
-            _audioCd.Dispose();
-            _gameMode.RestoreOnExit();
-            _gameMode.Dispose();
-            _optimizer.Dispose();
-            _frameGen.Dispose();
-            _broadcast.Dispose();
-            if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
-                _ = _virtualDisplay.RestorePcMonitorAsync();
-            _media.Dispose();
-            _playtime.RecordSessionEnd();
-            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            _quickResume.ResumeOnExit();
-            if (_consoleOs.LaunchedInShellMode && !_skipExplorerRestoreOnExit)
-                _consoleOs.EnsureExplorerRunningIfNeeded();
-            _pipPlayer?.ForceDispose();
-            _audioServiceForm?.ForceDispose();
-            _storeBrowser?.ForceDispose();
-            IptvStreamProxy.Stop();
-            _toastOverlay.Dispose();
-            _xinput.Dispose();
+            static void Safe(Action a) { try { a(); } catch { } }
+            Safe(() => _altTabHook?.Dispose());
+            Safe(() => _altTabOverlay.Dispose());
+            Safe(() => _hotkeys.Dispose());
+            Safe(() => _qamOverlay.Dispose());
+            Safe(() => _qrOverlay.Dispose());
+            Safe(() => _runningTimer.Stop());
+            Safe(() => _fpsOverlay.Dispose());
+            Safe(() => _audioOverlay.Dispose());
+            Safe(() => _localAudio.Dispose());
+            Safe(() => _audioCd.Dispose());
+            Safe(() => _gameMode.RestoreOnExit());
+            Safe(() => _gameMode.Dispose());
+            Safe(() => _optimizer.Dispose());
+            Safe(() => _frameGen.Dispose());
+            Safe(() => _broadcast.Dispose());
+            Safe(() =>
+            {
+                if (_virtualDisplay.GetStatus().PcMonitorPoweredOff)
+                    _ = _virtualDisplay.RestorePcMonitorAsync();
+            });
+            Safe(() => _media.Dispose());
+            Safe(() => _playtime.RecordSessionEnd());
+            Safe(() => Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged);
+            Safe(() => _quickResume.ResumeOnExit());
+            Safe(() =>
+            {
+                if (_consoleOs.LaunchedInShellMode && !_skipExplorerRestoreOnExit)
+                    _consoleOs.EnsureExplorerRunningIfNeeded();
+            });
+            Safe(() => _pipPlayer?.ForceDispose());
+            Safe(() => _audioServiceForm?.ForceDispose());
+            Safe(() => _storeBrowser?.ForceDispose());
+            Safe(() => IptvStreamProxy.Stop());
+            Safe(() => _toastOverlay.Dispose());
+            Safe(() => _xinput.Dispose());
         };
     }
 
@@ -417,6 +462,7 @@ internal sealed class MainForm : Form
     {
         base.OnHandleCreated(e);
         _hotkeys.AttachWindow(Handle);
+        _altTabHook?.Install();
     }
 
     protected override void WndProc(ref Message m)
@@ -783,6 +829,9 @@ internal sealed class MainForm : Form
 
         _runningTimer.Tick += async (_, _) =>
         {
+            if (IsDisposed) return;
+            try
+            {
             var running = _scanner.GetRunningGame();
             bool justStartedGame = !_wasGameRunning && running.Running;
             bool justClosedGame = _wasGameRunning && !running.Running;
@@ -888,6 +937,8 @@ internal sealed class MainForm : Form
                 if (hh.HasBattery)
                     SendEvent("handheld:status", hh);
             }
+            }
+            catch { }
         };
         _runningTimer.Start();
 
@@ -4331,10 +4382,56 @@ internal sealed class MainForm : Form
         ResumeFromPerformanceMode();
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
+        AltTabHookService.FocusWindowReliably(Handle);
         BringToFront();
         Activate();
         if (_isFullscreen)
             EnforceFullscreenOverTaskbar();
+        try { _web.Focus(); } catch { }
+    }
+
+    private void HandleAltTabStep(bool backward)
+    {
+        try
+        {
+            var running = _scanner.GetRunningGame();
+            var fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != Handle && !IsAppWindowForeground())
+                _lastNonLumeHwnd = fg;
+
+            var items = _altTabOverlay.Visible
+                ? new List<SwitchableWindowItem>()
+                : AltTabHookService.BuildSwitchableWindowList(
+                    Handle,
+                    Icon,
+                    running.Running ? (running.Pid ?? 0) : 0,
+                    running.Running ? running.Name : null,
+                    _lastNonLumeHwnd);
+
+            _altTabOverlay.BeginOrStep(items, backward);
+        }
+        catch
+        {
+            _altTabHook?.MarkSessionEnded();
+        }
+    }
+
+    private void SwitchToAltTabTarget(SwitchableWindowItem chosen)
+    {
+        try
+        {
+            if (chosen.Kind == "lume" || chosen.Hwnd == Handle)
+            {
+                BringLumeStationToFront();
+                return;
+            }
+
+            _lastNonLumeHwnd = chosen.Hwnd;
+            bool ok = AltTabHookService.FocusWindowReliably(chosen.Hwnd);
+            if (!ok && chosen.Kind == "game")
+                _scanner.FocusRunningGame();
+        }
+        catch { }
     }
 
     private void ReturnToWindowsDesktop()
@@ -4594,7 +4691,7 @@ internal sealed class MainForm : Form
                 case "framegen_cycle_mul":
                 case "framegen_cycle_mul_down":
                 {
-                    int delta = actionId.Equals("framegen_cycle_mul_down", StringComparison.OrdinalIgnoreCase) ? -1 : 1;
+                    int delta = string.Equals(actionId, "framegen_cycle_mul_down", StringComparison.OrdinalIgnoreCase) ? -1 : 1;
                     var (ok, msg, st) = await _frameGen.CycleMultiplierAsync(delta);
                     SendEvent("framegen:status", st);
                     _toastOverlay.Enqueue(
@@ -4914,17 +5011,51 @@ internal sealed class MainForm : Form
         }).ToList();
     }
 
+    private void SafeBeginInvoke(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                try { action(); } catch { }
+            });
+        }
+        catch { }
+    }
+
     private void SendResponse(string id, object? data)
     {
-        if (_web.CoreWebView2 == null || IsDisposed) return;
-        var json = JsonSerializer.Serialize(new { type = "response", id, data }, JsonOpts);
-        _web.CoreWebView2.PostWebMessageAsJson(json);
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            SafeBeginInvoke(() => SendResponse(id, data));
+            return;
+        }
+        try
+        {
+            if (_web.IsDisposed || _web.CoreWebView2 == null) return;
+            var json = JsonSerializer.Serialize(new { type = "response", id, data }, JsonOpts);
+            _web.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { }
     }
 
     private void SendEvent(string name, object? data)
     {
-        if (_web.CoreWebView2 == null || IsDisposed) return;
-        var json = JsonSerializer.Serialize(new { type = "event", name, data }, JsonOpts);
-        _web.CoreWebView2.PostWebMessageAsJson(json);
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            SafeBeginInvoke(() => SendEvent(name, data));
+            return;
+        }
+        try
+        {
+            if (_web.IsDisposed || _web.CoreWebView2 == null) return;
+            var json = JsonSerializer.Serialize(new { type = "event", name, data }, JsonOpts);
+            _web.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { }
     }
 }

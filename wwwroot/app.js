@@ -2100,9 +2100,6 @@
       $('#central-running-title').textContent = 'Nenhum jogo em execução';
       $('#central-running-sub').textContent = 'Inicie qualquer título da sua biblioteca para monitorar aqui.';
       actions.classList.add('hidden');
-      if (wasRunningName && typeof showReturnCurtain === 'function') {
-        showReturnCurtain(wasRunningName);
-      }
       if (typeof syncXmbAmbientAudio === 'function') syncXmbAmbientAudio();
     }
     if (state.quickResume && typeof renderQuickResumeUi === 'function') renderQuickResumeUi(state.quickResume);
@@ -8734,15 +8731,6 @@
     updateOnboardingStepUi();
     if (next) SFX.bigPictureEnter(); else SFX.bigPictureExit();
   });
-
-  function showReturnCurtain(closedGameName) {
-    const splash = $('#orbit-launch-overlay');
-    if (!splash || !closedGameName) return;
-    $('#orbit-launch-title').textContent = 'Bem-vindo de volta ao LumeStation';
-    $('#orbit-launch-pill').textContent = `✓ Sessão encerrada: ${closedGameName}`;
-    splash.classList.remove('hidden');
-    setTimeout(() => splash.classList.add('hidden'), 3000);
-  }
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopXmbAmbient();

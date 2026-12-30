@@ -126,6 +126,8 @@ Em **`⚙ Sistema → ⚡ Desempenho & FPS`**, o LumeStation traz duas ferrament
   - Insira um CD no drive (interno ou USB) e clique em **`💿 Ler CD (Auto-Tag)`**: o LumeStation identifica automaticamente artista, álbum, faixas e capa via **MusicBrainz (DiscID + TOC)** e **GnuDB / FreeDB (CDDBP 8880)** e toca o áudio digital PCM direto no nosso **Player Flutuante / Overlay Transparente**!
   - Clique em **`🔍 Buscar Banda / Álbum`** (para CDs) ou **`🏷️ Auto-Tagger (5 Fontes)`** (para pastas de MP3/FLAC/WAV/M4A/OGG) para pesquisar — **inclusive por nome parcial do álbum** — em **iTunes, Deezer, MusicBrainz, AudioDB e GnuDB**, gravando tags **ID3v2.3 + capa HD**.
   - Use **`💾 Ripar FLAC / MP3 / WAV`** para digitalizar seus CDs em 1 clique e **`🎤 Letra`** para acompanhar letras sincronizadas via **LRCLIB**.
+- **⚡ Switcher Nativo `Alt + Tab` (Incluso no Modo Console OS sem Explorer):**
+  - Pressione **`Alt + Tab`** para transitar instantaneamente entre o **Jogo em execução** e o **LumeStation** (mesmo no Modo OS Real sem `explorer.exe`!), ou segure **`Alt`** e aperte **`Tab` / `Shift + Tab`** para escolher qualquer janela aberta no card translúcido nativo (**`Esc`** cancela).
 
 ---
 

@@ -238,13 +238,17 @@ public sealed class BroadcastAccountForm : Form
         _autoScanTimer.Tick += async (_, _) =>
         {
             if (IsDisposed || !Visible) return;
-            // Also detect if user clicked the platform's native "Copy" button for Stream Key!
-            TryCaptureFromClipboard(manualClick: false);
-            if (!_capturedNotified)
-                await TryCaptureFromPageAsync(manualClick: false);
+            try
+            {
+                // Also detect if user clicked the platform's native "Copy" button for Stream Key!
+                TryCaptureFromClipboard(manualClick: false);
+                if (!_capturedNotified)
+                    await TryCaptureFromPageAsync(manualClick: false);
+            }
+            catch { }
         };
 
-        Load += async (_, _) => await InitWebViewAsync();
+        Load += async (_, _) => { try { await InitWebViewAsync(); } catch { } };
         FormClosing += (_, _) => _autoScanTimer.Stop();
     }
 
@@ -268,14 +272,18 @@ public sealed class BroadcastAccountForm : Form
             };
             _wv.CoreWebView2.NavigationCompleted += async (_, _) =>
             {
-                _webReady = true;
-                if (_autoApplyPending && !string.IsNullOrWhiteSpace(_pendingTitle))
+                try
                 {
-                    _autoApplyPending = false;
-                    await Task.Delay(3200);
-                    if (!IsDisposed && _wv.CoreWebView2 != null)
-                        await ApplyLiveMetadataAsync(_pendingTitle!, _pendingDesc ?? "", _pendingGame ?? "", autoSave: true);
+                    _webReady = true;
+                    if (_autoApplyPending && !string.IsNullOrWhiteSpace(_pendingTitle))
+                    {
+                        _autoApplyPending = false;
+                        await Task.Delay(3200);
+                        if (!IsDisposed && _wv.CoreWebView2 != null)
+                            await ApplyLiveMetadataAsync(_pendingTitle!, _pendingDesc ?? "", _pendingGame ?? "", autoSave: true);
+                    }
                 }
+                catch { }
             };
             _wv.CoreWebView2.Navigate(_targetUrl);
             _autoScanTimer.Start();

@@ -226,7 +226,7 @@ internal sealed class AudioServiceForm : Form
                 };
                 core.NavigationCompleted += async (_, _) =>
                 {
-                    await DetectAudioLoginAsync(core);
+                    try { await DetectAudioLoginAsync(core); } catch { }
                 };
                 core.NewWindowRequested += (_, e) =>
                 {

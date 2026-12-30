@@ -5,6 +5,23 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.5] — 2026-12-30
+
+### ⚡ Alt+Tab Nativo (Mesmo Sem Explorer no Modo OS), Retorno Instantâneo ao Fechar Jogo & Auditoria Anti-Crash
+- **⚡ Switcher Nativo `Alt + Tab` do LumeStation (`Native/AltTabHookService.cs`, `Overlay/AltTabOverlayForm.cs`, `Program.cs`):**
+  - Funciona **mesmo no Modo Console OS Real sem `explorer.exe`** (onde o `Alt+Tab` padrão do Windows não existe!) e também sempre que houver um jogo rodando ou Modo OS ativo.
+  - **Toque rápido (`Alt + Tab`):** alterna instantaneamente entre o **Jogo** e o **LumeStation** (acordando da hibernação/minimização e forçando foco confiável via `AttachThreadInput` + `SetForegroundWindow`).
+  - **Segurar `Alt` + `Tab` / `Shift + Tab`:** abre o card nativo translúcido **`TopMost` sem roubar foco** listando **🎮 LumeStation (`CONSOLE`)**, **🕹 Jogo em execução (`JOGO`)** e **🪟 todas as janelas abertas (`APP`)** com ícone real; soltar `Alt` alterna imediatamente (com watchdog anti-travamento) e `Esc` cancela.
+- **🚫 Retirada da Tela de Retorno ao Encerrar Jogo (`wwwroot/app.js`):**
+  - Removida a cortina `"Bem-vindo de volta ao LumeStation"` ao fechar jogos — retorno imediato e sem bloqueio para a interface principal.
+- **🛡️ Auditoria Completa Anti-Crash (55 arquivos C# revisados — 0 Erros, 0 Avisos de Código):**
+  - **`SendEvent` / `SendResponse` / `SafeBeginInvoke` 100% Thread-Safe (`Program.cs`):** impede crashes de acesso cross-thread/COM ao `CoreWebView2` durante minimização, troca de janela ou encerramento.
+  - **Blindagem de todos os handlers `async void`** em `Program.cs`, `AudioServiceForm.cs`, `PipPlayerForm.cs` e `BroadcastAccountForm.cs`.
+  - **Correção de 4 possíveis `NullReferenceException`** (`CS8602`/`CS8604` em `Program.cs` e `SteamGridDbService.cs`).
+  - **Rede global anti-crash:** adicionado `TaskScheduler.UnobservedTaskException`, log de falhas fatais em `Data\crash.log` (antes da restauração de emergência do `explorer.exe` no Modo Shell) e isolamento individual de cada `.Dispose()` no `FormClosing`.
+
+---
+
 ## [v4.1.4] — 2026-12-28
 
 ### 📊 Overlay FPS Zero-Injeção (Sem MSI/RivaTuner + Escala & Opacidade) & 💿 Motor Audiófilo Nativo (CD Digital PCM + Auto-Tagger 5 Fontes + Letras LRCLIB)

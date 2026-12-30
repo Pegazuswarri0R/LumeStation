@@ -488,14 +488,22 @@ internal sealed class PipPlayerForm : Form
                 IptvStreamProxy.EnsureStarted();
                 core.SourceChanged += async (_, _) =>
                 {
-                    await DetectPipServiceLoginAsync(core);
-                    try { await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();"); } catch { }
+                    try
+                    {
+                        await DetectPipServiceLoginAsync(core);
+                        await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();");
+                    }
+                    catch { }
                 };
                 core.NavigationCompleted += async (_, _) =>
                 {
-                    ApplyPipVolume();
-                    await DetectPipServiceLoginAsync(core);
-                    try { await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();"); } catch { }
+                    try
+                    {
+                        ApplyPipVolume();
+                        await DetectPipServiceLoginAsync(core);
+                        await core.ExecuteScriptAsync("window.__lumeSyncYtPip && window.__lumeSyncYtPip();");
+                    }
+                    catch { }
                 };
                 _ = Task.Run(async () =>
                 {
