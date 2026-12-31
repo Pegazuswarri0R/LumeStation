@@ -360,4 +360,208 @@ public sealed class ConsoleOsService
             return (false, $"Erro ao executar ação de energia: {ex.Message}");
         }
     }
+
+    // ─────────────────────────── AUTO MAX NATIVE REFRESH RATE (60Hz -> 120/144/165/180/240Hz) ───────────────────────────
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODEW
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettingsExW(string? lpszDeviceName, int iModeNum, ref DEVMODEW lpDevMode, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int ChangeDisplaySettingsExW(string? lpszDeviceName, ref DEVMODEW lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+    private const int ENUM_CURRENT_SETTINGS = -1;
+    private const uint DM_DISPLAYFREQUENCY = 0x00400000;
+    private const uint CDS_UPDATEREGISTRY = 0x00000001;
+    private const uint CDS_TEST = 0x00000002;
+    private const int DISP_CHANGE_SUCCESSFUL = 0;
+
+    /// <summary>
+    /// On fresh Windows / LumeStation OS boots, high-refresh monitors (120/144/165/180/240 Hz)
+    /// default to 60 Hz until manually changed. When current refresh rate is &lt;= 65 Hz,
+    /// safely tests and upgrades the primary display to the highest refresh rate supported at
+    /// the exact same native resolution and color depth, persisting it to the Windows Registry.
+    /// </summary>
+    public static (bool Changed, int OldHz, int NewHz, int Width, int Height) EnsureMaxNativeRefreshRate()
+    {
+        try
+        {
+            var cur = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+            if (!EnumDisplaySettingsExW(null, ENUM_CURRENT_SETTINGS, ref cur, 0))
+                return (false, 0, 0, 0, 0);
+
+            int curHz = (int)cur.dmDisplayFrequency;
+            int w = (int)cur.dmPelsWidth;
+            int h = (int)cur.dmPelsHeight;
+            if (w <= 0 || h <= 0 || curHz <= 0 || curHz > 65)
+                return (false, curHz, curHz, w, h);
+
+            DEVMODEW best = cur;
+            int bestHz = curHz;
+
+            for (int modeIdx = 0; modeIdx < 2048; modeIdx++)
+            {
+                var cand = new DEVMODEW { dmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+                if (!EnumDisplaySettingsExW(null, modeIdx, ref cand, 0))
+                    break;
+
+                if (cand.dmPelsWidth == cur.dmPelsWidth &&
+                    cand.dmPelsHeight == cur.dmPelsHeight &&
+                    cand.dmBitsPerPel == cur.dmBitsPerPel &&
+                    cand.dmDisplayOrientation == cur.dmDisplayOrientation &&
+                    (int)cand.dmDisplayFrequency > bestHz &&
+                    cand.dmDisplayFrequency <= 540)
+                {
+                    bestHz = (int)cand.dmDisplayFrequency;
+                    best = cand;
+                }
+            }
+
+            if (bestHz <= curHz)
+                return (false, curHz, curHz, w, h);
+
+            best.dmFields = DM_DISPLAYFREQUENCY;
+            if (ChangeDisplaySettingsExW(null, ref best, IntPtr.Zero, CDS_TEST, IntPtr.Zero) != DISP_CHANGE_SUCCESSFUL)
+                return (false, curHz, curHz, w, h);
+
+            if (ChangeDisplaySettingsExW(null, ref best, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero) == DISP_CHANGE_SUCCESSFUL)
+                return (true, curHz, bestHz, w, h);
+
+            return (false, curHz, curHz, w, h);
+        }
+        catch
+        {
+            return (false, 0, 0, 0, 0);
+        }
+    }
+
+    /// <summary>
+    /// Inside LumeStation OS (VHDX), detects any shared Recomp/Game AppData folders exported at
+    /// &lt;HostDrive&gt;:\LumeSharedAppData\* (e.g., Suspect 8.4 GB native game + saves) and creates
+    /// transparent NTFS Directory Junctions in %LOCALAPPDATA%\* with zero disk duplication and
+    /// shared saves between Host Windows and LumeStation OS!
+    /// </summary>
+    public static int SyncSharedHostAppDataJunctions()
+    {
+        int linked = 0;
+        try
+        {
+            var curRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData) || !Directory.Exists(localAppData))
+                return 0;
+
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                    var root = drv.RootDirectory.FullName;
+                    if (root.Equals(curRoot, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    var sharedRoot = Path.Combine(root, "LumeSharedAppData");
+                    if (!Directory.Exists(sharedRoot)) continue;
+
+                    foreach (var targetDir in Directory.GetDirectories(sharedRoot))
+                    {
+                        try
+                        {
+                            var name = Path.GetFileName(targetDir);
+                            if (string.IsNullOrWhiteSpace(name)) continue;
+                            var linkPath = Path.Combine(localAppData, name);
+
+                            if (Directory.Exists(linkPath))
+                            {
+                                var info = new DirectoryInfo(linkPath);
+                                bool isReparse = (info.Attributes & FileAttributes.ReparsePoint) != 0;
+                                bool isEmpty = !isReparse && !Directory.EnumerateFileSystemEntries(linkPath).Any();
+                                if (isReparse)
+                                {
+                                    // Refresh junction in case host drive letter changed between boots
+                                    Directory.Delete(linkPath, recursive: false);
+                                }
+                                else if (isEmpty)
+                                {
+                                    Directory.Delete(linkPath, recursive: false);
+                                }
+                                else
+                                {
+                                    // Only replace if it only contains tiny launcher init files (< 50 MB) while shared target has the full native install (> 200 MB)
+                                    long localSize = 0;
+                                    try
+                                    {
+                                        foreach (var f in Directory.EnumerateFiles(linkPath, "*", SearchOption.AllDirectories))
+                                        {
+                                            localSize += new FileInfo(f).Length;
+                                            if (localSize > 50L * 1024 * 1024) break;
+                                        }
+                                    }
+                                    catch { localSize = long.MaxValue; }
+                                    if (localSize < 50L * 1024 * 1024 && File.Exists(Path.Combine(targetDir, "native", "suspect-native.exe")))
+                                    {
+                                        Directory.Delete(linkPath, recursive: true);
+                                    }
+                                    else
+                                    {
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = "cmd.exe",
+                                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDir}\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true
+                            };
+                            using var p = Process.Start(psi);
+                            p?.WaitForExit(4000);
+                            if (p != null && p.ExitCode == 0)
+                                linked++;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return linked;
+    }
 }

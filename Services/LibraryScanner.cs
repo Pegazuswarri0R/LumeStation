@@ -125,9 +125,73 @@ public sealed class LibraryScanner
         "snes9x-x64", "snes9x", "Project64", "simple64-gui", "ares", "VisualBoyAdvance-M"
     };
     private string? _steamCacheDir;
+    private string? _steamPath;
+    private List<string>? _hostWindowsRoots;
 
     public string? SteamLibraryCacheDir => _steamCacheDir;
     public IReadOnlyList<GameItem> LastCatalog => _lastCatalog;
+
+    /// <summary>
+    /// Detects other Windows installations on fixed drives (e.g., the host Windows C:\ partition
+    /// appearing as F:\ or G:\ when booted inside LumeStation OS VHDX) so games, Steam/Epic/GOG
+    /// manifests and custom paths installed on the host OS are discovered automatically.
+    /// </summary>
+    private List<string> GetHostWindowsRoots()
+    {
+        if (_hostWindowsRoots != null) return _hostWindowsRoots;
+        var list = new List<string>();
+        try
+        {
+            var curRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                    var root = drv.RootDirectory.FullName;
+                    if (root.Equals(curRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (Directory.Exists(Path.Combine(root, "Windows", "System32")))
+                        list.Add(root);
+                }
+                catch { }
+            }
+        }
+        catch { }
+        _hostWindowsRoots = list;
+        return list;
+    }
+
+    /// <summary>
+    /// If a saved path points to C:\... and doesn't exist on the current OS drive (e.g., inside
+    /// LumeStation OS VHDX where C:\ is the VHDX), tries remapping it to the host Windows drive.
+    /// </summary>
+    private string? RemapHostCPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return path;
+        if (File.Exists(path) || Directory.Exists(path)) return path;
+        if (path.Length >= 3 && (path[0] == 'C' || path[0] == 'c') && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+        {
+            var rel = path[3..].Replace('/', '\\');
+            foreach (var hostRoot in GetHostWindowsRoots())
+            {
+                var candidate = Path.Combine(hostRoot, rel);
+                if (File.Exists(candidate) || Directory.Exists(candidate))
+                    return candidate;
+            }
+        }
+        return path;
+    }
+
+    private static bool IsUrlProtocolRegistered(string scheme)
+    {
+        try
+        {
+            using var k = Registry.ClassesRoot.OpenSubKey($@"{scheme}\shell\open\command");
+            var val = k?.GetValue(null) as string;
+            return !string.IsNullOrWhiteSpace(val);
+        }
+        catch { return false; }
+    }
 
     public LibraryScanner(SettingsStore store)
     {
@@ -155,6 +219,7 @@ public sealed class LibraryScanner
         AddRangeUnique(ScanPrimeAndLuna());
         AddRangeUnique(ScanEaApp());
         AddRangeUnique(ScanCustomAndRecomps());
+        AddRangeUnique(ScanHostBridgeGames());
         if (emulators != null) AddRangeUnique(emulators.ScanRomGames());
 
         // Merge owned (not yet installed) games from connected store accounts
@@ -257,46 +322,106 @@ public sealed class LibraryScanner
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
             var val = key?.GetValue("SteamPath") as string;
             if (!string.IsNullOrWhiteSpace(val))
-                return Path.GetFullPath(val.Replace('/', '\\'));
+            {
+                var full = Path.GetFullPath(val.Replace('/', '\\'));
+                if (Directory.Exists(full)) return full;
+            }
         }
         catch { }
 
         string[] fallbacks = [@"C:\Program Files (x86)\Steam", @"C:\Program Files\Steam"];
-        return fallbacks.FirstOrDefault(Directory.Exists);
+        var local = fallbacks.FirstOrDefault(Directory.Exists);
+        if (local != null) return local;
+
+        // Cross-OS / Multi-Drive fallback (e.g., LumeStation OS VHDX finding Host Windows Steam on F:\ or D:\)
+        try
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                var root = drv.RootDirectory.FullName;
+                string[] candidates =
+                [
+                    Path.Combine(root, "Program Files (x86)", "Steam"),
+                    Path.Combine(root, "Program Files", "Steam"),
+                    Path.Combine(root, "Steam")
+                ];
+                foreach (var c in candidates)
+                {
+                    if (File.Exists(Path.Combine(c, "steam.exe")) || Directory.Exists(Path.Combine(c, "steamapps")))
+                        return c;
+                }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private List<GameItem> ScanSteam()
     {
         var list = new List<GameItem>();
         var steamPath = FindSteamPath();
-        if (string.IsNullOrWhiteSpace(steamPath) || !Directory.Exists(steamPath))
-            return list;
+        _steamPath = steamPath;
 
-        var cacheDir = Path.Combine(steamPath, "appcache", "librarycache");
-        if (Directory.Exists(cacheDir))
-            _steamCacheDir = cacheDir;
+        string? cacheDir = null;
+        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var libraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        if (!string.IsNullOrWhiteSpace(steamPath) && Directory.Exists(steamPath))
         {
-            Path.Combine(steamPath, "steamapps")
-        };
-
-        var vdfPath = Path.Combine(steamPath, "steamapps", "libraryfolders.vdf");
-        if (File.Exists(vdfPath))
-        {
-            try
+            var cDir = Path.Combine(steamPath, "appcache", "librarycache");
+            if (Directory.Exists(cDir))
             {
-                var vdf = File.ReadAllText(vdfPath);
-                foreach (Match m in Regex.Matches(vdf, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
+                cacheDir = cDir;
+                _steamCacheDir = cDir;
+            }
+
+            var mainApps = Path.Combine(steamPath, "steamapps");
+            if (Directory.Exists(mainApps)) libraries.Add(mainApps);
+
+            var vdfPath = Path.Combine(steamPath, "steamapps", "libraryfolders.vdf");
+            if (File.Exists(vdfPath))
+            {
+                try
                 {
-                    var libRoot = m.Groups[1].Value.Replace(@"\\", @"\");
-                    var steamapps = Path.Combine(libRoot, "steamapps");
-                    if (Directory.Exists(steamapps))
-                        libraries.Add(steamapps);
+                    var vdf = File.ReadAllText(vdfPath);
+                    foreach (Match m in Regex.Matches(vdf, @"""path""\s+""([^""]+)""", RegexOptions.IgnoreCase))
+                    {
+                        var libRoot = RemapHostCPath(m.Groups[1].Value.Replace(@"\\", @"\"));
+                        if (string.IsNullOrWhiteSpace(libRoot)) continue;
+                        var steamapps = Path.Combine(libRoot, "steamapps");
+                        if (Directory.Exists(steamapps))
+                            libraries.Add(steamapps);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        // Also discover SteamLibrary folders directly on ALL fixed drives (works even without Steam installed on VHDX C:\)
+        try
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                var root = drv.RootDirectory.FullName;
+                string[] extraLibs =
+                [
+                    Path.Combine(root, "SteamLibrary", "steamapps"),
+                    Path.Combine(root, "Games", "SteamLibrary", "steamapps"),
+                    Path.Combine(root, "Steam", "steamapps"),
+                    Path.Combine(root, "Program Files (x86)", "Steam", "steamapps")
+                ];
+                foreach (var lib in extraLibs)
+                {
+                    if (Directory.Exists(lib)) libraries.Add(lib);
                 }
             }
-            catch { }
         }
+        catch { }
+
+        if (libraries.Count == 0)
+            return list;
 
         var skipAppIds = new HashSet<string> { "228980" };
 
@@ -535,10 +660,15 @@ public sealed class LibraryScanner
         var list = new List<GameItem>();
         var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Official Epic Manifests (*.item)
-        var manifestsDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
-        if (Directory.Exists(manifestsDir))
+        var candidateRoots = new List<string> { @"C:\" };
+        candidateRoots.AddRange(GetHostWindowsRoots());
+
+        // 1. Official Epic Manifests (*.item) across current C:\ and Host Windows drives
+        foreach (var rootDrive in candidateRoots.Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            var manifestsDir = Path.Combine(rootDrive, "ProgramData", "Epic", "EpicGamesLauncher", "Data", "Manifests");
+            if (!Directory.Exists(manifestsDir)) continue;
+
             foreach (var file in Directory.GetFiles(manifestsDir, "*.item"))
             {
                 try
@@ -549,11 +679,12 @@ public sealed class LibraryScanner
                     var appName = root.TryGetProperty("AppName", out var an) ? an.GetString() : null;
                     var catalogNs = root.TryGetProperty("CatalogNamespace", out var ns) ? ns.GetString() : null;
                     var catalogItem = root.TryGetProperty("CatalogItemId", out var ci) ? ci.GetString() : null;
-                    var installDir = root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+                    var installDir = RemapHostCPath(root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null);
                     var launchExe = root.TryGetProperty("LaunchExecutable", out var le) ? le.GetString() : null;
                     long size = root.TryGetProperty("InstallSize", out var sz) && sz.TryGetInt64(out var s) ? s : 0;
 
                     if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(appName)) continue;
+                    if (!string.IsNullOrWhiteSpace(installDir) && !Directory.Exists(installDir)) continue;
                     if (!seenApps.Add(appName)) continue;
 
                     var fullExe = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(launchExe)
@@ -582,10 +713,11 @@ public sealed class LibraryScanner
             }
         }
 
-        // 2. Official Epic LauncherInstalled.dat (catches games installed even if .item manifests were relocated)
-        var launcherDat = @"C:\ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat";
-        if (File.Exists(launcherDat))
+        // 2. Official Epic LauncherInstalled.dat across current C:\ and Host Windows drives
+        foreach (var rootDrive in candidateRoots.Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            var launcherDat = Path.Combine(rootDrive, "ProgramData", "Epic", "UnrealEngineLauncher", "LauncherInstalled.dat");
+            if (!File.Exists(launcherDat)) continue;
             try
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(launcherDat));
@@ -594,7 +726,7 @@ public sealed class LibraryScanner
                     foreach (var el in arr.EnumerateArray())
                     {
                         var appName = el.TryGetProperty("AppName", out var an) ? an.GetString() : null;
-                        var installDir = el.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+                        var installDir = RemapHostCPath(el.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null);
                         var ns = el.TryGetProperty("NamespaceId", out var nse) ? nse.GetString() : null;
                         var itemId = el.TryGetProperty("ItemId", out var ie) ? ie.GetString() : null;
                         if (string.IsNullOrWhiteSpace(appName) || string.IsNullOrWhiteSpace(installDir)) continue;
@@ -945,7 +1077,9 @@ public sealed class LibraryScanner
                 if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
                 string[] roots = [
                     Path.Combine(drive.RootDirectory.FullName, "Program Files", "EA Games"),
-                    Path.Combine(drive.RootDirectory.FullName, "EA Games")
+                    Path.Combine(drive.RootDirectory.FullName, "EA Games"),
+                    Path.Combine(drive.RootDirectory.FullName, "Program Files (x86)", "Origin Games"),
+                    Path.Combine(drive.RootDirectory.FullName, "Origin Games")
                 ];
                 foreach (var root in roots)
                 {
@@ -988,14 +1122,17 @@ public sealed class LibraryScanner
                     ? (string.IsNullOrWhiteSpace(c.OriginConsole) ? "Recomp" : $"Recomp · {c.OriginConsole.ToUpperInvariant()}")
                     : "PC Local";
 
+            var exePath = RemapHostCPath(c.ExePath);
+            var installDir = RemapHostCPath(c.InstallDir);
+
             list.Add(new GameItem
             {
                 Id = c.Id,
                 Name = c.Name,
                 Platform = plat,
                 PlatformLabel = label,
-                ExePath = c.ExePath,
-                InstallDir = c.InstallDir,
+                ExePath = exePath,
+                InstallDir = installDir,
                 CoverUrl = c.CoverUrl,
                 HeroUrl = c.HeroUrl,
                 RecompId = c.RecompId,
@@ -1003,6 +1140,52 @@ public sealed class LibraryScanner
                 AccentHue = plat == "recomp" ? "#f43f5e" : PickHue(c.Name)
             });
         }
+        return list;
+    }
+
+    // ─────────────────────────── HOST OS BRIDGE (PER-USER / REGISTRY GAMES) ───────────────────────────
+    private List<GameItem> ScanHostBridgeGames()
+    {
+        var list = new List<GameItem>();
+        var bridgePath = Path.Combine(_store.DataDir, "host-bridge-games.json");
+        if (!File.Exists(bridgePath)) return list;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(bridgePath));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                var id = el.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                var plat = el.TryGetProperty("platform", out var pEl) ? pEl.GetString() : "custom";
+                var label = el.TryGetProperty("platformLabel", out var plEl) ? plEl.GetString() : "PC Local";
+                var appId = el.TryGetProperty("appId", out var aEl) ? aEl.GetString() : null;
+                var exeRaw = el.TryGetProperty("exePath", out var eEl) ? eEl.GetString() : null;
+                var dirRaw = el.TryGetProperty("installDir", out var dEl) ? dEl.GetString() : null;
+
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name)) continue;
+
+                var exe = RemapHostCPath(exeRaw);
+                var dir = RemapHostCPath(dirRaw);
+                if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) continue;
+
+                list.Add(new GameItem
+                {
+                    Id = id,
+                    Name = name,
+                    Platform = string.IsNullOrWhiteSpace(plat) ? "custom" : plat,
+                    PlatformLabel = string.IsNullOrWhiteSpace(label) ? "PC Local" : label,
+                    AppId = appId,
+                    ExePath = exe,
+                    InstallDir = !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) ? dir : Path.GetDirectoryName(exe),
+                    AccentHue = PickHue(name)
+                });
+            }
+        }
+        catch { }
+
         return list;
     }
 
@@ -1129,6 +1312,56 @@ public sealed class LibraryScanner
             if (!string.IsNullOrWhiteSpace(game.LaunchUri))
             {
                 var uri = game.LaunchUri;
+                // Steam Cross-OS fallback: if steam:// isn't registered in this OS (e.g. LumeStation OS VHDX),
+                // launch the host's portable steam.exe directly with -applaunch <AppId>!
+                if (game.Platform == "steam" &&
+                    uri.StartsWith("steam://rungameid/", StringComparison.OrdinalIgnoreCase) &&
+                    !IsUrlProtocolRegistered("steam") &&
+                    !string.IsNullOrWhiteSpace(_steamPath) &&
+                    !string.IsNullOrWhiteSpace(game.AppId))
+                {
+                    var steamExe = Path.Combine(_steamPath, "steam.exe");
+                    if (File.Exists(steamExe))
+                    {
+                        var args = string.IsNullOrWhiteSpace(extraArgs)
+                            ? $"-applaunch {game.AppId}"
+                            : $"-applaunch {game.AppId} {extraArgs}";
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = steamExe,
+                            Arguments = args,
+                            WorkingDirectory = _steamPath,
+                            UseShellExecute = true
+                        });
+                        _lastLaunchedGameId = game.Id;
+                        _lastLaunchedAt = DateTimeOffset.UtcNow;
+                        RecordPlay(game.Id);
+                        return (true, $"Abrindo {game.Name} via Steam ({Path.GetPathRoot(_steamPath)?.TrimEnd('\\')})...");
+                    }
+                }
+
+                // Epic Cross-OS fallback: if com.epicgames.launcher:// isn't registered in this OS,
+                // launch the game's executable directly when available!
+                if (game.Platform == "epic" &&
+                    uri.StartsWith("com.epicgames.launcher://", StringComparison.OrdinalIgnoreCase) &&
+                    !IsUrlProtocolRegistered("com.epicgames.launcher") &&
+                    !string.IsNullOrWhiteSpace(game.ExePath) &&
+                    File.Exists(game.ExePath))
+                {
+                    var proc = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = game.ExePath,
+                        Arguments = extraArgs ?? "",
+                        WorkingDirectory = game.InstallDir ?? Path.GetDirectoryName(game.ExePath) ?? "",
+                        UseShellExecute = true
+                    });
+                    if (proc != null) _launchedPids[game.Id] = proc.Id;
+                    _lastLaunchedGameId = game.Id;
+                    _lastLaunchedAt = DateTimeOffset.UtcNow;
+                    RecordPlay(game.Id);
+                    return (true, $"Iniciando {game.Name} diretamente...");
+                }
+
                 // Steam supports passing custom launch arguments directly via steam://rungameid/<id>//<args>
                 if (game.Platform == "steam" && !string.IsNullOrWhiteSpace(extraArgs) &&
                     uri.StartsWith("steam://rungameid/", StringComparison.OrdinalIgnoreCase))
@@ -1185,6 +1418,23 @@ public sealed class LibraryScanner
             }
 
             return (false, "Executável ou URI de abertura não encontrado.");
+        }
+        catch (System.ComponentModel.Win32Exception wex)
+        {
+            var exe = game.ExePath ?? "";
+            var dir = game.InstallDir ?? Path.GetDirectoryName(exe) ?? "";
+            bool looksLikeXboxGdk =
+                exe.Contains("\\Content\\", StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(dir) &&
+                 (File.Exists(Path.Combine(dir, "MicrosoftGame.config")) ||
+                  File.Exists(Path.Combine(dir, "Content", "MicrosoftGame.config")) ||
+                  File.Exists(Path.Combine(dir, "appxmanifest.xml")) ||
+                  File.Exists(Path.Combine(dir, "Content", "appxmanifest.xml"))));
+            if (looksLikeXboxGdk)
+            {
+                return (false, "Este jogo é um pacote protegido da Microsoft Store / Xbox App (GDK). Abra o app Xbox uma vez neste Windows para vinculá-lo ou use a versão Steam.");
+            }
+            return (false, $"Erro ao abrir: {wex.Message}");
         }
         catch (Exception ex)
         {
@@ -1509,42 +1759,90 @@ public sealed class LibraryScanner
             : (false, $"Não foi possível encerrar {running.Name ?? "o jogo"} (execute o LumeStation como Admin se o jogo usar anti-cheat elevado).");
     }
 
-    public bool FocusRunningGame(bool notifyDeviceChange = false)
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    /// <summary>
+    /// Returns the best active visible window for the currently running game, prioritizing the ACTUAL game
+    /// process window over any helper Launcher/Updater window (so Recomp/Steam/Epic launcher -> game handoffs
+    /// automatically bring the real game window to foreground!).
+    /// </summary>
+    public (IntPtr Hwnd, int Pid, bool IsLauncherWindow) GetBestRunningGameWindow()
     {
         var running = GetRunningGame();
-        if (!running.Running) return false;
+        if (!running.Running) return (IntPtr.Zero, 0, false);
+
         var game = !string.IsNullOrWhiteSpace(running.GameId)
             ? _lastCatalog.FirstOrDefault(g => g.Id == running.GameId)
             : null;
         var targets = FindRunningProcessesForGame(game, running.Pid);
         try
         {
+            IntPtr bestHwnd = IntPtr.Zero;
+            int bestPid = 0;
+            bool bestIsLauncher = true;
+            long bestScore = long.MinValue;
+
             foreach (var p in targets)
             {
                 try
                 {
+                    if (p.HasExited) continue;
                     var h = p.MainWindowHandle;
-                    if (h != IntPtr.Zero)
+                    if (h == IntPtr.Zero || !IsWindowVisible(h)) continue;
+
+                    var pn = (p.ProcessName ?? "").ToLowerInvariant();
+                    bool isLauncher = pn.Contains("launcher") || pn.Contains("updater") ||
+                                      pn.Contains("bootstrap") || pn.Contains("patcher") ||
+                                      pn.Contains("crash");
+
+                    long area = 0;
+                    if (GetWindowRect(h, out var rc))
+                        area = Math.Max(0, (long)(rc.Right - rc.Left) * Math.Max(0, rc.Bottom - rc.Top));
+
+                    // Real game windows always outrank launcher windows; tie-break by larger window + higher memory
+                    long score = (isLauncher ? 0L : 10_000_000_000L) + area + (p.WorkingSet64 / 4096);
+                    if (score > bestScore)
                     {
-                        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-                        SetForegroundWindow(h);
-                        if (notifyDeviceChange)
-                        {
-                            // Prompt DirectInput / SDL2 / XInput / Unity / Unreal inside the resumed game
-                            // to re-enumerate the freshly reconnected controller!
-                            PostMessage(h, WM_DEVICECHANGE, (IntPtr)DBT_DEVNODES_CHANGED, IntPtr.Zero);
-                        }
-                        return true;
+                        bestScore = score;
+                        bestHwnd = h;
+                        bestPid = p.Id;
+                        bestIsLauncher = isLauncher;
                     }
                 }
                 catch { }
             }
+
+            return (bestHwnd, bestPid, bestIsLauncher);
         }
         finally
         {
             foreach (var p in targets) try { p.Dispose(); } catch { }
         }
-        return false;
+    }
+
+    public bool FocusRunningGame(bool notifyDeviceChange = false)
+    {
+        var (h, _, _) = GetBestRunningGameWindow();
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            LumeConsole.Native.AltTabHookService.FocusWindowReliably(h);
+            if (notifyDeviceChange)
+            {
+                // Prompt DirectInput / SDL2 / XInput / Unity / Unreal inside the resumed game
+                // to re-enumerate the freshly reconnected controller!
+                PostMessage(h, WM_DEVICECHANGE, (IntPtr)DBT_DEVNODES_CHANGED, IntPtr.Zero);
+            }
+            return true;
+        }
+        catch { return false; }
     }
 
     public bool OpenFolder(string id)

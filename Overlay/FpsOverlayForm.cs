@@ -110,7 +110,8 @@ public sealed class FpsOverlayForm : Form
         _snap = snap;
         if (Visible)
         {
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            // Do NOT spam SetWindowPos(HWND_TOPMOST) on every tick — WS_EX_TOPMOST is already set
+            // on ShowOverlay(), and repeated Z-order calls can disturb Windows 11 DWM / MPO Independent Flip.
             Invalidate();
         }
     }

@@ -73,12 +73,24 @@ public sealed class FpsOverlayService : IDisposable
 
     private readonly SettingsStore _store;
     private readonly FpsOverlayForm _form = new();
-    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 750 };
+    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 500 };
     private readonly NvmlProbe _nvml = new();
+    private readonly CpuSensorService _cpuSensors = new();
 
+    // Benchmark-grade frame telemetry (CapFrameX / PresentMon / RTSS methodology):
+    // - MEDIA FPS = Total session frames / Total session frame time
+    // - 1% Low & 0.1% Low = Time-weighted average FPS of the slowest 1% / 0.1% frametime slice
+    //   over a rolling window of up to 6,000 frames (~50-100s at 60-120 FPS).
+    private const int MaxPercentileWindowFrames = 6000;
     private readonly object _frameLock = new();
-    private readonly Queue<double> _frameSamples = new(260);
+    private readonly Queue<double> _frameSamples = new(MaxPercentileWindowFrames + 16);
     private readonly Queue<double> _graphSamples = new(60);
+    private long _sessionFrames;
+    private double _sessionTotalMs;
+    private double _windowTotalMs;
+    private int _tickFrames;
+    private double _tickTotalMs;
+    private double _tickWorstMs;
 
     private Process? _pmProc;
     private ulong _prevIdle, _prevKernel, _prevUser;
@@ -86,6 +98,7 @@ public sealed class FpsOverlayService : IDisposable
     private double _latestMs;
     private long _lastFpsAt;
     private long _lastFgMatchAt;
+    private long _lastPmStartAttemptAt;
     private uint _foregroundPid;
     private int _msColIdx = -1;
     private int _pidColIdx = -1;
@@ -124,21 +137,34 @@ public sealed class FpsOverlayService : IDisposable
     /// </summary>
     public static (bool Ok, string Message) GrantEtwPermissionElevated()
     {
-        if (HasEtwPermission())
-            return (true, "Permissão ETW já está ativa nesta sessão! O FPS funcionará sem Admin e sem RivaTuner.");
-
+        var exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
         var userSpec = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        bool alreadyEtw = HasEtwPermission();
+        bool hasPawnIo = CpuSensorService.IsPawnIoInstalled;
+
         var psBody = $@"
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-559')
 $grp = $sid.Translate([System.Security.Principal.NTAccount]).Value.Split('\')[-1]
 try {{
     Add-LocalGroupMember -Group $grp -Member '{userSpec.Replace("'", "''")}' -ErrorAction Stop
 }} catch {{
     if ($_.Exception.Message -notmatch 'already a member|já é membro|1378') {{
-        & net localgroup ""$grp"" ""{Environment.UserName}"" /add
+        & net localgroup ""$grp"" ""{Environment.UserName}"" /add | Out-Null
     }}
 }}
+if (Test-Path 'C:\Program Files\PawnIO\PawnIOLib.dll') {{
+    $exe = '{exePath.Replace("'", "''")}'
+    if ($exe -and (Test-Path $exe)) {{
+        $act = New-ScheduledTaskAction -Execute $exe -Argument '--cpu-sensor-daemon'
+        $trg = New-ScheduledTaskTrigger -AtStartup
+        $prn = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskName '{CpuSensorService.DaemonTaskName}' -Action $act -Trigger $trg -Principal $prn -Settings $set -Force | Out-Null
+        Start-ScheduledTask -TaskName '{CpuSensorService.DaemonTaskName}' -ErrorAction SilentlyContinue
+    }}
+}}
+exit 0
 ";
         var tmp = Path.Combine(Path.GetTempPath(), $"lumestation_etw_{Guid.NewGuid():N}.ps1");
         try
@@ -156,8 +182,13 @@ try {{
             if (proc == null) return (false, "Não foi possível abrir a solicitação de permissão.");
             proc.WaitForExit(15000);
             if (proc.ExitCode != 0)
-                return (false, $"Windows retornou código {proc.ExitCode} ao adicionar o usuário ao grupo de desempenho.");
-            return (true, "✅ Permissão ETW liberada para sua conta! Faça Logoff ou reinicie o PC uma única vez para o Windows ativar o FPS sem Admin e sem RivaTuner.");
+                return (false, $"Windows retornou código {proc.ExitCode} ao configurar ETW e sensores CPU.");
+
+            if (alreadyEtw && hasPawnIo)
+                return (true, "✅ Sensores nativos de CPU (Temperatura °C e Watts via PawnIO WHQL) ativados agora mesmo! O FPS ETW já estava liberado.");
+            if (hasPawnIo)
+                return (true, "✅ ETW + Sensores nativos de CPU (PawnIO WHQL) ativados! Faça Logoff ou reinicie 1 vez para ativar o FPS sem Admin.");
+            return (true, "✅ Permissão ETW liberada para sua conta! Faça Logoff ou reinicie o PC uma única vez para o Windows ativar o FPS sem Admin.");
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -239,6 +270,7 @@ try {{
         if (!IsPresentMonInstalled) return;
         if (_pmProc != null && !_pmProc.HasExited) return;
 
+        _lastPmStartAttemptAt = Environment.TickCount64;
         try
         {
             _msColIdx = -1;
@@ -248,7 +280,7 @@ try {{
             var psi = new ProcessStartInfo
             {
                 FileName = PresentMonPath,
-                Arguments = "--output_stdout --session_name LumeFps --stop_existing_session --no_top",
+                Arguments = "--output_stdout --session_name LumeFps --stop_existing_session --no_console_stats",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -260,11 +292,14 @@ try {{
                 _pmProc.OutputDataReceived += (_, e) => ParsePresentMonLine(e.Data);
                 _pmProc.ErrorDataReceived += (_, e) =>
                 {
-                    if (!string.IsNullOrWhiteSpace(e.Data) &&
-                        (e.Data.Contains("access denied", StringComparison.OrdinalIgnoreCase) ||
-                         e.Data.Contains("privilege", StringComparison.OrdinalIgnoreCase) ||
-                         e.Data.Contains("administrator", StringComparison.OrdinalIgnoreCase) ||
-                         e.Data.Contains("Performance Log Users", StringComparison.OrdinalIgnoreCase)))
+                    if (string.IsNullOrWhiteSpace(e.Data)) return;
+                    var err = e.Data.Trim();
+                    // PresentMon prints a benign "warning: PresentMon requires elevated privilege..." even when
+                    // ETW succeeds via Performance Log Users (S-1-5-32-559); only flag true ETW failures.
+                    if (err.StartsWith("warning:", StringComparison.OrdinalIgnoreCase)) return;
+                    if (err.Contains("access denied", StringComparison.OrdinalIgnoreCase) ||
+                        err.Contains("failed to start trace session", StringComparison.OrdinalIgnoreCase) ||
+                        err.Contains("Performance Log Users", StringComparison.OrdinalIgnoreCase))
                     {
                         _etwAccessDenied = true;
                     }
@@ -285,10 +320,21 @@ try {{
         }
         catch { }
         _pmProc = null;
+        ResetBenchmarkSession();
+    }
+
+    private void ResetBenchmarkSession()
+    {
         _latestFps = 0;
         _latestMs = 0;
         lock (_frameLock)
         {
+            _sessionFrames = 0;
+            _sessionTotalMs = 0;
+            _windowTotalMs = 0;
+            _tickFrames = 0;
+            _tickTotalMs = 0;
+            _tickWorstMs = 0;
             _frameSamples.Clear();
             _graphSamples.Clear();
         }
@@ -338,7 +384,12 @@ try {{
                     if (app.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase) ||
                         app.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ||
                         app.Equals("LumeStation.exe", StringComparison.OrdinalIgnoreCase) ||
-                        app.Equals("obs64.exe", StringComparison.OrdinalIgnoreCase))
+                        app.Equals("obs64.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                        app.Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
                         return;
                 }
             }
@@ -355,20 +406,71 @@ try {{
 
     private void RecordFrameTimeMs(double ms)
     {
-        _latestMs = _latestMs <= 0 ? ms : (_latestMs * 0.78 + ms * 0.22);
-        _latestFps = 1000.0 / _latestMs;
         _lastFpsAt = Environment.TickCount64;
 
         lock (_frameLock)
         {
-            if (_frameSamples.Count >= 240) _frameSamples.Dequeue();
+            _sessionFrames++;
+            _sessionTotalMs += ms;
+            _tickFrames++;
+            _tickTotalMs += ms;
+            if (ms > _tickWorstMs) _tickWorstMs = ms;
+
+            if (_frameSamples.Count >= MaxPercentileWindowFrames)
+            {
+                _windowTotalMs -= _frameSamples.Dequeue();
+                if (_windowTotalMs < 0) _windowTotalMs = 0;
+            }
             _frameSamples.Enqueue(ms);
+            _windowTotalMs += ms;
         }
+    }
+
+    /// <summary>
+    /// Computes benchmark-grade 1% Low or 0.1% Low FPS from ascending-sorted frametimes (ms):
+    /// walks from the slowest frametimes downward until accumulating `fraction` (0.01 or 0.001)
+    /// of the total captured time, then converts the weighted slice to FPS.
+    /// Avoids single-frame "Min FPS" exaggeration while faithfully capturing real stutters.
+    /// </summary>
+    private static double ComputeTimeWeightedLowFps(double[] sortedAscMs, double totalWindowMs, double fraction)
+    {
+        if (sortedAscMs.Length == 0 || totalWindowMs <= 0.1 || fraction <= 0) return 0;
+        double targetMs = totalWindowMs * fraction;
+        if (targetMs <= 0.01) targetMs = sortedAscMs[^1];
+
+        double accumMs = 0;
+        double weightedFrames = 0;
+
+        for (int i = sortedAscMs.Length - 1; i >= 0; i--)
+        {
+            double ft = sortedAscMs[i];
+            if (ft <= 0.1) continue;
+
+            if (accumMs + ft >= targetMs)
+            {
+                double remaining = targetMs - accumMs;
+                weightedFrames += remaining / ft;
+                accumMs = targetMs;
+                break;
+            }
+
+            accumMs += ft;
+            weightedFrames += 1.0;
+        }
+
+        return accumMs > 0.1 ? (weightedFrames * 1000.0) / accumMs : 0;
     }
 
     private void OnPollTick()
     {
         if (!IsEnabled) return;
+
+        // Auto-recover PresentMon if ETW session was interrupted (e.g., sleep / Quick Resume / GPU reset)
+        if (IsPresentMonInstalled && (_pmProc == null || _pmProc.HasExited) &&
+            !_etwAccessDenied && (Environment.TickCount64 - _lastPmStartAttemptAt) > 5000)
+        {
+            TryStartPresentMon();
+        }
 
         try
         {
@@ -377,9 +479,19 @@ try {{
             {
                 GetWindowThreadProcessId(fgHwnd, out uint fgPid);
                 if (fgPid != 0 && fgPid != (uint)Environment.ProcessId)
+                {
+                    if (_foregroundPid != 0 && _foregroundPid != fgPid)
+                    {
+                        // Switched to a different game/app: reset Avg FPS, 1% Low, 0.1% Low & Frametime graph
+                        _lastFgMatchAt = 0;
+                        ResetBenchmarkSession();
+                    }
                     _foregroundPid = fgPid;
+                }
                 else if (fgPid != 0 && _foregroundPid == 0)
+                {
                     _foregroundPid = fgPid;
+                }
             }
         }
         catch { }
@@ -417,6 +529,14 @@ try {{
         if (TryReadAfterburnerSharedMemory(snap))
             snap.RtssActive = true;
 
+        // 2b. Native CPU Temp (°C) & CPU Package Power (W) via Microsoft-WHQL PawnIO Daemon / Direct / HWiNFO64
+        if ((snap.CpuTempC <= 1 || snap.CpuPowerW <= 0.5) && _cpuSensors.TryRead(out var cpuT, out var cpuW, out var cpuClk))
+        {
+            if (snap.CpuTempC <= 1 && cpuT > 1) snap.CpuTempC = cpuT;
+            if (snap.CpuPowerW <= 0.5 && cpuW > 0.5) snap.CpuPowerW = cpuW;
+            if (snap.CpuClockMhz <= 100 && cpuClk > 100) snap.CpuClockMhz = cpuClk;
+        }
+
         // 3. RTSS Shared Memory V2 (reads live game FPS/frametime directly if RTSS is running)
         if (TryReadRtssSharedMemory(out var rtssFps, out var rtssMs) && rtssFps > 0.5)
         {
@@ -428,34 +548,76 @@ try {{
         bool freshFps = (Environment.TickCount64 - _lastFpsAt) < 2600;
         if (freshFps)
         {
-            snap.Fps = _latestFps;
-            snap.FrameTimeMs = _latestMs;
+            double[]? sortedSamples = null;
+            double windowTotalMs = 0;
+            long sessionFrames = 0;
+            double sessionTotalMs = 0;
+            double graphSampleMs = 0;
 
             lock (_frameLock)
             {
-                if (_graphSamples.Count >= 52) _graphSamples.Dequeue();
-                _graphSamples.Enqueue(_latestMs);
-                snap.FrameTimeHistory = _graphSamples.ToArray();
-
-                if (_frameSamples.Count >= 4)
+                if (_tickFrames > 0 && _tickTotalMs > 0.1)
                 {
-                    var arr = _frameSamples.ToArray();
-                    double avgMs = arr.Average();
-                    snap.AvgFps = avgMs > 0.1 ? 1000.0 / avgMs : snap.Fps;
-
-                    // 1% Low = 99th percentile slowest frametime; 0.1% Low = 99.9th percentile
-                    Array.Sort(arr);
-                    int idx1 = Math.Clamp((int)Math.Ceiling(arr.Length * 0.99) - 1, 0, arr.Length - 1);
-                    int idx01 = Math.Clamp((int)Math.Ceiling(arr.Length * 0.999) - 1, 0, arr.Length - 1);
-                    snap.Low1Fps = arr[idx1] > 0.1 ? 1000.0 / arr[idx1] : snap.AvgFps;
-                    snap.Low01Fps = arr[idx01] > 0.1 ? 1000.0 / arr[idx01] : snap.Low1Fps;
+                    double tickAvgMs = _tickTotalMs / _tickFrames;
+                    _latestMs = tickAvgMs;
+                    _latestFps = (_tickFrames * 1000.0) / _tickTotalMs;
+                    // Reflect real stutter spikes on the frametime graph when present
+                    graphSampleMs = _tickWorstMs > tickAvgMs * 1.65
+                        ? (tickAvgMs * 0.45 + _tickWorstMs * 0.55)
+                        : tickAvgMs;
+                    _tickFrames = 0;
+                    _tickTotalMs = 0;
+                    _tickWorstMs = 0;
                 }
                 else
                 {
-                    snap.AvgFps = snap.Fps;
-                    snap.Low1Fps = snap.Fps;
-                    snap.Low01Fps = snap.Fps;
+                    graphSampleMs = _latestMs;
                 }
+
+                if (graphSampleMs > 0.1)
+                {
+                    if (_graphSamples.Count >= 52) _graphSamples.Dequeue();
+                    _graphSamples.Enqueue(graphSampleMs);
+                }
+                snap.FrameTimeHistory = _graphSamples.ToArray();
+
+                sessionFrames = _sessionFrames;
+                sessionTotalMs = _sessionTotalMs;
+                if (_frameSamples.Count >= 4)
+                {
+                    sortedSamples = _frameSamples.ToArray();
+                    windowTotalMs = _windowTotalMs;
+                }
+            }
+
+            snap.Fps = _latestFps;
+            snap.FrameTimeMs = _latestMs;
+
+            // 1. Média de FPS real da sessão = Total de quadros entregues / Tempo total da medição
+            snap.AvgFps = sessionFrames > 0 && sessionTotalMs > 0.1
+                ? (sessionFrames * 1000.0) / sessionTotalMs
+                : snap.Fps;
+
+            // 2. 1% Low e 0.1% Low = ordenação de todos os frametimes + fatia ponderada dos 1% / 0.1% mais lentos
+            if (sortedSamples != null && sortedSamples.Length >= 4)
+            {
+                Array.Sort(sortedSamples);
+                if (windowTotalMs <= 0.1)
+                {
+                    double sum = 0;
+                    for (int i = 0; i < sortedSamples.Length; i++) sum += sortedSamples[i];
+                    windowTotalMs = sum;
+                }
+
+                double low1 = ComputeTimeWeightedLowFps(sortedSamples, windowTotalMs, 0.01);
+                double low01 = ComputeTimeWeightedLowFps(sortedSamples, windowTotalMs, 0.001);
+                snap.Low1Fps = low1 > 0.1 ? low1 : snap.AvgFps;
+                snap.Low01Fps = low01 > 0.1 ? Math.Min(low01, snap.Low1Fps) : snap.Low1Fps;
+            }
+            else
+            {
+                snap.Low1Fps = snap.AvgFps;
+                snap.Low01Fps = snap.AvgFps;
             }
         }
         else
@@ -727,6 +889,7 @@ try {{
         _pollTimer.Stop();
         _pollTimer.Dispose();
         StopPresentMon();
+        _cpuSensors.Dispose();
         _nvml.Dispose();
         _form.Dispose();
     }

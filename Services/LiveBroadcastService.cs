@@ -256,7 +256,21 @@ public sealed class LiveBroadcastService : IDisposable
     public string GetEffectiveRecordingDir()
     {
         if (!string.IsNullOrWhiteSpace(_config.RecordingDir))
-            return _config.RecordingDir;
+        {
+            // If migrated from another Windows account (e.g. C:\Users\PCGAMER\Videos\LumeStation inside LumeStation OS LumeGamer),
+            // automatically remap to the current user's Videos\LumeStation folder!
+            var dir = _config.RecordingDir.Trim();
+            var myProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (dir.StartsWith(@"C:\Users\", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(myProfile) &&
+                !dir.StartsWith(myProfile, StringComparison.OrdinalIgnoreCase))
+            {
+                var myVids = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+                if (!string.IsNullOrWhiteSpace(myVids))
+                    return Path.Combine(myVids, "LumeStation");
+            }
+            return dir;
+        }
         var vids = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (string.IsNullOrWhiteSpace(vids)) vids = _store.DataDir;
         return Path.Combine(vids, "LumeStation");
@@ -2453,6 +2467,13 @@ public sealed class LiveBroadcastService : IDisposable
 
             // Auto-bind Lume Tela WGC to the real primary monitor via OBS's own monitor_id list (works on ANY monitor/PC!)
             await BindObsPrimaryMonitorAsync();
+
+            // In Shell Mode (no explorer.exe / no system tray), hide the OBS Qt window cleanly after WebSocket connects
+            // so OBS stays 100% invisible and never steals focus from LumeStation or games!
+            if (!desktopShellActive && _managedObsProc != null && !_managedObsProc.HasExited)
+            {
+                try { HideProcessMainWindow(_managedObsProc.Id); } catch { }
+            }
         }
 
         // Sync audio mixer volumes & mutes live via OBS WebSocket v5
@@ -3191,6 +3212,35 @@ public sealed class LiveBroadcastService : IDisposable
                 onProgress(pct, done / 1048576.0, total > 0 ? total / 1048576.0 : 0);
             }
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(ObsEnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    private delegate bool ObsEnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    private static void HideProcessMainWindow(int pid)
+    {
+        try
+        {
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint winPid);
+                if (winPid == (uint)pid && IsWindowVisible(hwnd))
+                    ShowWindow(hwnd, 0); // SW_HIDE
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
     }
 
     private static bool IsProcessRunning(string name)

@@ -5,6 +5,31 @@ Todas as alterações futuras são adicionadas no topo deste arquivo em ordem cr
 
 ---
 
+## [v4.1.6] — 2026-12-31
+
+### 📊 Overlay Padrão Benchmark (PresentMon 2.6.0 + CPU Temp/Watts via PawnIO WHQL + Visor GAMDIAS), F9 Global, Auto-180 Hz & Ecossistema LumeStation OS
+- **📊 Overlay FPS & Benchmarks Corrigido e Aprimorado (`Services/FpsOverlayService.cs`, `Overlay/FpsOverlayForm.cs`):**
+  - **Correção crítica do PresentMon 2.6.0:** substituída a flag removida `--no_top` por `--no_console_stats`, corrigido o detector de `warning:` ETW e adicionado auto-restart automático após suspensão/Quick Resume.
+  - **Cálculo padrão Benchmark (CapFrameX / PresentMon / RTSS):**
+    - **`MEDIA FPS` real da sessão:** total de quadros entregues ÷ tempo total da medição (com reset automático ao trocar de jogo ou religar o overlay).
+    - **`1% Low` e `0,1% Low` ponderados por tempo** sobre janela ampliada de até **6.000 quadros** ordenados por duração em ms — captura engasgos reais sem distorcer por 1 único frame isolado.
+    - Atualização instantânea a cada **500 ms** e remoção da chamada repetida de `SetWindowPos(HWND_TOPMOST)` a cada tick para **zero interferência no DWM / MPO Independent Flip** (não limita FPS!).
+- **🌡️ Temperatura (`CPU TEMP °C`) e Consumo (`CPU PWR W`) Nativos via `PawnIO` WHQL (`Services/CpuSensorService.cs`):**
+  - Integração com `LibreHardwareMonitorLib 0.9.6` usando **exclusivamente módulos assinados Microsoft WHQL `PawnIO`** (`RyzenSMU`, `AMDFamily17`, `IntelMSR` — **ZERO `WinRing0`**, zero falsos positivos de antivírus!).
+  - Novo modo daemon silencioso (`LumeStation.exe --cpu-sensor-daemon`, ~0,1% CPU via tarefa `SYSTEM` → memória compartilhada `Global\LumeCpuSensorsV1`) + fallback para **MSI Afterburner** e **HWiNFO64 Shared Memory (`Global\HWiNFO_SENS_SM2`)**.
+- **❄️ Suporte Nativo USB HID a Visores Digitais GAMDIAS (`Services/GamdiasDisplayBridge.cs`):**
+  - Projeta automaticamente a temperatura real da CPU (°C) nos coolers digitais **GAMDIAS CHIONE Digital (`1B80:B53C`)**, **BOREAS P2-62D (`1B80:B53A`)**, **ATLAS Digital (`1B80:B538`)** e **BOREAS M2-51D (`1B80:B554`)** com alerta visual a partir de 90 °C e cessão automática caso `ZEUS CAST` esteja aberto.
+- **⌨️ Atalhos Globais Nativos `F9` e `Shift + F9` (`Services/GlobalHotkeyService.cs`, `Program.cs`, `wwwroot/app.js`):**
+  - `F9` (ligar/desligar Overlay) e `Shift + F9` (alternar Benchmarks RTSS / LUME Compacto) agora registrados globalmente via Win32 `RegisterHotKey` — funcionam dentro de qualquer jogo, no Desktop e no Modo OS sem Explorer (com debounce anti-duplo acionamento e sincronização com a UI).
+- **🖥️ Modo Console OS / LumeStation OS Blindado (`Services/ConsoleOsService.cs`, `Program.cs`, `Services/LibraryScanner.cs`):**
+  - **Desbloqueio automático da taxa máxima do monitor (`EnsureMaxNativeRefreshRate`):** no Modo Shell (instalações limpas de Dual Boot onde o Windows inicia em 60 Hz), detecta e aplica automaticamente a taxa máxima nativa do monitor (120 / 144 / 165 / 180 / 240 Hz).
+  - **Auto-foco em 2 estágios (Jogo e Launcher → Jogo)** + **Retorno automático imediato ao LumeStation ao fechar jogos** (timer acelerado para `1s` + guarda anti-tela-preta no Modo Shell).
+  - **Detecção Cross-OS multi-disco:** descobre automaticamente Steam (`SteamLibrary` em todos os discos + abertura direta via `steam.exe -applaunch`), Epic (`ProgramData\Epic` em todos os discos), EA/Origin, GOG, Remote Play (**Apollo / Sunshine / Parsec**), ponte `host-bridge-games.json` e `LumeSharedAppData` via NTFS Junctions.
+  - **Transferência oficial de logins WebView2 (`Services/WebViewCookieTransfer.cs`):** importa cookies migrados pelo *LumeStation OS Builder* usando `CoreWebView2.CookieManager` (recriptografando nativamente no DPAPI do usuário atual e removendo o arquivo temporário imediatamente).
+  - **Motor OBS & FrameGen (`MFG Super Motion`) no Modo Shell:** ocultação silenciosa do OBS (`SW_HIDE`) sem bandeja, remapeamento automático de `Videos\LumeStation`, captura **DXGI (`CaptureApi = 0`)** automática no MFG Super Motion em Modo Shell e foco automático na janela do jogo antes do toggle de FrameGen.
+
+---
+
 ## [v4.1.5] — 2026-12-30
 
 ### ⚡ Alt+Tab Nativo (Mesmo Sem Explorer no Modo OS), Retorno Instantâneo ao Fechar Jogo & Auditoria Anti-Crash

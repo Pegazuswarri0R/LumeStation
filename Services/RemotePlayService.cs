@@ -123,6 +123,25 @@ public sealed class RemotePlayService
         };
     }
 
+    private static string? FindAcrossFixedDrives(params string[] relativePaths)
+    {
+        try
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady || drv.DriveType != DriveType.Fixed) continue;
+                var root = drv.RootDirectory.FullName;
+                foreach (var rel in relativePaths)
+                {
+                    var cand = Path.Combine(root, rel);
+                    if (File.Exists(cand)) return cand;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     private RemoteAppStatusDto DetectApollo()
     {
         string[] candidates =
@@ -133,7 +152,8 @@ public sealed class RemotePlayService
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Apollo", "apollo.exe")
         };
 
-        var exe = candidates.FirstOrDefault(File.Exists);
+        var exe = candidates.FirstOrDefault(File.Exists)
+            ?? FindAcrossFixedDrives(@"Program Files\Apollo\apollo.exe", @"Program Files\Apollo\sunshine.exe");
         string? cfgDir = null;
         if (!string.IsNullOrWhiteSpace(exe))
         {
@@ -168,7 +188,9 @@ public sealed class RemotePlayService
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Sunshine", "sunshine.exe")
         };
 
-        var exe = candidates.FirstOrDefault(f => File.Exists(f) && !string.Equals(f, apolloExe, StringComparison.OrdinalIgnoreCase));
+        var exe = candidates.FirstOrDefault(f => File.Exists(f) && !string.Equals(f, apolloExe, StringComparison.OrdinalIgnoreCase))
+            ?? FindAcrossFixedDrives(@"Program Files\Sunshine\sunshine.exe");
+        if (string.Equals(exe, apolloExe, StringComparison.OrdinalIgnoreCase)) exe = null;
         string? cfgDir = exe != null ? Path.Combine(Path.GetDirectoryName(exe)!, "config") : null;
         bool running = exe != null && IsProcessRunningFrom("sunshine", "Sunshine");
 
@@ -196,7 +218,8 @@ public sealed class RemotePlayService
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Parsec", "parsecd.exe")
         };
 
-        var exe = candidates.FirstOrDefault(File.Exists);
+        var exe = candidates.FirstOrDefault(File.Exists)
+            ?? FindAcrossFixedDrives(@"Program Files\Parsec\parsecd.exe", @"Program Files (x86)\Parsec\parsecd.exe");
         var cfgDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Parsec");
         bool running = IsProcessRunning("parsecd") || IsProcessRunning("pservice");
 

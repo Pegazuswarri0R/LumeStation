@@ -163,10 +163,10 @@ public sealed class GlobalHotkeyService : IDisposable
         {
             ActionId = "fps_toggle",
             Label = "Overlay de FPS & Hardware",
-            Description = "Liga ou desliga o HUD transparente de FPS / Benchmarks por cima do jogo",
+            Description = "Liga ou desliga o HUD transparente de FPS / Benchmarks por cima de qualquer jogo (F9 / Shift+F9 troca estilo)",
             Icon = "📊",
             Category = "overlay",
-            Ctrl = true, Shift = true, Vk = (int)Keys.F9, KeyName = "F9", Enabled = true
+            Ctrl = false, Shift = false, Vk = (int)Keys.F9, KeyName = "F9", Enabled = true
         },
         new()
         {
@@ -389,6 +389,28 @@ public sealed class GlobalHotkeyService : IDisposable
             else
             {
                 b.ConflictMessage = "Já em uso pelo Windows ou outro aplicativo";
+            }
+        }
+
+        // Always keep plain F9 (toggle FPS overlay) & Shift+F9 (cycle Benchmarks/LUME style) working globally
+        // inside any game, even if an older hotkeys.json still binds fps_toggle to Ctrl+Shift+F9.
+        var fpsBinding = _config.Bindings.FirstOrDefault(x => x.ActionId.Equals("fps_toggle", StringComparison.OrdinalIgnoreCase));
+        if (_config.GlobalEnabled && (fpsBinding == null || fpsBinding.Enabled))
+        {
+            string plainF9Key = $"False:False:False:False:{(int)Keys.F9}";
+            if (usedCombos.Add(plainF9Key))
+            {
+                int idF9 = nextId++;
+                if (RegisterHotKey(_hwnd, idF9, MOD_NOREPEAT, (uint)Keys.F9))
+                    _idToAction[idF9] = "fps_toggle";
+            }
+
+            string shiftF9Key = $"False:False:True:False:{(int)Keys.F9}";
+            if (usedCombos.Add(shiftF9Key))
+            {
+                int idShiftF9 = nextId++;
+                if (RegisterHotKey(_hwnd, idShiftF9, MOD_SHIFT | MOD_NOREPEAT, (uint)Keys.F9))
+                    _idToAction[idShiftF9] = "fps_style_cycle";
             }
         }
     }

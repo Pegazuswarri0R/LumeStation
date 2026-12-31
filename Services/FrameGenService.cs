@@ -362,8 +362,9 @@ public sealed class FrameGenService : IDisposable
                     UseShellExecute = true,
                     WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal
                 });
+                // Wait briefly before hiding so Avalonia finishes OnOpened and registers its global hotkey cleanly!
                 if (minimized && proc != null)
-                    _ = HideProcessWindowsSilentlyAsync(proc.Id);
+                    _ = HideProcessWindowsSilentlyAsync(proc.Id, initialDelayMs: 900);
             }
             else if (!minimized)
             {
@@ -411,12 +412,13 @@ public sealed class FrameGenService : IDisposable
         return (true, $"Multiplicador ajustado para x{next} ({GeneratorToLabel(_config.Generator)})!", st);
     }
 
-    private static async Task HideProcessWindowsSilentlyAsync(int pid)
+    private static async Task HideProcessWindowsSilentlyAsync(int pid, int initialDelayMs = 900)
     {
-        // Poll rapidly for ~2.5s as Avalonia creates its main window and immediately hide it (SW_HIDE) so it never steals focus!
-        for (int i = 0; i < 32; i++)
+        if (initialDelayMs > 0) await Task.Delay(initialDelayMs);
+        // Hide the Avalonia UI window once initialized so it never steals focus during gameplay
+        for (int i = 0; i < 20; i++)
         {
-            await Task.Delay(i < 12 ? 60 : 120);
+            await Task.Delay(120);
             HideWindowsByPid(pid);
             HideAllMfgWindows();
         }
@@ -486,9 +488,10 @@ public sealed class FrameGenService : IDisposable
 
     /// <summary>
     /// Called when the user presses Ctrl+Shift+F or clicks "⚡ Frame Gen" in the Top Quick Access Bar!
-    /// Ensures MFG Super Motion is running with synced preferences and triggers its Start/Stop Motion hotkey live.
+    /// Ensures MFG Super Motion is running with synced preferences, focuses the target game window
+    /// (so MFG hooks the actual game instead of LumeStation/QAM!), and triggers Start/Stop Motion live.
     /// </summary>
-    public async Task<(bool Ok, string Message, FrameGenStatusDto Status)> ToggleMotionLiveAsync(string? activeGameId = null)
+    public async Task<(bool Ok, string Message, FrameGenStatusDto Status)> ToggleMotionLiveAsync(string? activeGameId = null, IntPtr targetGameHwnd = default)
     {
         var exe = FindExePath();
         if (exe == null)
@@ -506,18 +509,26 @@ public sealed class FrameGenService : IDisposable
         bool justStarted = false;
         if (!IsAppRunning())
         {
-            // Always launch completely hidden when toggling live from hotkey / Quick Bar!
+            // Launch hidden when toggling live from hotkey / Quick Bar
             var (ok, msg) = LaunchApp(minimized: true, overrideGenerator: gen, overrideMultiplier: mul);
             if (!ok) return (false, msg, GetStatus());
             justStarted = true;
-            // Wait briefly for MFG Super Motion to register its global hotkey hook while keeping its window hidden
-            await Task.Delay(1450);
+            // Avalonia .NET 8 cold start needs ~2.6s to initialize engine & register its global hotkey hook!
+            await Task.Delay(2600);
             HideAllMfgWindows();
+        }
+
+        // CRITICAL: Ensure the actual game window (e.g. suspect-native.exe) is in foreground BEFORE
+        // sending Ctrl+Alt+F11, otherwise MFG Super Motion tries to hook LumeStation or the Quick Bar!
+        if (targetGameHwnd != IntPtr.Zero && IsWindowVisible(targetGameHwnd))
+        {
+            Native.AltTabHookService.FocusWindowReliably(targetGameHwnd);
+            await Task.Delay(260);
         }
 
         // Trigger the synchronized internal bridge hotkey (Ctrl + Alt + F11) so MFG Super Motion starts/stops Frame Gen on the active game window!
         SendBridgeHotkey();
-        await Task.Delay(250);
+        await Task.Delay(300);
 
         _motionToggledOn = justStarted || !_motionToggledOn;
         var st = GetStatus();
@@ -640,7 +651,12 @@ public sealed class FrameGenService : IDisposable
                 opts["Mode"] = Math.Clamp(multiplier - 2, 0, 2);
                 opts["MultiplierCustom"] = 0;
                 opts["Upscaler"] = Math.Clamp(_config.Upscaler, 0, 8);
-                opts["CaptureApi"] = Math.Clamp(_config.CaptureApi, 0, 1);
+                // CRITICAL: In Shell Mode (LumeStation OS without explorer.exe), Windows Graphics Capture (WGC = 1)
+                // fails or outputs black frames — automatically use DXGI Desktop Duplication (0) in Shell Mode!
+                int effectiveCaptureApi = ConsoleOsService.IsDesktopShellRunning()
+                    ? Math.Clamp(_config.CaptureApi, 0, 1)
+                    : 0;
+                opts["CaptureApi"] = effectiveCaptureApi;
                 opts["LowLatency"] = _config.LowLatency;
                 opts["Vrr"] = _config.Vrr;
                 opts["VrrChosen"] = true;

@@ -18,6 +18,13 @@ internal static class Program
         // Force working directory to the LumeStation executable directory immediately!
         try { Directory.SetCurrentDirectory(AppContext.BaseDirectory); } catch { }
 
+        // Headless SYSTEM CPU sensor daemon (PawnIO WHQL -> Global\LumeCpuSensorsV1, ~0.1% CPU, 0 UI)
+        if (args.Contains("--cpu-sensor-daemon", StringComparer.OrdinalIgnoreCase))
+        {
+            CpuSensorService.RunDaemonLoop();
+            return;
+        }
+
         bool startWindowed = args.Contains("--windowed", StringComparer.OrdinalIgnoreCase);
         bool startOneShotShell = args.Contains("--one-shot-shell", StringComparer.OrdinalIgnoreCase);
         bool startShellMode = startOneShotShell || args.Contains("--shell-mode", StringComparer.OrdinalIgnoreCase);
@@ -108,6 +115,11 @@ internal sealed class MainForm : Form
     private readonly AltTabOverlayForm _altTabOverlay = new();
     private AltTabHookService? _altTabHook;
     private IntPtr _lastNonLumeHwnd = IntPtr.Zero;
+    private IntPtr _lastAutoFocusedGameHwnd = IntPtr.Zero;
+    private bool _lastAutoFocusedWasLauncher;
+    private bool _userFocusedLumeViaAltTab;
+    private readonly System.Windows.Forms.Timer _postLaunchFocusTimer = new() { Interval = 500 };
+    private DateTime _postLaunchWatchUntilUtc = DateTime.MinValue;
     private string? _qrPendingGameId;
     private bool _qrPendingGameAlive = true;
     private int _batteryTickCounter;
@@ -120,7 +132,7 @@ internal sealed class MainForm : Form
     private string? _lastLiveGameSynced;
     private readonly XInputBridge _xinput = new();
     private readonly WebView2 _web = new();
-    private readonly System.Windows.Forms.Timer _runningTimer = new() { Interval = 3000 };
+    private readonly System.Windows.Forms.Timer _runningTimer = new() { Interval = 1000 };
 
     private readonly Dictionary<string, CoreWebView2Environment> _profileWebEnvs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CoreWebView2Environment> _mediaWebEnvs = new(StringComparer.OrdinalIgnoreCase);
@@ -133,6 +145,8 @@ internal sealed class MainForm : Form
     private bool _skipExplorerRestoreOnExit;
     private int _gameForegroundTicks;
     private int _unfocusedTicks;
+    private long _lastFpsToggleTick;
+    private long _lastFpsStyleTick;
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -142,6 +156,14 @@ internal sealed class MainForm : Form
 
     [DllImport("user32.dll")]
     private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    private const int SW_RESTORE = 9;
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -422,6 +444,8 @@ internal sealed class MainForm : Form
             static void Safe(Action a) { try { a(); } catch { } }
             Safe(() => _altTabHook?.Dispose());
             Safe(() => _altTabOverlay.Dispose());
+            Safe(() => _postLaunchFocusTimer.Stop());
+            Safe(() => _postLaunchFocusTimer.Dispose());
             Safe(() => _hotkeys.Dispose());
             Safe(() => _qamOverlay.Dispose());
             Safe(() => _qrOverlay.Dispose());
@@ -519,12 +543,12 @@ internal sealed class MainForm : Form
         }
         if (keyData == Keys.F9)
         {
-            SendEvent("hotkey:fps", new { });
+            _ = ExecuteGlobalActionAsync("fps_toggle", fromQam: false);
             return true;
         }
         if (keyData == (Keys.F9 | Keys.Shift))
         {
-            SendEvent("hotkey:fps-style", new { });
+            _ = ExecuteGlobalActionAsync("fps_style_cycle", fromQam: false);
             return true;
         }
         if (keyData == Keys.F10)
@@ -827,6 +851,37 @@ internal sealed class MainForm : Form
         // Apply saved FPS overlay state
         _fpsOverlay.ApplySettings(_prefs.FpsOverlayEnabled, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner, _prefs.FpsOverlayScale, _prefs.FpsOverlayOpacity);
 
+        // Link any shared Recomp/Game AppData folders from Host Windows (<HostDrive>:\LumeSharedAppData\*)
+        // into %LOCALAPPDATA%\* via NTFS Junctions (zero disk duplication + shared saves across Dual Boot!)
+        ConsoleOsService.SyncSharedHostAppDataJunctions();
+
+        // In Console OS / Shell Mode (e.g., fresh LumeStation OS VHDX), Windows defaults high-Hz monitors
+        // (120/144/165/180/240 Hz) to 60 Hz! Automatically unlock the monitor's max native refresh rate.
+        if (_consoleOs.LaunchedInShellMode || !ConsoleOsService.IsExplorerRunning())
+        {
+            var hz = ConsoleOsService.EnsureMaxNativeRefreshRate();
+            if (hz.Changed)
+            {
+                _toastOverlay.Enqueue(
+                    "Taxa de Atualização Desbloqueada",
+                    $"Monitor ajustado de {hz.OldHz} Hz → {hz.NewHz} Hz ({hz.Width}×{hz.Height})",
+                    "⚡",
+                    Color.FromArgb(56, 189, 248));
+            }
+        }
+
+        // Fast 500ms post-launch handoff timer: brings the launched Game or Launcher straight to foreground
+        // (essential in Console OS Shell Mode without Explorer, and handles Launcher -> Game handoff!)
+        _postLaunchFocusTimer.Tick += (_, _) =>
+        {
+            if (IsDisposed || DateTime.UtcNow > _postLaunchWatchUntilUtc)
+            {
+                _postLaunchFocusTimer.Stop();
+                return;
+            }
+            TryAutoFocusRunningGameWindow(forceEvenIfLauncher: true);
+        };
+
         _runningTimer.Tick += async (_, _) =>
         {
             if (IsDisposed) return;
@@ -851,9 +906,16 @@ internal sealed class MainForm : Form
             else if (running.Running)
             {
                 _playtime.TickActiveSession();
+                // Continuous Launcher -> Actual Game handoff: if a Recomp/Steam/Epic launcher spawns
+                // the real game window (a NEW HWND!), automatically yield LumeStation and focus the game!
+                TryAutoFocusRunningGameWindow(forceEvenIfLauncher: false);
             }
             else if (justClosedGame)
             {
+                _lastAutoFocusedGameHwnd = IntPtr.Zero;
+                _lastAutoFocusedWasLauncher = false;
+                _userFocusedLumeViaAltTab = false;
+                _postLaunchFocusTimer.Stop();
                 var finished = _playtime.RecordSessionEnd();
                 if (_prefs.AutoSaveBackup && !string.IsNullOrWhiteSpace(finished?.GameId))
                 {
@@ -885,9 +947,20 @@ internal sealed class MainForm : Form
                 if (_qamOverlay.Visible) RefreshQamSnapshot();
             }
 
-            if (justClosedGame && _prefs.ConsoleOsMode && _prefs.ReturnToLumeOnGameExit)
+            bool isShellNoExplorer = _consoleOs.LaunchedInShellMode || !ConsoleOsService.IsExplorerRunning();
+            if (justClosedGame && (_prefs.ReturnToLumeOnGameExit || isShellNoExplorer || WindowState == FormWindowState.Minimized || _perfSuspended))
             {
                 BringLumeStationToFront();
+            }
+
+            // Anti-Black-Screen Shell Guard: in LumeStation OS (without Explorer), NEVER allow LumeStation
+            // to sit minimized with no foreground window after a game or launcher closes!
+            if (isShellNoExplorer && !running.Running && WindowState == FormWindowState.Minimized && !_quickResume.IsWaitingUserUnpause)
+            {
+                var fgNow = GetForegroundWindow();
+                bool otherVisibleWindowFocused = fgNow != IntPtr.Zero && fgNow != Handle && IsWindowVisible(fgNow) && !IsAppWindowForeground();
+                if (!otherVisibleWindowFocused)
+                    BringLumeStationToFront();
             }
 
             // Safety guard: never allow WebView2 to remain hidden while the main window is visible on screen
@@ -903,7 +976,7 @@ internal sealed class MainForm : Form
             if (_prefs.AutoPerformanceMode && running.Running && inBackground && !_quickResume.IsWaitingUserUnpause)
             {
                 _gameForegroundTicks++;
-                if (_gameForegroundTicks >= 2 && !_perfSuspended) // ~6s in game -> minimize + full hibernate
+                if (_gameForegroundTicks >= 6 && !_perfSuspended) // ~6s in game -> minimize + full hibernate
                     await EnterPerformanceModeAsync(running.Name ?? "Jogo", minimizeWindow: true, showToast: true);
             }
             else if (_prefs.AutoPerformanceMode && isMinimized && !_perfSuspended && !_quickResume.IsWaitingUserUnpause)
@@ -915,7 +988,7 @@ internal sealed class MainForm : Form
                 // Window is still visible on screen (e.g. user clicked PIP or 2nd monitor):
                 // NEVER hide WebView2 or turn screen black — only apply lightweight background trim!
                 _unfocusedTicks++;
-                if (_unfocusedTicks >= 4 && !_lightBgMode && !_perfSuspended)
+                if (_unfocusedTicks >= 12 && !_lightBgMode && !_perfSuspended)
                     EnterLightBackgroundMode();
             }
             else if (!inBackground)
@@ -930,7 +1003,7 @@ internal sealed class MainForm : Form
             }
 
             // Refresh handheld/laptop battery telemetry every ~15s only while foreground
-            if (!_perfSuspended && ++_batteryTickCounter >= 5)
+            if (!_perfSuspended && ++_batteryTickCounter >= 15)
             {
                 _batteryTickCounter = 0;
                 var hh = _handheld.GetStatus();
@@ -949,6 +1022,28 @@ internal sealed class MainForm : Form
                 BeginInvoke(() =>
                 {
                     try { Activate(); BringToFront(); SetForegroundWindow(Handle); _web.Focus(); } catch { }
+                });
+            }
+
+            // One-time import of migrated WebView2 session logins (YouTube TV, Netflix, Spotify, Steam/Epic/Xbox Browser, etc.)
+            // re-encrypting them natively under this Windows user's DPAPI and immediately deleting the staging file.
+            var pendingCookiesFile = Path.Combine(_store.DataDir, WebViewCookieTransfer.PendingFileName);
+            if (File.Exists(pendingCookiesFile) && !IsDisposed && IsHandleCreated)
+            {
+                BeginInvoke(async () =>
+                {
+                    try
+                    {
+                        int imported = await WebViewCookieTransfer.ImportAllPendingAsync(_store.DataDir, _store.ProfileWebViewDir);
+                        if (imported > 0)
+                        {
+                            _toastOverlay.Enqueue("Logins Restaurados", $"{imported} cookies de sessão migrados para o LumeStation OS!", "🔑", Color.FromArgb(16, 185, 129));
+                            var logins = await ScanSavedStreamingLoginsAsync();
+                            if (logins.Count > 0)
+                                SendEvent("streaming:logins-batch", new { logins });
+                        }
+                    }
+                    catch { }
                 });
             }
         };
@@ -1532,7 +1627,11 @@ internal sealed class MainForm : Form
                     var gameId = payload.TryGetProperty("id", out var g) ? g.GetString() ?? "" : "";
                     var (ok, msg) = _scanner.LaunchGame(gameId, _emulators, _mods);
                     _prefs = _store.LoadPrefs();
-                    if (ok) _frameGen.PrepareForGameLaunch(gameId);
+                    if (ok)
+                    {
+                        _frameGen.PrepareForGameLaunch(gameId);
+                        BeginGameLaunchFocusHandoff();
+                    }
                     if (ok && _prefs.NativeToastsEnabled)
                         _toastOverlay.Enqueue("Iniciando jogo", msg, "▶", Color.FromArgb(56, 189, 248));
                     result = new { ok, message = msg, prefs = _prefs };
@@ -3638,7 +3737,8 @@ internal sealed class MainForm : Form
                 case "framegen:toggle-motion":
                 {
                     var run = _scanner.GetRunningGame();
-                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId);
+                    var bestWin = _scanner.GetBestRunningGameWindow();
+                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId, bestWin.Hwnd);
                     result = new { ok, message = msg, frameGen = st };
                     break;
                 }
@@ -4381,7 +4481,10 @@ internal sealed class MainForm : Form
     {
         ResumeFromPerformanceMode();
         if (WindowState == FormWindowState.Minimized)
+        {
+            ShowWindow(Handle, SW_RESTORE);
             WindowState = FormWindowState.Normal;
+        }
         AltTabHookService.FocusWindowReliably(Handle);
         BringToFront();
         Activate();
@@ -4416,16 +4519,62 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void BeginGameLaunchFocusHandoff()
+    {
+        _lastAutoFocusedGameHwnd = IntPtr.Zero;
+        _lastAutoFocusedWasLauncher = false;
+        _userFocusedLumeViaAltTab = false;
+        _postLaunchWatchUntilUtc = DateTime.UtcNow.AddSeconds(40);
+        if (_isFullscreen) MarkTaskbarFullscreen(false);
+        _postLaunchFocusTimer.Start();
+    }
+
+    private void TryAutoFocusRunningGameWindow(bool forceEvenIfLauncher)
+    {
+        if (IsDisposed || _quickResume.IsWaitingUserUnpause || _qamOverlay.Visible || _altTabOverlay.Visible)
+            return;
+
+        var (gameHwnd, _, isLauncher) = _scanner.GetBestRunningGameWindow();
+        if (gameHwnd == IntPtr.Zero) return;
+
+        // Detect either: (a) brand-new game/launcher window after launch, OR
+        // (b) Launcher -> Actual Game transition (even minutes later after clicking Play inside a Recomp launcher!)
+        bool isNewWindow = gameHwnd != _lastAutoFocusedGameHwnd;
+        bool transitionedLauncherToGame = _lastAutoFocusedWasLauncher && !isLauncher;
+
+        if (!isNewWindow) return;
+        if (!forceEvenIfLauncher && isLauncher && _userFocusedLumeViaAltTab) return;
+        if (!transitionedLauncherToGame && _userFocusedLumeViaAltTab && !forceEvenIfLauncher) return;
+
+        _lastAutoFocusedGameHwnd = gameHwnd;
+        _lastAutoFocusedWasLauncher = isLauncher;
+        _lastNonLumeHwnd = gameHwnd;
+        _userFocusedLumeViaAltTab = false;
+
+        // Step LumeStation aside cleanly so the game/launcher is NEVER trapped behind LumeStation!
+        if (_isFullscreen) MarkTaskbarFullscreen(false);
+        if (WindowState != FormWindowState.Minimized)
+            WindowState = FormWindowState.Minimized;
+
+        AltTabHookService.FocusWindowReliably(gameHwnd);
+
+        // Once the real (non-launcher) game window is focused, stop the fast 500ms timer
+        if (!isLauncher)
+            _postLaunchFocusTimer.Stop();
+    }
+
     private void SwitchToAltTabTarget(SwitchableWindowItem chosen)
     {
         try
         {
             if (chosen.Kind == "lume" || chosen.Hwnd == Handle)
             {
+                _userFocusedLumeViaAltTab = true;
                 BringLumeStationToFront();
                 return;
             }
 
+            _userFocusedLumeViaAltTab = false;
             _lastNonLumeHwnd = chosen.Hwnd;
             bool ok = AltTabHookService.FocusWindowReliably(chosen.Hwnd);
             if (!ok && chosen.Kind == "game")
@@ -4576,12 +4725,34 @@ internal sealed class MainForm : Form
 
                 case "fps_toggle":
                 {
+                    long nowTick = Environment.TickCount64;
+                    if (nowTick - _lastFpsToggleTick < 220) break;
+                    _lastFpsToggleTick = nowTick;
+
                     bool next = !_fpsOverlay.IsEnabled;
                     _prefs.FpsOverlayEnabled = next;
                     _store.SavePrefs(_prefs);
                     _fpsOverlay.ApplySettings(next, _prefs.FpsOverlayStyle, _prefs.FpsOverlayCorner, _prefs.FpsOverlayScale, _prefs.FpsOverlayOpacity);
                     SendEvent("fps:state", new { enabled = next, style = _prefs.FpsOverlayStyle, corner = _prefs.FpsOverlayCorner, scale = _prefs.FpsOverlayScale, opacity = _prefs.FpsOverlayOpacity });
-                    _toastOverlay.Enqueue("Overlay de FPS", next ? $"Ativado ({_prefs.FpsOverlayStyle.ToUpperInvariant()})" : "Desativado", "📊", Color.FromArgb(56, 189, 248));
+                    _toastOverlay.Enqueue("Overlay de FPS", next ? $"Ativado ({(_prefs.FpsOverlayStyle == "benchmarks" ? "Benchmarks RTSS" : _prefs.FpsOverlayStyle.ToUpperInvariant())}) · F9" : "Desativado", "📊", Color.FromArgb(56, 189, 248));
+                    break;
+                }
+
+                case "fps_style_cycle":
+                {
+                    long nowTick = Environment.TickCount64;
+                    if (nowTick - _lastFpsStyleTick < 220) break;
+                    _lastFpsStyleTick = nowTick;
+
+                    var nextStyle = string.Equals(_prefs.FpsOverlayStyle, "benchmarks", StringComparison.OrdinalIgnoreCase)
+                        ? "lume"
+                        : "benchmarks";
+                    _prefs.FpsOverlayEnabled = true;
+                    _prefs.FpsOverlayStyle = nextStyle;
+                    _store.SavePrefs(_prefs);
+                    _fpsOverlay.ApplySettings(true, nextStyle, _prefs.FpsOverlayCorner, _prefs.FpsOverlayScale, _prefs.FpsOverlayOpacity);
+                    SendEvent("fps:state", new { enabled = true, style = nextStyle, corner = _prefs.FpsOverlayCorner, scale = _prefs.FpsOverlayScale, opacity = _prefs.FpsOverlayOpacity });
+                    _toastOverlay.Enqueue("Layout do Overlay", nextStyle == "benchmarks" ? "Benchmarks (RTSS Pro) ativado!" : "LUME Compacto ativado!", "📊", Color.FromArgb(56, 189, 248));
                     break;
                 }
 
@@ -4704,8 +4875,10 @@ internal sealed class MainForm : Form
 
                 case "framegen_toggle":
                 {
+                    if (_qamOverlay.Visible) _qamOverlay.Hide();
                     var run = _scanner.GetRunningGame();
-                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId);
+                    var bestWin = _scanner.GetBestRunningGameWindow();
+                    var (ok, msg, st) = await _frameGen.ToggleMotionLiveAsync(run.GameId, bestWin.Hwnd);
                     SendEvent("framegen:status", st);
                     _toastOverlay.Enqueue(
                         ok ? (st.MotionActive ? "⚡ Frame Gen ATIVO!" : "Frame Gen Pausado") : "MFG Super Motion",

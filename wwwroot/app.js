@@ -11707,6 +11707,11 @@
   onEvent('fps:state', (f) => {
     if (!f) return;
     state.fps = { ...state.fps, ...f };
+    if (f.enabled !== undefined) state.prefs.fpsOverlayEnabled = !!f.enabled;
+    if (f.style) state.prefs.fpsOverlayStyle = f.style;
+    if (f.corner) state.prefs.fpsOverlayCorner = f.corner;
+    if (f.scale !== undefined) state.prefs.fpsOverlayScale = Number(f.scale) || 1.0;
+    if (f.opacity !== undefined) state.prefs.fpsOverlayOpacity = Number(f.opacity) || 0.94;
     applyPrefs();
   });
   onEvent('gamemode:update', (gm) => {
