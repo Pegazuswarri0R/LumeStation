@@ -32,8 +32,24 @@ public sealed class AppUpdateInfoDto
 /// </summary>
 public sealed class AutoUpdateService
 {
-    public const string CurrentVersion = "4.1.5";
+    /// <summary>
+    /// Automatically resolved from LumeConsole.csproj &lt;Version&gt; so the in-app updater
+    /// can NEVER drift out of sync with published GitHub Releases!
+    /// </summary>
+    public static readonly string CurrentVersion = ResolveAssemblyVersion();
     private const string LatestReleaseApi = "https://api.github.com/repos/Pegazuswarri0R/LumeStation/releases/latest";
+
+    private static string ResolveAssemblyVersion()
+    {
+        try
+        {
+            var v = typeof(AutoUpdateService).Assembly.GetName().Version;
+            if (v != null && (v.Major > 0 || v.Minor > 0))
+                return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+        }
+        catch { }
+        return "4.1.6";
+    }
 
     private static readonly HttpClient Http = CreateHttpClient();
     private readonly ProfileManager _profiles;
@@ -255,8 +271,10 @@ public sealed class AutoUpdateService
                 robocopy "{appDir}" "{rollbackDir}" /E /XD "Data" "_lume_rollback" /R:2 /W:1 >NUL
                 echo {CurrentVersion}>"{rollbackDir}\version.txt"
 
-                REM 2) Clear startup health marker and deploy verified new files
+                REM 2) Clear startup health marker, safely rename-swap locked LumeStation.exe (e.g. if CPU Sensor daemon is active), and deploy verified new files
                 if exist "{healthFlag}" del /F /Q "{healthFlag}" 2>NUL
+                if exist "{appDir}\LumeStation.exe.old" del /F /Q "{appDir}\LumeStation.exe.old" 2>NUL
+                if exist "{appDir}\LumeStation.exe" ren "{appDir}\LumeStation.exe" "LumeStation.exe.old" 2>NUL
                 robocopy "{extractDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
                 if not exist "{appDir}\portable.flag" echo portable=true>"{appDir}\portable.flag"
 
@@ -268,6 +286,8 @@ public sealed class AutoUpdateService
                 REM 4) Startup failed! Automatic rollback to previous working version
                 taskkill /F /IM LumeStation.exe >NUL 2>&1
                 timeout /t 1 /nobreak >NUL
+                if exist "{appDir}\LumeStation.exe.old" del /F /Q "{appDir}\LumeStation.exe.old" 2>NUL
+                if exist "{appDir}\LumeStation.exe" ren "{appDir}\LumeStation.exe" "LumeStation.exe.old" 2>NUL
                 robocopy "{rollbackDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
                 start "" "{exePath}" --rolled-back
 
@@ -344,6 +364,8 @@ public sealed class AutoUpdateService
                     goto waitloop
                 )
                 timeout /t 1 /nobreak >NUL
+                if exist "{appDir}\LumeStation.exe.old" del /F /Q "{appDir}\LumeStation.exe.old" 2>NUL
+                if exist "{appDir}\LumeStation.exe" ren "{appDir}\LumeStation.exe" "LumeStation.exe.old" 2>NUL
                 robocopy "{rbDir}" "{appDir}" /E /IS /IT /XD "Data" "_lume_rollback" /R:3 /W:1 >NUL
                 start "" "{exePath}" --rolled-back
                 del /F /Q "%~f0" 2>NUL
